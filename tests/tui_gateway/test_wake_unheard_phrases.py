@@ -270,3 +270,45 @@ def test_an_unreadable_config_after_start_keeps_the_listener_and_says_so(monkeyp
 
     assert result["started"] is True
     assert result["persist_error"] == "config service unavailable"
+
+
+def test_the_compare_and_write_hold_the_config_write_lock(monkeypatch):
+    # #169468: the compare and the write must be one transaction, or a disable another surface
+    # saves between them is overwritten by this enable.
+    import contextlib
+
+    from hermes_cli import config_backend
+    from hermes_constants import get_hermes_home
+
+    config_path = get_hermes_home() / "config.yaml"
+    config_path.write_text("wake_word:\n  phrase: hey worker\n", encoding="utf-8")
+
+    events: list[str] = []
+    real_lock = config_backend.path_write_lock
+
+    @contextlib.contextmanager
+    def recording_lock(path, label="environment"):
+        events.append("lock")
+        with real_lock(path, label):
+            yield
+        events.append("unlock")
+
+    real_saved, real_persist = server._saved_wake_enabled, server._persist_wake_enabled
+
+    def saved():
+        events.append("read")
+        return real_saved()
+
+    def persist(enabled):
+        events.append("write")
+        return real_persist(enabled)
+
+    monkeypatch.setattr(config_backend, "path_write_lock", recording_lock)
+    monkeypatch.setattr(server, "_saved_wake_enabled", saved)
+    monkeypatch.setattr(server, "_persist_wake_enabled", persist)
+
+    result = _click(monkeypatch, surface="auto", engine=lambda _cfg: _DeafToJose())["result"]
+
+    assert result["enabled_persisted"] is True
+    assert events[:2] == ["read", "lock"], events  # the gesture's saved value, then the settle lock
+    assert events[2:4] == ["read", "write"]  # compare and write both inside it
