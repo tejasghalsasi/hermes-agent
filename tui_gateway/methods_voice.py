@@ -360,14 +360,20 @@ def _saved_wake_token(value: object) -> str:
 
 def _settle_enabling_gesture(transport, saved: object) -> dict | None:
     """After a ``persist: true`` start: write ``enabled: true`` only if the file still holds what
-    it held when the gesture began (compare-and-set). If another surface wrote meanwhile, its
-    choice is the latest intent: on stays on (nothing to write); off stops this listener and
-    returns ``None``. Otherwise the reply fields; when the write (or the re-read) fails, the
-    listener keeps running for the session and ``persist_error`` / ``persist_if`` say so."""
+    it held when the gesture began (compare-and-set). The compare and the write are taken under
+    the config file's write lock, so a disable another surface saves cannot land between them
+    (#169468). If another surface wrote meanwhile, its choice is the latest intent: on stays on
+    (nothing to write); off stops this listener and returns ``None``. Otherwise the reply fields;
+    when the write (or the re-read) fails, the listener keeps running for the session and
+    ``persist_error`` / ``persist_if`` say so."""
+    from hermes_cli.config_backend import path_write_lock
+    from hermes_constants import get_hermes_home
     from speech.wake_word.phrases import wake_on
     unsaved = {"enabled_persisted": False, "persist_if": _saved_wake_token(saved)}
     try:
-        now = _saved_wake_enabled()
+        with path_write_lock(get_hermes_home() / "config.yaml", "config"):
+            now = _saved_wake_enabled()
+            error = _persist_wake_enabled(True) if now == saved else ""
     except Exception as e:  # health: allow BLE001 -- the listener already runs; an unreadable config must not orphan it, the caller reports it
         return {**unsaved, "persist_error": str(e) or type(e).__name__}
     if now != saved:
@@ -375,7 +381,6 @@ def _settle_enabling_gesture(transport, saved: object) -> dict | None:
             return {"enabled_persisted": False}
         _release_wake_for_transport(transport)
         return None
-    error = _persist_wake_enabled(True)
     return {**unsaved, "persist_error": error} if error else {"enabled_persisted": True}
 
 
