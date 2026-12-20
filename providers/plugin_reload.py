@@ -14,9 +14,11 @@ The copies are read for the whole life of the process, so they live under ``<roo
 Hermes root, which deleting a profile never removes) and not in a temp dir that is cleaned by age (#156493). A
 process that takes the setup lock makes an ``owned-`` root and holds an OS lock on its ``owner.lock`` until it exits;
 the next such process reclaims the owned roots whose lock file nobody holds: their process is gone, killed or
-crashed included. Creating a root and that sweep run under the setup lock, so a sweep never sees a root its owner has
-made but not locked yet. A process that cannot take the setup lock makes an ``unswept-`` root instead, which no sweep
-matches: removed on its normal exit, left behind by a crash.
+crashed included. A forked child inherits the owner descriptor and so keeps its parent's lock held: the parent's
+exit leaves that root to the child, and a later sweep reclaims it once the last user is gone (#157742). Creating a
+root and that sweep run under the setup lock, so a sweep never sees a root its owner has made but not locked yet. A
+process that cannot take the setup lock makes an ``unswept-`` root instead, which no sweep matches: removed on its
+normal exit, left behind by a crash or by an exit while a forked child still uses it.
 """
 
 from __future__ import annotations
@@ -99,6 +101,24 @@ def _claim_dead_roots(parent: Path) -> list[Path]:
     return claimed
 
 
+def _owner_lock_held(root: Path) -> bool:
+    """Whether *root*'s owner lock is held by some open file description: a live owner, or a forked child that
+    inherited the owner descriptor. A missing lock file means nobody holds it."""
+    from pm.filesystem import lock_fd, unlock_fd
+
+    try:
+        fd = os.open(root / _OWNER_LOCK, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        if lock_fd(fd, wait=False):
+            unlock_fd(fd)
+            return False
+        return True
+    finally:
+        os.close(fd)
+
+
 def _release_root(root: Path, owner_fd: int | None, creator_pid: int) -> None:
     # A forked child inherits this hook and shares the flock (it belongs to the open file): its exit must
     # neither delete the parent's live copy nor drop the parent's lock.
@@ -107,6 +127,10 @@ def _release_root(root: Path, owner_fd: int | None, creator_pid: int) -> None:
     if owner_fd is not None:
         with contextlib.suppress(OSError):
             os.close(owner_fd)
+        # The child's inherited descriptor keeps the lock on the owner file, so the root still has a user:
+        # leave it for the child and let the next process's sweep reclaim it once the child is gone (#157742).
+        if _owner_lock_held(root):
+            return
     shutil.rmtree(long_root(root), ignore_errors=True)
 
 
@@ -126,7 +150,11 @@ def _new_root() -> Path:
         logger.warning("Could not take %s; this process's provider plugin snapshots will not be reclaimed if it "
                        "crashes, and it reclaims no others", parent / _SETUP_LOCK)
         root = Path(tempfile.mkdtemp(prefix=_UNSWEPT_PREFIX, dir=parent))
-        atexit.register(_release_root, root, None, os.getpid())
+        try:
+            owner_fd = lock_path(root / _OWNER_LOCK, timeout=0)
+        except OSError:  # cannot coordinate with a forked child without it: normal exit still removes it
+            owner_fd = None
+        atexit.register(_release_root, root, owner_fd, os.getpid())
         return root
     claimed: list[Path] = []
     try:
