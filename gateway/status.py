@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple, Optional
 from hermes_dir_acl import make_user_dir
 
+from gateway.exit_reasons import WATCHDOG_EXIT_REASONS, is_watchdog_exit_reason  # noqa: F401 -- re-exported facade names
 from gateway.status_inline_source import command_line_runs_inline_source, inline_bootstrap_argv, inline_source_flag_index
 from gateway.status_launcher import resolve_cli_launcher_names
 from hermes_constants import _get_platform_default_hermes_home, get_hermes_home, get_process_hermes_home, profile_layout_name
@@ -369,15 +370,6 @@ def normalize_updated_at(value: Any) -> Optional[str]:
         except (OverflowError, OSError, ValueError):
             return None
     return None
-
-
-# ``exit_reason`` values the out-of-loop watchdogs (gateway/shutdown_watchdog.py) stamp together with
-# ``gateway_state: degraded`` right before they hard-exit a wedged process (#113372).
-WATCHDOG_EXIT_REASONS = frozenset({"loop_liveness_watchdog", "shutdown_watchdog"})
-
-
-def is_watchdog_exit_reason(reason: Any) -> bool:  # str check first: an unhashable one would raise
-    return isinstance(reason, str) and reason in WATCHDOG_EXIT_REASONS
 
 
 def retained_gateway_state(runtime: Any) -> str:

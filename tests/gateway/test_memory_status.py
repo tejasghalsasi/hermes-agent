@@ -220,11 +220,19 @@ class TestCollectMemoryStatus:
             assert status["last_boot_watchdog_exit"] is False
             assert status["last_boot_memory_starved"] is False
 
-    def test_oom_kill_scope_surfaces_only_from_the_closed_set(self, tmp_path: Path) -> None:
-        for prior, expected in (({"prior_oom_kill_seen": True, "prior_oom_kill_scope": "host"}, "host"),
-                                ({"prior_oom_kill_seen": True, "prior_oom_kill_scope": "cgroup"}, "cgroup"),
-                                ({"prior_oom_kill_seen": True, "prior_oom_kill_scope": ["x"]}, None),
-                                ({"prior_oom_kill_scope": "host"}, None)):
+    def test_oom_kill_scope_surfaces_from_the_closed_set_or_a_valid_scope_only(self, tmp_path: Path) -> None:
+        for prior, expected in (
+            # legacy rows persisted both fields
+            ({"prior_oom_kill_seen": True, "prior_oom_kill_scope": "host"}, "host"),
+            ({"prior_oom_kill_seen": True, "prior_oom_kill_scope": "cgroup"}, "cgroup"),
+            ({"prior_oom_kill_seen": False, "prior_oom_kill_scope": "host"}, None),
+            # current rows persist the scope only; a valid scope implies seen
+            ({"prior_oom_kill_scope": "host"}, "host"),
+            ({"prior_oom_kill_scope": "cgroup"}, "cgroup"),
+            ({"prior_oom_kill_scope": ["x"]}, None),
+            ({"prior_oom_kill_seen": True, "prior_oom_kill_scope": ["x"]}, None),
+            ({"prior_oom_kill_seen": True}, None),
+        ):
             _write_sentinel(tmp_path, {"phase": "running", "pid": 999, **prior})
             assert collect_memory_status(tmp_path, now=_NOW)["last_boot_oom_kill"] == expected
 

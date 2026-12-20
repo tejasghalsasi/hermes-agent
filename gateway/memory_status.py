@@ -14,6 +14,8 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from gateway.exit_reasons import is_watchdog_exit_reason
+
 # Thresholds on system MemAvailable.  ``critical`` doubles as the lifecycle
 # ledger's OOM-suspicion heuristic: a level that makes a later unclean death
 # "suspected OOM" already warns while the process is alive.
@@ -78,8 +80,6 @@ def _read_state_files(home: Optional[Path]) -> tuple:
 def _prior_watchdog_flags(sentinel: dict[str, Any]) -> tuple[bool, bool]:
     """``(watchdog_exit, memory_starved)`` for the previous life, from the ``prior_exit_reason`` /
     ``prior_host_memory_pressure`` keys the lifecycle ledger stamps at boot (#148527)."""
-    from gateway.status import is_watchdog_exit_reason
-
     watchdog = is_watchdog_exit_reason(sentinel.get("prior_exit_reason"))
     return watchdog, watchdog and sentinel.get("prior_host_memory_pressure") == PRESSURE_CRITICAL
 
@@ -125,8 +125,10 @@ def collect_memory_status(
         status["last_boot_unclean"] = bool(sentinel.get("prior_unclean_exit"))
         status["last_boot_suspected_oom"] = bool(sentinel.get("prior_suspected_oom"))
         scope = sentinel.get("prior_oom_kill_scope")
-        status["last_boot_oom_kill"] = scope if sentinel.get("prior_oom_kill_seen") is True and scope in (
-            "cgroup", "host") else None
+        # New rows persist the scope only (a valid scope implies seen); legacy rows also carry
+        # prior_oom_kill_seen, so an explicit old False still suppresses the verdict.
+        seen = sentinel.get("prior_oom_kill_seen", scope in ("cgroup", "host"))
+        status["last_boot_oom_kill"] = scope if seen is True and scope in ("cgroup", "host") else None
         status["last_boot_watchdog_exit"], status["last_boot_memory_starved"] = _prior_watchdog_flags(sentinel)
         started_at = sentinel.get("started_at")
         status["boot_id"] = started_at if isinstance(started_at, str) and started_at else None

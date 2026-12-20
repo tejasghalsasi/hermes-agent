@@ -54,7 +54,6 @@ class _Kernel:
         if host is not None:
             self.vmstat.write_text(_VMSTAT.format(n=host), encoding="utf-8")
         self.self_cgroup.write_text(cgroup_line, encoding="utf-8")
-        lifecycle_ledger._cgroup_v2_events_path.cache_clear()  # a new membership: as if another process
         if cgroup is not None:
             self.events.write_text(_EVENTS.format(n=cgroup), encoding="utf-8")
 
@@ -68,9 +67,7 @@ class _Kernel:
 
 @pytest.fixture
 def kernel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    lifecycle_ledger._cgroup_v2_events_path.cache_clear()
     yield _Kernel(tmp_path / "kernel", monkeypatch)
-    lifecycle_ledger._cgroup_v2_events_path.cache_clear()
 
 
 def _died_with_heartbeat(home: Path, oom: dict | None, *, heartbeat_pid: int = _DEAD_PID, age_s: float = 5.0,
@@ -124,11 +121,57 @@ def test_cgroup_counter_increase_is_cgroup_scoped_oom_kill_activity(tmp_path: Pa
     assert evidence is not None and evidence["oom_kill_seen"] is True
     assert evidence["oom_kill_scope"] == "cgroup"
     sentinel = json.loads(get_lifecycle_sentinel_path(tmp_path).read_text(encoding="utf-8"))
-    assert sentinel["prior_oom_kill_seen"] is True and sentinel["prior_oom_kill_scope"] == "cgroup"
+    assert sentinel["prior_oom_kill_scope"] == "cgroup" and "prior_oom_kill_seen" not in sentinel
     assert collect_memory_status(tmp_path)["last_boot_oom_kill"] == "cgroup"
     [record] = [json.loads(line) for line in
                 (tmp_path / "logs" / "gateway-exit-diag.log").read_text(encoding="utf-8").splitlines()]
     assert record["tag"] == "gateway.previous_unclean_exit" and record["oom_kill_scope"] == "cgroup"
+
+
+def test_record_startup_persists_only_the_oom_kill_scope(tmp_path: Path, kernel: _Kernel) -> None:
+    kernel.set(host=7, cgroup=2)
+    _died_with_heartbeat(tmp_path, sample_oom_kills())
+    kernel.set(host=8, cgroup=3)
+
+    record_startup(home=tmp_path)
+
+    sentinel = json.loads(get_lifecycle_sentinel_path(tmp_path).read_text(encoding="utf-8"))
+    assert sentinel["prior_oom_kill_scope"] == "cgroup"
+    assert "prior_oom_kill_seen" not in sentinel
+    assert collect_memory_status(tmp_path)["last_boot_oom_kill"] == "cgroup"
+
+
+@pytest.mark.parametrize("partial", [
+    pytest.param(lambda sample: {k: v for k, v in sample.items() if k != "cgroup_oom_kills"},
+                 id="missing-cgroup-counter"),
+    pytest.param(lambda sample: {**sample, "cgroup_oom_kills": "2"}, id="string-cgroup-counter"),
+    pytest.param(lambda sample: {**sample, "cgroup_oom_kills": True}, id="bool-cgroup-counter"),
+])
+def test_partial_prior_cgroup_sample_falls_back_to_the_host_counter(tmp_path: Path, kernel: _Kernel,
+                                                                    partial) -> None:
+    kernel.set(host=7, cgroup=2)
+    prior = partial(sample_oom_kills())
+    assert prior["cgroup_id"] == kernel.events.parent.stat().st_ino  # id present, counter unusable
+    _died_with_heartbeat(tmp_path, prior)
+    kernel.set(host=8, cgroup=2)  # cgroup counter unchanged; another host process was OOM-killed
+
+    evidence = detect_unclean_exit(tmp_path)
+
+    assert evidence is not None and evidence.get("oom_kill_scope") == "host"
+
+
+def test_partial_current_cgroup_sample_falls_back_to_the_host_counter(
+        tmp_path: Path, kernel: _Kernel, monkeypatch: pytest.MonkeyPatch) -> None:
+    kernel.set(host=7, cgroup=2)
+    prior = sample_oom_kills()
+    _died_with_heartbeat(tmp_path, prior)
+    now = {**prior, "host_oom_kills": prior["host_oom_kills"] + 1}
+    now.pop("cgroup_oom_kills")  # cgroup id matches, but the current cgroup counter is unusable
+    monkeypatch.setattr(lifecycle_ledger, "sample_oom_kills", lambda: now)
+
+    evidence = detect_unclean_exit(tmp_path)
+
+    assert evidence is not None and evidence.get("oom_kill_scope") == "host"
 
 
 def test_cgroup_counter_wins_over_another_process_raising_the_host_counter(tmp_path: Path, kernel: _Kernel) -> None:
@@ -301,7 +344,6 @@ def test_non_utf8_cgroup_path_still_records_the_unclean_exit(tmp_path: Path, ker
     kernel.set(host=7, cgroup=2)
     _died_with_heartbeat(tmp_path, sample_oom_kills())
     kernel.self_cgroup.write_bytes(b"0::/system.slice/hermes-\xff.service\n")
-    lifecycle_ledger._cgroup_v2_events_path.cache_clear()
 
     assert cgroup_cleanup._own_cgroup_path() == "/system.slice/hermes-\udcff.service"
     evidence = record_startup(home=tmp_path)
@@ -327,13 +369,16 @@ def test_a_failing_oom_enrichment_keeps_the_unclean_verdict(tmp_path: Path, kern
     assert sentinel["prior_unclean_exit"] is True
 
 
-def test_the_cgroup_path_is_resolved_once_per_process(kernel: _Kernel, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cgroup_path_is_re_resolved_after_a_move_between_cgroups(kernel: _Kernel) -> None:
     kernel.set(host=7, cgroup=2)
-    calls: list[int] = []
-    real = cgroup_cleanup._own_cgroup_path
-    monkeypatch.setattr(cgroup_cleanup, "_own_cgroup_path", lambda: calls.append(1) or real())
+    first = sample_oom_kills()
 
-    first, second = sample_oom_kills(), sample_oom_kills()
+    moved_events = kernel.cgroup_root / "system.slice" / "hermes-gateway-moved.service" / "memory.events"
+    moved_events.parent.mkdir(parents=True)
+    moved_events.write_text(_EVENTS.format(n=11), encoding="utf-8")
+    kernel.self_cgroup.write_text("0::/system.slice/hermes-gateway-moved.service\n", encoding="utf-8")
+    second = sample_oom_kills()
 
-    assert first == second and first["cgroup_oom_kills"] == 2
-    assert calls == [1]
+    assert first["cgroup_oom_kills"] == 2
+    assert second["cgroup_oom_kills"] == 11
+    assert second["cgroup_id"] == moved_events.parent.stat().st_ino

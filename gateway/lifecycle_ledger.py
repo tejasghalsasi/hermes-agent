@@ -17,10 +17,11 @@ import math
 import os
 import time
 from contextlib import closing
-from functools import lru_cache
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, Optional
+
+from gateway.exit_reasons import is_watchdog_exit_reason
 
 logger = logging.getLogger(__name__)
 
@@ -116,11 +117,10 @@ _CGROUP_ROOT = Path("/sys/fs/cgroup")
 _OOM_WINDOW_S = 900.0
 
 
-@lru_cache(maxsize=1)
 def _cgroup_v2_events_path() -> Optional[Path]:
     """This process's cgroup v2 ``memory.events``, or ``None`` without a unified-hierarchy entry.
-    Resolved once per process, not per heartbeat: a supervised gateway is not moved between
-    cgroups, and one that is keeps sampling its first cgroup's counters."""
+    Resolved on every sample: a gateway moved between cgroups must follow its current cgroup's
+    counters instead of the first one it saw."""
     try:
         from gateway.cgroup_cleanup import _own_cgroup_path
 
@@ -194,7 +194,12 @@ def _oom_kill_scope(prior: Any) -> Optional[str]:
     now = sample_oom_kills()
     if prior["boot_id"] != now.get("boot_id"):
         return None  # a reboot reset the counters; nothing to compare
-    same_cgroup = type(prior.get("cgroup_id")) is int and prior.get("cgroup_id") == now.get("cgroup_id")
+    same_cgroup = (
+        type(prior.get("cgroup_id")) is int
+        and prior.get("cgroup_id") == now.get("cgroup_id")
+        and type(prior.get("cgroup_oom_kills")) is int
+        and type(now.get("cgroup_oom_kills")) is int
+    )
     key, source = ("cgroup_oom_kills", "cgroup") if same_cgroup else ("host_oom_kills", "host")
     before, after = prior.get(key), now.get(key)
     if type(before) is int and type(after) is int and after > before:
@@ -409,8 +414,6 @@ def _report_watchdog_exit(sentinel: dict[str, Any], home: Optional[Path]) -> dic
     (``phase=exited`` with a ``WATCHDOG_EXIT_REASONS`` reason), after appending a
     ``gateway.previous_watchdog_exit`` exit-diag record; ``{}`` otherwise.  Without this the
     next claim overwrites the only record of why the gateway restarted (#148527)."""
-    from gateway.status import is_watchdog_exit_reason
-
     reason = sentinel.get("exit_reason")
     if sentinel.get("phase") != "exited" or not is_watchdog_exit_reason(reason):
         return {}
@@ -466,7 +469,7 @@ def record_startup(home: Optional[Path] = None, *, defer_integrity_check: bool =
             if evidence.get("suspected_oom"):
                 claim["prior_suspected_oom"] = True
             if evidence.get("oom_kill_seen"):
-                claim["prior_oom_kill_seen"], claim["prior_oom_kill_scope"] = True, evidence.get("oom_kill_scope")
+                claim["prior_oom_kill_scope"] = evidence.get("oom_kill_scope")  # valid scope implies seen
         claim.update(watchdog_exit)
         _write_sentinel(claim, home)
     except Exception:
