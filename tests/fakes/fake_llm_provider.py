@@ -53,6 +53,7 @@ class Text:
     completion_tokens: int = 20
     cached_tokens: int = 0
     finish_reason: str | None = "stop"
+    omit_usage: bool = False  # providers that ignore stream_options.include_usage
 
 
 @dataclass
@@ -444,7 +445,7 @@ def _chunk(delta: dict[str, Any], finish: str | None = None) -> dict[str, Any]:
 
 def _message_for(
     resp: Text | ToolCall, server: FakeLLMServer, prompt_tokens: int | None = None,
-) -> tuple[dict[str, Any], str, dict[str, Any]]:
+) -> tuple[dict[str, Any], str | None, dict[str, Any] | None]:
     if isinstance(resp, Text):
         message: dict[str, Any] = {"role": "assistant", "content": resp.text}
         if resp.reasoning:
@@ -452,7 +453,7 @@ def _message_for(
         if resp.refusal:
             message["refusal"] = resp.refusal
         pt = resp.prompt_tokens if prompt_tokens is None else prompt_tokens
-        usage = {
+        usage = None if resp.omit_usage else {
             "prompt_tokens": pt,
             "completion_tokens": resp.completion_tokens,
             "total_tokens": pt + resp.completion_tokens,

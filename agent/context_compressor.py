@@ -2648,10 +2648,18 @@ class ContextCompressor(
         self._clear_terminal_summary_failures()
 
     def update_from_response(self, usage: dict[str, Any]):
-        """Update tracked token usage from API response."""
+        """Update tracked token usage from API response.
+
+        ``usage["estimated"]`` marks a rough fallback for a response whose provider omitted
+        usage: refresh the displayed counters only, never promote the estimate to a real
+        provider reading or adjudicate compaction state (``_provider_omits_usage`` and the
+        verification latches belong to provider-reported usage).
+        """
         self.last_prompt_tokens = usage.get("prompt_tokens", 0)
         self.last_completion_tokens = usage.get("completion_tokens", 0)
         self.last_total_tokens = usage.get("total_tokens", self.last_prompt_tokens + self.last_completion_tokens)
+        if usage.get("estimated") is True:
+            return
         self._apply_real_prompt_verdict()
         # Consume the flag once real usage arrives even without prompt_tokens, so it can't stay armed.
         self._verify_compaction_cleared_threshold = self.awaiting_real_usage_after_compression = False

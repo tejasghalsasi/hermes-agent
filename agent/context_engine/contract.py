@@ -206,6 +206,9 @@ class ContextEngine(ABC):
         ``prompt_tokens``/``completion_tokens``/``total_tokens`` are always present; the
         canonical buckets (``input_tokens``, ``output_tokens``, ``cache_read_tokens``,
         ``cache_write_tokens``, ``reasoning_tokens``) are optional on older hosts.
+        ``estimated: true`` marks a rough fallback for a response whose provider omitted
+        usage: update counters for display/context continuity, but never treat it as a
+        provider-reported reading or compaction verdict evidence.
         """
 
     @abstractmethod

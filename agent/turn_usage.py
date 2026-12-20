@@ -3,13 +3,17 @@
 After every successful model API call, ``record_response_usage`` folds ``response.usage``
 into: the context compressor (``update_from_response`` + the compression-budget rearm
 latch), the usage anchor for display/compression math, per-session token/cost counters,
-the state.db token-delta queue, and the observability log line. MoA sessions additionally
-fold advisor fan-out usage into the reported counts and price the aggregator at its REAL
-model/provider. Logger name stays ``agent.conversation_loop`` for caplog parity.
+the state.db token-delta queue, and the observability log line. Responses without usage
+(providers ignoring ``stream_options.include_usage``) fall back to rough token estimates
+with a warning, keeping the route marked usage-less in the compressor. MoA sessions
+additionally fold advisor fan-out usage into the reported counts and price the
+aggregator at its REAL model/provider. Logger name stays ``agent.conversation_loop``
+for caplog parity.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 from contextlib import suppress
 from dataclasses import dataclass
@@ -18,7 +22,9 @@ from typing import Any, Dict, List, Optional
 from agent.image_token_cost import calibrate_from_usage
 from agent.stream_diag import api_timing_field
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
-from agent.usage_pricing import CostResult, estimate_usage_cost, normalize_usage, with_served_service_tier
+from agent.usage_pricing import (
+    CanonicalUsage, CostResult, estimate_usage_cost, normalize_usage, with_served_service_tier,
+)
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -150,18 +156,121 @@ def usage_cost_or_unknown(model: str, usage: Any, **route: Any) -> CostResult:
         return CostResult(amount_usd=None, status="unknown", source="none", label="n/a")
 
 
+def _response_output_text(response: Any) -> str:
+    """Text a response generated, across the Chat, Messages and Responses shapes.
+
+    Used only to size the rough-token fallback when a provider omits usage; it
+    includes visible content, reasoning and tool-call arguments because all three
+    are output tokens.
+    """
+    parts: list[str] = []
+
+    def _add(value: Any) -> None:
+        if isinstance(value, str):
+            if value:
+                parts.append(value)
+        elif isinstance(value, dict):
+            _add(value.get("text"))
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                _add(item)
+
+    def _get(obj: Any, key: str) -> Any:
+        return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
+
+    choices = _get(response, "choices")
+    if choices:
+        choice = choices[0]
+        message = _get(choice, "message")
+        if message is not None:
+            _add(_get(message, "content"))
+            for key in ("reasoning_content", "reasoning", "refusal"):
+                _add(_get(message, key))
+            for tool_call in _get(message, "tool_calls") or ():
+                function = _get(tool_call, "function")
+                if function is None:
+                    continue
+                for key in ("name", "arguments"):
+                    value = _get(function, key)
+                    if isinstance(value, str):
+                        _add(value)
+                    elif value is not None:
+                        try:
+                            parts.append(json.dumps(value, default=str, ensure_ascii=False))
+                        except Exception:
+                            parts.append(str(value))
+    else:
+        content = _get(response, "content")
+        if isinstance(content, (list, tuple)):
+            # Anthropic Messages blocks.
+            for block in content:
+                block_type = _get(block, "type")
+                if block_type == "text":
+                    _add(_get(block, "text"))
+                elif block_type in ("thinking", "redacted_thinking"):
+                    _add(_get(block, "thinking") or _get(block, "data"))
+                elif block_type in ("tool_use", "server_tool_use"):
+                    _add(_get(block, "name"))
+                    tool_input = _get(block, "input")
+                    if isinstance(tool_input, str):
+                        _add(tool_input)
+                    elif tool_input is not None:
+                        try:
+                            parts.append(json.dumps(tool_input, default=str, ensure_ascii=False))
+                        except Exception:
+                            parts.append(str(tool_input))
+        else:
+            _add(content)
+        output = _get(response, "output")
+        if isinstance(output, (list, tuple)):
+            # Codex Responses items.
+            for item in output:
+                item_type = _get(item, "type")
+                if item_type in ("message", "reasoning"):
+                    _add(_get(item, "content"))
+                    _add(_get(item, "summary"))
+                    _add(_get(item, "text"))
+                elif item_type in ("function_call", "custom_tool_call"):
+                    for key in ("name", "arguments", "input"):
+                        _add(_get(item, key))
+                elif item_type == "output_text":
+                    _add(_get(item, "text"))
+        if not parts:
+            _add(_get(response, "output_text"))
+    return "\n".join(parts)
+
+
+def estimate_usage_less_tokens(response: Any, messages: list[dict[str, Any]]) -> tuple[int, int]:
+    """``(prompt, completion)`` rough-token estimate for a response whose provider omitted usage."""
+    from agent.model_metadata import estimate_messages_tokens_rough, estimate_tokens_rough
+
+    prompt_tokens = 0
+    if messages:
+        try:
+            prompt_tokens = max(0, int(estimate_messages_tokens_rough(messages)))
+        except Exception:
+            logger.debug("Rough input-token estimate failed", exc_info=True)
+    try:
+        completion_tokens = max(0, int(estimate_tokens_rough(_response_output_text(response))))
+    except Exception:
+        logger.debug("Rough output-token estimate failed", exc_info=True)
+        completion_tokens = 0
+    return prompt_tokens, completion_tokens
+
+
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
 ) -> ResponseUsageOutcome:
     """Fold ``response.usage`` into compressor, anchors, session counters, state.db
-    and the API-call log line (see module docstring). No-usage responses only
-    consume a pending compaction verdict. Returns the loop-visible outcome."""
+    and the API-call log line (see module docstring). No-usage responses fall back
+    to rough token estimates (with a warning) so accounting stays non-zero. Returns
+    the loop-visible outcome."""
     rearmed = False
     compressor = agent.context_compressor
     # Count every completed provider attempt, including providers that omit usage.
-    # Token/cost accounting below stays gated on real usage, but the request itself
-    # must remain observable.
+    # Token/cost accounting uses provider usage when present, else the rough
+    # fallback below; the request itself must remain observable either way.
     agent.session_api_calls += 1
     if not (hasattr(response, 'usage') and response.usage):
         if getattr(compressor, "awaiting_real_usage_after_compression", False):
@@ -172,10 +281,89 @@ def record_response_usage(
         _note_usage_less = getattr(compressor, "note_usage_less_response", None)
         if callable(_note_usage_less):
             _note_usage_less()
-        logger.info(
-            "API call #%d: model=%s provider=%s in=? out=? total=? latency=%.1fs usage=unavailable%s",
-            agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,
-            api_timing_field(agent),
+        est_in, est_out = estimate_usage_less_tokens(response, messages)
+        est_total = est_in + est_out
+        estimated_usage = CanonicalUsage(input_tokens=est_in, output_tokens=est_out)
+        estimated_dict = {
+            "prompt_tokens": est_in,
+            "completion_tokens": est_out,
+            "total_tokens": est_total,
+            "input_tokens": est_in,
+            "output_tokens": est_out,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "reasoning_tokens": 0,
+        }
+        # Fallback for providers that omit usage (MiniMax et al): rough counts keep
+        # status/cost/context accounting non-zero. The ``estimated`` flag tells the
+        # compressor these are display counters, never provider truth or compaction
+        # verdict evidence; the usage anchor stays untouched for the same reason.
+        _update_compressor = getattr(compressor, "update_from_response", None)
+        if callable(_update_compressor):
+            with suppress(Exception):
+                _update_compressor({**estimated_dict, "estimated": True})
+        agent._last_turn_usage = dict(estimated_dict)
+        agent._last_prompt_size_tokens = est_in
+        from agent.prompt_cache_lifecycle import session_totals_lock
+
+        with session_totals_lock(agent):
+            add_session_usage(agent, estimated_usage, prompt_tokens=est_in,
+                              completion_tokens=est_out, total_tokens=est_total)
+        with suppress(Exception):
+            hist = getattr(agent, "_api_latency_history", None)
+            if hist is not None:
+                hist.append(float(api_duration))
+            ohist = getattr(agent, "_api_output_history", None)
+            if ohist is not None:
+                ohist.append(int(est_out))
+        cost_result = usage_cost_or_unknown(
+            getattr(agent, "model", ""), estimated_usage, provider=getattr(agent, "provider", None),
+            base_url=getattr(agent, "base_url", ""), api_key=getattr(agent, "api_key", ""),
+        )
+        _cost_delta = float(cost_result.amount_usd) if cost_result.amount_usd is not None else None
+        if _cost_delta is not None:
+            with session_totals_lock(agent):
+                agent.session_estimated_cost_usd = (
+                    getattr(agent, "session_estimated_cost_usd", 0.0) + _cost_delta)
+        agent.session_cost_status = cost_result.status
+        agent.session_cost_source = cost_result.source
+        if getattr(agent, "_session_db", None) and getattr(agent, "session_id", None):
+            try:
+                if not getattr(agent, "_session_db_created", False):
+                    agent._ensure_db_session()
+                queue_usage(
+                    agent,
+                    input_tokens=est_in,
+                    output_tokens=est_out,
+                    cache_read_tokens=0,
+                    cache_write_tokens=0,
+                    reasoning_tokens=0,
+                    estimated_cost_usd=_cost_delta,
+                    cost_status=cost_result.status,
+                    cost_source=cost_result.source,
+                    billing_provider=getattr(agent, "provider", None),
+                    billing_base_url=getattr(agent, "base_url", None),
+                    billing_mode="subscription_included"
+                    if cost_result.status == "included" else None,
+                    model=getattr(agent, "model", None),
+                    api_call_count=1,
+                    task=getattr(agent, "_turn_route_task", "") or "",
+                )
+            except Exception as e:
+                logger.debug(
+                    "Estimated token persistence failed (session=%s, tokens=%d): %s",
+                    getattr(agent, "session_id", None), est_total, e,
+                )
+        if getattr(agent, "verbose_logging", False):
+            logging.debug(
+                "Estimated token usage (provider returned no usage): prompt=%d, completion=%d, total=%d",
+                est_in, est_out, est_total,
+            )
+        logger.warning(
+            "API call #%d: model=%s provider=%s in=%d out=%d total=%d latency=%.1fs "
+            "usage=estimated (no usage data from provider; rough token estimate)%s",
+            agent.session_api_calls, getattr(agent, "model", ""), getattr(agent, "provider", None) or "unknown",
+            est_in, est_out, est_total, api_duration, api_timing_field(agent),
         )
         return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
 
