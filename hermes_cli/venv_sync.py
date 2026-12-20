@@ -163,6 +163,17 @@ def collect_superseded_generations(project_root: Path) -> None:
 #: a network-bound source-update completion.
 _METADATA_FLAGS = frozenset({"-h", "--help", "-V", "--version"})
 
+#: Commands whose only job is printing CLI metadata. Shell startup files run
+#: ``hermes completion <shell>`` on every new shell, so it must stay as read-only as
+#: ``--help``/``--version`` (#173263): no dependency sync, update tail, or
+#: pending-update consumption. A normal launch still owes any repair.
+_READ_ONLY_METADATA_COMMANDS = frozenset({"completion"})
+
+
+def is_read_only_metadata_command(command: list[str]) -> bool:
+    """Whether *command* only prints metadata and must not repair or sync the install."""
+    return bool(command) and command[0] in _READ_ONLY_METADATA_COMMANDS
+
 
 def _is_read_only_gateway_status(command: list[str]) -> bool:
     """Whether *command* is the recovery diagnostic that must not run an update tail."""
@@ -683,6 +694,8 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
             # fenced the gateway. Completing that same tail first can take minutes and
             # leaves the user without the fence diagnosis or a usable restart remedy.
             or _is_read_only_gateway_status(command)
+            # Shell completion is eval'd at shell startup; it prints the script only (#173263).
+            or is_read_only_metadata_command(command)
             or os.environ.get("HERMES_DISABLE_LAZY_INSTALLS", "").lower() in ("1", "true", "yes")
             or not (root / ".git").exists()
             or not (root / "pyproject.toml").is_file()):

@@ -3076,11 +3076,14 @@ def main():
         from pm.paths import install_root
         maybe_run_boot_bootstrap(install_root())
 
-    # Every dispatch but bare/serve --help (a remote's 15 s probe) gets one passive PM verdict.
+    # Every dispatch but bare/serve --help (a remote's 15 s probe) and read-only metadata
+    # commands (shell completion runs at shell startup, #173263) gets one passive PM verdict.
     try:
-        from hermes_cli.venv_sync import check_runtime
+        from hermes_cli._parser import command_argv
+        from hermes_cli.venv_sync import check_runtime, is_read_only_metadata_command
         from pm.paths import install_root
-        probe = sys.argv[1:] in (["-h"], ["--help"], ["serve", "-h"], ["serve", "--help"])
+        probe = (sys.argv[1:] in (["-h"], ["--help"], ["serve", "-h"], ["serve", "--help"])
+                 or is_read_only_metadata_command(command_argv(sys.argv[1:])))
         problem = None if probe else check_runtime(install_root())
         if problem:
             print(f"⚠ {problem}", file=sys.stderr)
