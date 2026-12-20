@@ -275,6 +275,42 @@ async def test_debounced_text_never_replaces_a_queued_location():
 
 
 @pytest.mark.asyncio
+async def test_debounced_text_never_merges_into_internal_admitted_wake():
+    """A receipted internal wake in the pending slot must not absorb debounced human text.
+
+    The wake carries ``internal`` and ``_admitted_before_drain``; merging human text into it
+    would make that text inherit both and run during a restart drain (#145047). The flush must
+    refuse the merge, leave the wake intact, and keep the human text buffered for its own turn.
+    """
+    adapter = _make_adapter()
+    wake = _make_event("wake")
+    wake.internal = True
+    wake._admitted_before_drain = True
+    session_key = build_session_key(wake.source)
+    adapter._active_sessions[session_key] = asyncio.Event()
+    adapter._pending_messages[session_key] = wake
+
+    await adapter.handle_message(_make_event("human text"))
+    assert adapter._text_debounce[session_key].event.text == "human text"
+
+    assert await adapter._flush_text_debounce_now(session_key) is False
+    pending = adapter._pending_messages[session_key]
+    assert pending is wake
+    assert pending.text == "wake"
+    assert pending.internal is True
+    assert pending._admitted_before_drain is True
+    assert adapter._text_debounce[session_key].event.text == "human text"
+
+    # Once the drain takes the wake, the human text lands as its own unmarked turn.
+    adapter._pending_messages.pop(session_key)
+    assert await adapter._flush_text_debounce_now(session_key) is True
+    human = adapter._pending_messages[session_key]
+    assert human.text == "human text"
+    assert human.internal is False
+    assert human._admitted_before_drain is False
+
+
+@pytest.mark.asyncio
 async def test_control_and_clarify_messages_bypass_text_debounce():
     adapter = _make_adapter()
     started: list[str] = []

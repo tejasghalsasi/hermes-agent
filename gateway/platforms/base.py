@@ -3588,10 +3588,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         return existing.same_burst_sender(event) and not existing.reply_context_conflicts(event)
 
     def _pending_takes_text(self, pending: MessageEvent, event: MessageEvent) -> bool:
-        """The slot can absorb debounced text: ``merge_pending_message_event`` joins it into a TEXT
-        or media slot and would REPLACE any other (a queued location)."""
-        return self._can_merge_text_debounce_events(pending, event) and (
-            pending.message_type == MessageType.TEXT or bool(pending.media_urls))
+        """Slot absorbs debounced text unless it is an internal wake (#145047)."""
+        return (not getattr(pending, "internal", False)
+                and self._can_merge_text_debounce_events(pending, event) and (
+            pending.message_type == MessageType.TEXT or bool(pending.media_urls)))
 
     def _text_debounce_delay(self, session_key: str) -> float:
         """Return bounded busy-text debounce delay for ``session_key``."""
