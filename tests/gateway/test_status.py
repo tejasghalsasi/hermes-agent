@@ -2,7 +2,9 @@
 
 import json
 import os
+import subprocess
 import sys
+import textwrap
 import threading
 import time
 from pathlib import Path
@@ -1460,6 +1462,52 @@ class TestCorruptStatusFiles:
         p = tmp_path / "runtime.json"
         p.write_bytes(b"\xff\xfe\x00\x80not utf-8\x81")
         assert status._read_json_file(p) is None
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or not hasattr(os, "mkfifo"),
+    reason="requires POSIX FIFOs",
+)
+def test_get_running_pid_does_not_block_on_writerless_fifo(tmp_path):
+    """A writerless FIFO at gateway.pid must read as an unreadable record, not a hang.
+
+    Runs the reader in a subprocess so the unpatched base (which blocks in
+    Path.read_text) fails the bounded timeout instead of wedging pytest.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    os.mkfifo(home / "gateway.pid")
+    root = Path(__file__).resolve().parents[2]
+    script = textwrap.dedent(f"""
+        import sys
+        sys.path.insert(0, {str(root)!r})
+        from gateway import status
+
+        if not status.acquire_gateway_runtime_lock():
+            print("LOCK_FAILED", flush=True)
+            sys.exit(2)
+        result = status.get_running_pid(cleanup_stale=False)
+        print("RESULT:", result, flush=True)
+        status.release_gateway_runtime_lock()
+    """)
+    env = {**os.environ, "HERMES_HOME": str(home), "PYTHONPATH": str(root)}
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(
+            "get_running_pid blocked on a writerless FIFO at gateway.pid "
+            "instead of returning within the 10s bounded timeout"
+        )
+    assert proc.returncode == 0, proc.stderr
+    assert "RESULT: None" in proc.stdout
 
 
 class TestParseActiveAgents:

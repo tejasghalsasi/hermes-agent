@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -811,16 +812,44 @@ def _build_runtime_status_record() -> dict[str, Any]:
     }
 
 
+def _read_regular_text_file(path: Path) -> Optional[str]:
+    """Text of a regular file at ``path``, else None.
+
+    Opens non-blocking (and without following symlinks where the platform supports it),
+    verifies the opened descriptor is a regular file, then reads from that same fd. A
+    writerless FIFO at a status/pid/lock path would otherwise block every reader forever.
+    """
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    fd = -1
+    try:
+        fd = os.open(path, flags)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "r", encoding="utf-8-sig") as handle:
+            fd = -1
+            return handle.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+    finally:
+        if fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+
 def _read_json_file(path: Path, *, bare_pid_ok: bool = False) -> Optional[dict[str, Any]]:
     """JSON object at ``path``, or None when absent/empty/unreadable/invalid. ``bare_pid_ok`` also
     accepts legacy bare-integer PID files as ``{"pid": N}``."""
-    try:
-        raw = path.read_text(encoding="utf-8-sig").strip()
-    except (OSError, UnicodeDecodeError):
-        # OSError: file vanished or permission flipped between exists() and
-        # read. UnicodeDecodeError: file holds non-UTF-8 / binary garbage
-        # (a truncated or clobbered status file). Either way it's unusable.
+    raw = _read_regular_text_file(path)
+    if raw is None:
+        # OSError (vanished, permission flipped, symlink refused, non-regular file),
+        # UnicodeDecodeError (non-UTF-8 binary garbage): unusable.
         return None
+    raw = raw.strip()
     if not raw:
         return None
     try:
