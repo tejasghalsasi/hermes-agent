@@ -263,14 +263,17 @@ def acquire_tts_lease(lease: str, tts_config: Optional[dict[str, Any]] = None) -
         _cancel_keep_warm_locked()
         _tts_leases.add(lease)
         _tts_owners[home] = owner
-        _tts_owner_generations[home] = _keep_warm_generation
+        generation = _tts_owner_generations[home] = _keep_warm_generation
         holders = len(_tts_leases)
     with _tts_teardown_lock:  # another thread's running unload finishes before this warm
         pass
     result = warm_tts_provider(tts_config)
     with _tts_lease_lock:
         # An unload during the load claimed this owner, but the load left the resource up again.
-        if home not in _tts_owners:
+        # Restore only while this acquisition is still the home's latest: a newer acquisition
+        # (even one already consumed by a nested unload) supersedes this old owner context, so
+        # re-registering it would make a later cycle signal the stale context.
+        if home not in _tts_owners and _tts_owner_generations.get(home) == generation:
             _tts_owners[home] = owner
             _tts_owner_generations[home] = _keep_warm_generation
         # Every holder released while the load ran: the window starts now that the model is resident.
