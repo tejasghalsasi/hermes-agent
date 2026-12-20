@@ -140,7 +140,8 @@ def guard_whole_home_removal(home: Path, project: Path) -> Path:
 
 def plan_data_removal(home: Path, project: Path, userdata: Path | None = None) -> DataRemovalPlan:
     from hermes_constants import get_default_hermes_root
-    from hermes_cli.home_data_layout import PROVIDER_PLUGIN_SNAPSHOT_PARTS
+    from hermes_cli.home_data_layout import (
+        PROVIDER_PLUGIN_SNAPSHOT_PARTS, is_provider_plugin_snapshot_entry)
     from pm.environments import base_venv, installs_root, store_root
     from hermes_cli.steward import is_bundled_payload
     from agent.checkpoints.pruning import store_lock_path
@@ -155,6 +156,13 @@ def plan_data_removal(home: Path, project: Path, userdata: Path | None = None) -
         home / "runtime" / "active_sessions.lock", home / "cron" / ".tick.lock",
         store_lock_path(home / "checkpoints"), home / _DATA_REMOVED_RECORD,
     }
+    runtime_dir = machine / "runtime"
+    if runtime_dir.is_dir():
+        try:
+            protected.update(entry for entry in runtime_dir.iterdir()
+                             if is_provider_plugin_snapshot_entry(entry.name))
+        except OSError:
+            pass
     if home == machine:
         protected.add(machine / "profiles")
     if is_bundled_payload(project):

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import types
 from pathlib import Path
 
@@ -39,6 +40,53 @@ def _parent() -> Path:
 def _seed(*roots: Path) -> None:
     for root in roots:
         (root / "pkg").mkdir(parents=True)
+
+
+def _deny_chmod(path: Path, monkeypatch) -> None:
+    """Let *path* behave like another user's directory: chmod on it fails, as it does off-owner."""
+    real_chmod = os.chmod
+
+    def chmod(target, mode, *args, **kwargs):
+        target_path = None if isinstance(target, int) else Path(target)
+        if target_path == path:
+            raise PermissionError(1, "Operation not permitted", str(target))
+        return real_chmod(target, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", chmod)
+
+
+@pytest.mark.platforms("posix")  # POSIX directory modes
+def test_the_snapshot_parent_follows_the_home_shared_mode_policy(loader, tmp_path, monkeypatch):
+    reload, _hooks = loader
+    for var in ("HERMES_MANAGED", "HERMES_CONTAINER", "HERMES_SKIP_CHMOD", "HERMES_UID", "HERMES_GID"):
+        monkeypatch.delenv(var, raising=False)
+    probe = tmp_path / "mode-probe"
+    probe.mkdir()
+    os.chmod(probe, 0o2770)
+    expected = stat.S_IMODE(os.stat(probe).st_mode)
+    monkeypatch.setenv("HERMES_HOME_MODE", "2770")
+
+    root = reload._new_root()
+
+    assert root.parent == _parent()
+    assert stat.S_IMODE(os.stat(_parent()).st_mode) == expected
+
+
+@pytest.mark.platforms("posix")  # POSIX directory modes
+def test_an_unwritable_shared_parent_falls_back_to_a_per_uid_snapshot_root(loader, tmp_path, monkeypatch):
+    reload, _hooks = loader
+    shared = _parent()
+    shared.mkdir(parents=True)
+    os.chmod(shared, 0o555)
+    _deny_chmod(shared, monkeypatch)
+    source = tmp_path / "source-plugin"
+    source.mkdir()
+    (source / "__init__.py").write_text("VALUE = 'ok'\n", encoding="utf-8")
+
+    copy = reload._snapshot(source, "shared_root_demo")
+
+    assert (copy / "__init__.py").read_text(encoding="utf-8") == "VALUE = 'ok'\n"
+    assert copy.parents[1].parent == _parent().parent / f"provider-plugins-{os.getuid()}"
 
 
 def test_dead_owned_roots_are_reclaimed_and_everything_else_is_kept(loader):
@@ -166,19 +214,23 @@ def test_backups_and_profile_clones_leave_the_snapshots_out(tmp_path):
     from hermes_cli.backup import _should_exclude
     from hermes_cli.profiles import _clone_all_copytree_ignore
 
-    for rel in ("runtime/provider-plugins/x/owner.lock", "profiles/work/runtime/provider-plugins/x/a.py"):
+    for rel in ("runtime/provider-plugins/x/owner.lock", "runtime/provider-plugins-1000/x/a.py",
+                "profiles/work/runtime/provider-plugins/x/a.py"):
         assert _should_exclude(Path(rel))
     assert not _should_exclude(Path("runtime/active_sessions.json"))
 
     source = tmp_path / "source"
     (source / "runtime" / "provider-plugins" / "owned-x").mkdir(parents=True)
     (source / "runtime" / "provider-plugins" / "owned-x" / "a.py").write_text("")
+    (source / "runtime" / "provider-plugins-1000" / "owned-x").mkdir(parents=True)
+    (source / "runtime" / "provider-plugins-1000" / "owned-x" / "a.py").write_text("")
     (source / "runtime" / "active_sessions.json").write_text("{}")
     (source / "skills" / "runtime" / "provider-plugins").mkdir(parents=True)  # a skill's own data: copied
     clone = tmp_path / "clone"
     shutil.copytree(source, clone, ignore=_clone_all_copytree_ignore(source))
 
     assert not (clone / "runtime" / "provider-plugins").exists()
+    assert not (clone / "runtime" / "provider-plugins-1000").exists()
     assert (clone / "runtime" / "active_sessions.json").is_file()
     assert (clone / "skills" / "runtime" / "provider-plugins").is_dir()
 
@@ -192,6 +244,9 @@ def test_a_data_only_uninstall_keeps_the_snapshots_live_processes_import(loader,
     (home / "notes.md").write_text("user data", encoding="utf-8")
     (root / "pkg").mkdir()
     (root / "pkg" / "lazy.py").write_text("x = 1\n", encoding="utf-8")
+    fallback = home / "runtime" / "provider-plugins-12345" / "owned-x"
+    (fallback / "pkg").mkdir(parents=True)
+    (fallback / "pkg" / "lazy.py").write_text("x = 1\n", encoding="utf-8")
     project = tmp_path / "project"
     (project / "hermes_cli").mkdir(parents=True)
 
@@ -199,3 +254,4 @@ def test_a_data_only_uninstall_keeps_the_snapshots_live_processes_import(loader,
 
     assert not failures and not (home / "notes.md").exists()
     assert (root / "pkg" / "lazy.py").is_file()
+    assert (fallback / "pkg" / "lazy.py").is_file()

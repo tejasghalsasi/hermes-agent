@@ -15,16 +15,31 @@ HOST_MANAGED_ROOT_DIRS = frozenset({"portal-recovery", "lost+found"})
 
 # Frozen copies of provider plugins that Hermes processes import from (``providers.plugin_reload``), as path parts
 # relative to the Hermes root: one directory per process, live or left by a crash, rebuilt from ``plugins/``.
+# ``provider-plugins-<uid>`` is the per-UID sibling used when the shared parent is owned by another user (#157756).
 PROVIDER_PLUGIN_SNAPSHOT_PARTS = ("runtime", "provider-plugins")
 
 
+def is_provider_plugin_snapshot_entry(name: str) -> bool:
+    """Whether *name* under ``<home>/runtime`` is a provider-plugin snapshot parent (shared or per-UID)."""
+    leaf = PROVIDER_PLUGIN_SNAPSHOT_PARTS[1]
+    return name == leaf or name.startswith(f"{leaf}-")
+
+
+def is_provider_plugin_snapshot_path(parts: Iterable[str]) -> bool:
+    """Whether path *parts* relative to a home or Hermes root name a provider-plugin snapshot tree."""
+    parts = tuple(parts)
+    return (len(parts) >= 2 and parts[0] == PROVIDER_PLUGIN_SNAPSHOT_PARTS[0]
+            and is_provider_plugin_snapshot_entry(parts[1]))
+
+
 def provider_plugin_snapshot_dir(directory: str, names: Iterable[str], home: Path) -> set[str]:
-    """For a copytree ignore walking *home*: the snapshot dir when *directory* is ``<home>/runtime``."""
-    parent, leaf = PROVIDER_PLUGIN_SNAPSHOT_PARTS
-    if leaf not in names:
+    """For a copytree ignore walking *home*: the snapshot dirs when *directory* is ``<home>/runtime``."""
+    parent = PROVIDER_PLUGIN_SNAPSHOT_PARTS[0]
+    matches = {name for name in names if is_provider_plugin_snapshot_entry(name)}
+    if not matches:
         return set()
     try:
-        return {leaf} if Path(directory).resolve() == Path(home).resolve() / parent else set()
+        return matches if Path(directory).resolve() == Path(home).resolve() / parent else set()
     except (OSError, ValueError):
         return set()
 

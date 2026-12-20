@@ -11,12 +11,15 @@ in ``sys.modules`` with its ``__path__`` on its own copy, so anything built from
 imports even its not-yet-loaded files from that version: every object runs one version end to end, never a mix.
 
 The copies are read for the whole life of the process, so they live under ``<root>/runtime/provider-plugins`` (the
-Hermes root, which deleting a profile never removes) and not in a temp dir that is cleaned by age (#156493). A
-process that takes the setup lock makes an ``owned-`` root and holds an OS lock on its ``owner.lock`` until it exits;
-the next such process reclaims the owned roots whose lock file nobody holds: their process is gone, killed or
-crashed included. Creating a root and that sweep run under the setup lock, so a sweep never sees a root its owner has
-made but not locked yet. A process that cannot take the setup lock makes an ``unswept-`` root instead, which no sweep
-matches: removed on its normal exit, left behind by a crash.
+Hermes root, which deleting a profile never removes) and not in a temp dir that is cleaned by age (#156493). The
+parent is created with the home's directory-mode policy so a shared root (managed setgid home, ``HERMES_HOME_MODE``,
+or a configured container mount) keeps the group access it is meant to have; if this process still cannot write it
+(an older directory owned by another UID), it uses the per-UID sibling ``<root>/runtime/provider-plugins-<uid>``
+instead (#157756). A process that takes the setup lock makes an ``owned-`` root and holds an OS lock on its
+``owner.lock`` until it exits; the next such process reclaims the owned roots whose lock file nobody holds: their
+process is gone, killed or crashed included. Creating a root and that sweep run under the setup lock, so a sweep
+never sees a root its owner has made but not locked yet. A process that cannot take the setup lock makes an
+``unswept-`` root instead, which no sweep matches: removed on its normal exit, left behind by a crash.
 """
 
 from __future__ import annotations
@@ -34,7 +37,7 @@ import uuid
 from pathlib import Path
 
 from hermes_cli.home_data_layout import PROVIDER_PLUGIN_SNAPSHOT_PARTS
-from hermes_constants import get_default_hermes_root, mkdir_under_hermes_home
+from hermes_constants import apply_secure_dir_policy, get_default_hermes_root, mkdir_under_hermes_home
 from pm.filesystem import long_root
 
 logger = logging.getLogger(__name__)
@@ -110,12 +113,42 @@ def _release_root(root: Path, owner_fd: int | None, creator_pid: int) -> None:
     shutil.rmtree(long_root(root), ignore_errors=True)
 
 
-def _new_root() -> Path:
-    """This process's root: ``owned-`` with its owner lock held until the process exits, or ``unswept-`` without one
-    when the setup lock is unavailable."""
+class _ParentUnavailable(Exception):
+    """The chosen snapshot parent could not be written by this process; another location may work."""
+
+    def __init__(self, parent: Path, cause: OSError):
+        super().__init__(f"{parent} is not writable: {cause}")
+        self.parent = parent
+        self.cause = cause
+
+
+def _prepare_parent(parent: Path, root: Path) -> Path:
+    """Create the snapshot parent (and ``runtime`` above it) with the home's directory-mode policy.
+
+    ``apply_secure_dir_policy`` gives the parent the operator's shared mode (``HERMES_HOME_MODE``), keeps a managed
+    install's setgid/umask sharing untouched, and leaves container mounts to the operator, while the default is
+    owner-only. Without it the first UID to start owns a 0755 parent and every other UID's copy fails with
+    ``PermissionError`` (#157756).
+    """
+    runtime = mkdir_under_hermes_home(root / "runtime")
+    apply_secure_dir_policy(runtime, home=root)
+    parent = mkdir_under_hermes_home(parent)
+    apply_secure_dir_policy(parent, home=root)
+    return parent
+
+
+def _per_uid_parent(root: Path) -> Path | None:
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        return None
+    return root / "runtime" / f"{PROVIDER_PLUGIN_SNAPSHOT_PARTS[1]}-{getuid()}"
+
+
+def _new_root_in(parent: Path) -> Path:
+    """Make this process's root under an already prepared *parent*, or raise :class:`_ParentUnavailable` when the
+    parent itself cannot be written."""
     from pm.filesystem import lock_path
 
-    parent = mkdir_under_hermes_home(get_default_hermes_root().joinpath(*PROVIDER_PLUGIN_SNAPSHOT_PARTS))
     try:
         setup_fd = lock_path(parent / _SETUP_LOCK, timeout=_SETUP_WAIT_SECONDS)
     except PermissionError:  # another user's lock file: a home shared across UIDs
@@ -125,13 +158,19 @@ def _new_root() -> Path:
         # name no sweep matches. It is still removed on a normal exit; after a crash it stays.
         logger.warning("Could not take %s; this process's provider plugin snapshots will not be reclaimed if it "
                        "crashes, and it reclaims no others", parent / _SETUP_LOCK)
-        root = Path(tempfile.mkdtemp(prefix=_UNSWEPT_PREFIX, dir=parent))
+        try:
+            root = Path(tempfile.mkdtemp(prefix=_UNSWEPT_PREFIX, dir=parent))
+        except OSError as exc:
+            raise _ParentUnavailable(parent, exc) from exc
         atexit.register(_release_root, root, None, os.getpid())
         return root
     claimed: list[Path] = []
     try:
         claimed = _claim_dead_roots(parent)
-        root = Path(tempfile.mkdtemp(prefix=_OWNED_PREFIX, dir=parent))
+        try:
+            root = Path(tempfile.mkdtemp(prefix=_OWNED_PREFIX, dir=parent))
+        except OSError as exc:
+            raise _ParentUnavailable(parent, exc) from exc
         try:
             owner_fd = lock_path(root / _OWNER_LOCK, timeout=0)
         except BaseException:
@@ -145,6 +184,42 @@ def _new_root() -> Path:
         for claim in claimed:
             shutil.rmtree(long_root(claim), ignore_errors=True)
     atexit.register(_release_root, root, owner_fd, os.getpid())
+    return root
+
+
+def _new_root() -> Path:
+    """This process's root: ``owned-`` with its owner lock held until the process exits, or ``unswept-`` without one
+    when the setup lock is unavailable. Falls back to a per-UID sibling parent, and finally the process temp dir, if
+    the shared parent is not writable by this user."""
+    root_home = get_default_hermes_root()
+    candidates = [root_home.joinpath(*PROVIDER_PLUGIN_SNAPSHOT_PARTS)]
+    if (fallback := _per_uid_parent(root_home)) is not None:
+        candidates.append(fallback)
+    last_error: OSError | None = None
+    for candidate in candidates:
+        try:
+            parent = _prepare_parent(candidate, root_home)
+        except OSError as exc:
+            last_error = exc
+            logger.debug("Could not create provider plugin snapshot parent %s: %s", candidate, exc)
+            continue
+        try:
+            return _new_root_in(parent)
+        except _ParentUnavailable as exc:
+            last_error = exc.cause
+            logger.warning("Provider plugin snapshot parent %s is not writable by this user (%s); trying a "
+                           "per-user location", parent, exc.cause)
+    # Last resort: a temp root, which #156493 moved away from only because an age cleaner can remove files a live
+    # process later imports lazily. Serving no provider plugin at all is worse; warn so the failure is diagnosable.
+    try:
+        root = Path(tempfile.mkdtemp(prefix="hermes-provider-plugins-"))
+    except OSError:
+        if last_error is not None:
+            raise last_error
+        raise
+    logger.warning("Provider plugin snapshots live in the temporary directory %s; an age cleaner may remove them "
+                   "while this process runs", root)
+    atexit.register(_release_root, root, None, os.getpid())
     return root
 
 
