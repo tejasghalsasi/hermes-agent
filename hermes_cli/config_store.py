@@ -45,7 +45,10 @@ class ConfigLayer(str, Enum):
     """Which projection of ``config.yaml`` to read."""
 
     RAW = "raw"
-    """User ``config.yaml`` as written: no defaults, no ``${VAR}`` expansion, no managed overlay."""
+    """User ``config.yaml`` as written: no defaults, no ``${VAR}`` expansion, no managed overlay.
+    Behavioral RAW reads (``OnReadError.EMPTY`` / ``RECOVER``) are empty under
+    ``--ignore-user-config``; :meth:`ConfigStore.read_unbuffered` and strict ``RAISE`` reads
+    still open the file for write-back round-trips and pre-write guards."""
 
     EFFECTIVE = "effective"
     """User ``config.yaml`` → ``${VAR}`` expansion → managed overlay → model-key canonicalization (no defaults)."""

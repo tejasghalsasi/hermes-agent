@@ -188,6 +188,13 @@ _LAST_EXPANDED_CONFIG_BY_PATH: dict[str, Any] = {}
 _LOAD_CONFIG_CACHE: dict[str, tuple[Any, ...]] = {}
 # path -> (mtime_ns, size, ino, ctime_ns, racy digest, raw yaml dict) for read_raw_config() (no defaults merged in).
 _RAW_CONFIG_CACHE: dict[str, tuple[Any, ...]] = {}
+# Shared object for read_raw_config_readonly() under --ignore-user-config (stable identity, never mutate).
+_IGNORED_RAW_CONFIG_READONLY: dict[str, Any] = {}
+
+
+def _ignored_raw_config(want_deepcopy: bool) -> dict[str, Any]:
+    """Raw user-layer read in a run that ignores ``config.yaml``: the layer is empty, no file read."""
+    return EmptyConfigRead() if want_deepcopy else _IGNORED_RAW_CONFIG_READONLY
 
 # Env var names written to .env that aren't in OPTIONAL_ENV_VARS (managed by setup/provider
 # flows directly). Also the set reload_env() may remove from os.environ.
@@ -1281,7 +1288,7 @@ def _offer_skill_config_vars(missing_skill_config: list[dict[str, Any]], results
         [f"{v['key']} — {v['description']} (from skill: {v.get('skill', 'unknown')})" for v in missing_skill_config],
         "  Configure skill settings? [y/N]: "):
         return
-    config = read_raw_config()
+    config = read_user_config_raw()
     try:
         from agent.skill_utils import SKILL_CONFIG_PREFIX
     except Exception:
@@ -1623,6 +1630,11 @@ def _read_raw_config_impl(
         snapshot = _worker_config_snapshot()
         if snapshot is not None:
             return snapshot
+    if user_config_ignored():
+        # The effective loaders treat the user layer as absent under --ignore-user-config. Behavioral
+        # raw reads must agree; explicit write-back/diagnostic reads use read_user_config_raw() or
+        # ConfigStore.read_unbuffered(), which still open the file.
+        return _ignored_raw_config(want_deepcopy)
 
     # Lock-free fast path for cache hits — `_RAW_CONFIG_CACHE` replaces each `(*sig, data)` tuple
     # wholesale; `_CONFIG_LOCK` only serializes re-parses and writers (`save_config()`).
@@ -1667,7 +1679,9 @@ def _read_raw_config_impl(
 
 
 def read_raw_config() -> dict[str, Any]:
-    """Read config.yaml as-is (no defaults merged, no migration); ``{}`` if missing/unparseable."""
+    """Read the user config layer as-is (no defaults merged, no migration); ``{}`` if missing/unparseable
+    or when this run ignores user config (``--ignore-user-config``). Use :func:`read_user_config_raw`
+    for the on-disk file in write-back paths and raw-file diagnostics."""
     return ConfigStore.active().read(ConfigLayer.RAW, on_error=OnReadError.EMPTY)
 
 
@@ -1686,6 +1700,7 @@ def read_user_config_raw(config_path: Optional[Path] = None) -> dict[str, Any]:
 
 def read_raw_config_readonly() -> dict[str, Any]:
     """``read_raw_config()`` without the per-call deepcopy, for callers that ONLY READ.
+    Under ``--ignore-user-config`` returns the shared empty mapping (same identity across calls).
     **Mutating the result corrupts the in-process cache for every subsequent caller.**"""
     return ConfigStore.active().read(ConfigLayer.RAW, on_error=OnReadError.EMPTY, readonly=True)
 

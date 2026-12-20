@@ -274,16 +274,37 @@ class TestIgnoreUserConfigInSharedLoaders:
 
     def test_every_loader_skips_the_user_file(self, home):
         from agent.subagents.config import _load_config as delegation_config
-        from hermes_cli.config import load_config, load_config_readonly, read_raw_config
+        from hermes_cli.config import load_config, load_config_readonly, read_raw_config, read_raw_config_readonly, read_user_config_raw
         from hermes_cli.config_effective import load_user_config_effective
 
         for loaded in (load_config(), load_config_readonly()):
             assert loaded["delegation"]["max_iterations"] == _default("delegation", "max_iterations")
             assert loaded["display"]["skin"] == _default("display", "skin")
             assert "notes" not in (loaded.get("mcp_servers") or {})
-        assert read_raw_config()["delegation"]["max_iterations"] == 7  # the write-back view is the file
+        assert read_raw_config() == {}
+        assert read_raw_config_readonly() == {}
+        assert read_user_config_raw()["delegation"]["max_iterations"] == 7  # explicit raw write-back view is the file
         assert "delegation" not in load_user_config_effective()
         assert delegation_config()["max_iterations"] == _default("delegation", "max_iterations")
+
+    def test_raw_readers_see_the_ignored_user_layer_as_empty(self, home):
+        from hermes_cli.config import read_raw_config, read_raw_config_readonly, read_user_config_raw
+        from hermes_cli.config_effective import load_user_config_effective, load_user_config_raw_last_good
+
+        assert read_raw_config() == {}
+        assert read_raw_config_readonly() == {}
+        assert read_raw_config_readonly() is read_raw_config_readonly()
+        assert "delegation" not in load_user_config_effective()
+        assert load_user_config_raw_last_good() == {}
+        assert read_user_config_raw()["delegation"]["max_iterations"] == 7
+
+    def test_an_ignored_broken_file_is_never_parsed(self, home):
+        (home / "config.yaml").write_text("delegation: [broken", encoding="utf-8")
+        from hermes_cli.config import read_raw_config, read_raw_config_readonly
+
+        assert read_raw_config() == {}
+        assert read_raw_config_readonly() == {}
+        assert not (home / "backups").exists()
 
     @pytest.mark.parametrize("write", ["save_config", "atomic_config_replace", "set_config_value"])
     def test_every_config_write_is_refused(self, home, write):

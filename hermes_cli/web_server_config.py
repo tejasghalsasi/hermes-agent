@@ -11,7 +11,7 @@ from hermes_cli.config import (
     cfg_get,
     clear_model_endpoint_credentials,
     find_provider_entry,
-    read_raw_config,
+    read_user_config_raw,
 )
 from hermes_cli.config_backend import refusing_locked_omissions
 from hermes_cli.config_route_guard import clear_aux_credentials_on_route_change
@@ -623,7 +623,7 @@ def _resolve_assignment_credentials(model_cfg: dict, provider: str, provider_ent
     """
     from hermes_cli.model_assignment import drop_model_key
     try:
-        _stored, raw_entry = find_provider_entry(read_raw_config().get("providers"), provider)
+        _stored, raw_entry = find_provider_entry(read_user_config_raw().get("providers"), provider)
     except Exception:
         raw_entry = None
     if not isinstance(raw_entry, dict):

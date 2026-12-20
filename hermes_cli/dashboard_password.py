@@ -129,7 +129,7 @@ def _current_username() -> str:
 def _shadow_refusal() -> Optional[str]:
     """Why the overriding names cannot be cleared (an administrator-pinned one), or None. Asked before
     config.yaml is written: ``remove_env_value`` refuses by returning False."""
-    from hermes_cli.config import _ENV_REF_RE, _env_ref_var_name, read_raw_config, require_env_writable
+    from hermes_cli.config import _ENV_REF_RE, _env_ref_var_name, read_user_config_raw, require_env_writable
     for name in SHADOWING_ENV:
         try:
             require_env_writable(name, "remove")
@@ -137,7 +137,7 @@ def _shadow_refusal() -> Optional[str]:
             return f"{exc} It overrides config.yaml"
     from hermes_cli import managed_scope
     removing = set(_dotenv_shadows())
-    for config in (read_raw_config(), managed_scope.load_managed_config()):
+    for config in (read_user_config_raw(), managed_scope.load_managed_config()):
         raw = ((config.get("dashboard") or {}).get("basic_auth") or {})
         raw_user = raw.get("username") if isinstance(raw, dict) else None
         if isinstance(raw_user, str) and any(

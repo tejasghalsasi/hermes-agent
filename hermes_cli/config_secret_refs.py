@@ -141,8 +141,8 @@ def other_endpoint_reads(env_name: str, base_url: str, own_provider: Any = None)
     """True when a RAW config block for an endpoint other than ``base_url`` reads ``env_name``.
     ``own_provider`` is the ``providers.<key>`` being saved: its on-disk row is the caller itself,
     even when this save changes its ``base_url``."""
-    from hermes_cli.config import read_raw_config
-    raw = read_raw_config()
+    from hermes_cli.config import read_user_config_raw
+    raw = read_user_config_raw()
     providers = raw.get("providers")
     own = providers.get(own_provider) if own_provider is not None and isinstance(providers, dict) else None
     mine = _canonical_endpoint(base_url)

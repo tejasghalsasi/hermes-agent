@@ -141,11 +141,11 @@ def _validate_lsp_edit(key: str, value: str, force: bool) -> None:
     from copy import deepcopy
     from hermes_cli.config import (
         _coerce_config_set_value, _exit_invalid, _refuse_container_type_mismatch, _set_nested,
-        read_raw_config_readonly,
+        read_user_config_raw,
     )
     from hermes_cli.config_section_guard import _guard_section_overwrite
 
-    doc = deepcopy(read_raw_config_readonly())
+    doc = deepcopy(read_user_config_raw())
     parsed = _coerce_config_set_value(key, value)
     _guard_section_overwrite(key, parsed, doc, force)
     parsed = _refuse_container_type_mismatch(key, parsed, doc, force)

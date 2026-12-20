@@ -253,7 +253,8 @@ BUILTIN_PROVIDER_IDS = frozenset(dict.keys(PROVIDER_REGISTRY))
 # a plugin never observes a partially initialized auth module (CONTRACT: during discovery a plugin may
 # rely only on ``ProviderConfig`` and ``PROVIDER_REGISTRY`` from here — nothing defined below).
 from hermes_cli.config import (
-    atomic_config_replace, config_exists, get_hermes_home, get_config_path, read_raw_config, require_readable_config_before_write, require_writable_config)
+    atomic_config_replace, config_exists, get_hermes_home, get_config_path, read_raw_config,
+    read_user_config_raw, require_readable_config_before_write, require_writable_config)
 
 # Plugin profiles (plugins/model-providers/<name>/) are mirrored into PROVIDER_REGISTRY with the
 # auth_type they declare; the mirror lives in the sibling so it can be re-run after discovery.
@@ -2245,7 +2246,7 @@ def _update_config_for_provider(
         auth_store["active_provider"] = provider_id
         _save_auth_store(auth_store)
 
-    config = read_raw_config()
+    config = read_user_config_raw()
     current_model = config.get("model")
     if isinstance(current_model, dict):
         model_cfg = dict(current_model)
@@ -2307,7 +2308,7 @@ def _reset_config_provider() -> Path:
     if not config_exists(config_path):
         return config_path
     require_readable_config_before_write(config_path)
-    config = read_raw_config()
+    config = read_user_config_raw()
     if not config:
         return config_path
     model = config.get("model")

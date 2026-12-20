@@ -26,7 +26,7 @@ from hermes_cli.web_server_profiles import (
     _approval_mode_of, _broadcast_gateway_session_info, _is_other_profile, _parse_model_entries,
 )
 from fastapi import HTTPException, Request
-from hermes_cli.config import DEFAULT_CONFIG, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge
+from hermes_cli.config import DEFAULT_CONFIG, OPTIONAL_ENV_VARS, read_raw_config, read_user_config_raw, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge
 from hermes_cli.config_providers import (
     _CAMEL_ALIASES, ENDPOINT_ADDRESS_FIELDS, _canonical_api_mode, _custom_provider_entry_to_provider_config,
 )
@@ -500,7 +500,7 @@ def _api_key_display(entry: dict[str, Any]) -> tuple[bool, Optional[str]]:
 
 def _raw_provider_api_key(endpoint_id: str) -> Any:
     """The on-disk (un-expanded) ``api_key`` of a providers entry, or ``None``."""
-    _stored, entry = find_provider_entry(read_raw_config().get("providers"), endpoint_id)
+    _stored, entry = find_provider_entry(read_user_config_raw().get("providers"), endpoint_id)
     return entry.get("api_key") if isinstance(entry, dict) else None
 
 
@@ -756,9 +756,9 @@ def _apply_endpoint_key(entry: dict[str, Any], body: CustomEndpointUpdate, endpo
     elif submitted_key is not None:
         # Blank field means "clear the key", not "leave it alone". Keep a variable another block
         # still reads: model.api_key (the main picker reuses this row's variable) or a legacy name.
-        from hermes_cli.config import read_raw_config
+        from hermes_cli.config import read_user_config_raw
         from hermes_cli.config_secret_refs import env_reference_owners
-        raw = read_raw_config()
+        raw = read_user_config_raw()
         own = raw["providers"].get(stored_key) if isinstance(raw.get("providers"), dict) else None
         if not any(block is not own for block in env_reference_owners(raw, env_var)):
             env_write_allowed_or_409(env_var, "remove")

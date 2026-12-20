@@ -226,8 +226,11 @@ def load_user_config_raw_last_good(
     instead (this process's, then the newest ``backups/config/*.good`` copy a ``load_config()`` or
     effective load left, else ``{}``), warned once per file signature, so a torn write never reads
     as "nothing configured". For read-only callers that expand values themselves (skill paths
-    expand against the tool HOME, #12260). When *want_deepcopy* is False the result may alias the
-    shared cache: never mutate."""
+    expand against the tool HOME, #12260). Under ``--ignore-user-config`` the user layer is empty
+    (``{}`` / ``EmptyConfigRead``), matching ``load_user_config_effective()``. When
+    *want_deepcopy* is False the result may alias the shared cache: never mutate."""
+    if user_config_ignored():
+        return _config._ignored_raw_config(want_deepcopy)
     if _RAW_RECOVERED and (config_path is not None or worker_config_snapshot() is None):
         target_path = config_path if config_path is not None else _config.get_config_path()
         path_key = str(target_path)

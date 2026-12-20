@@ -188,10 +188,15 @@ def test_config_store_consistent_under_ignore_user_config_and_worker_snapshot(tm
     (root / "config.yaml").write_text("model:\n  default: root-live\n", encoding="utf-8")
     (other / "config.yaml").write_text("model:\n  default: other-live\n", encoding="utf-8")
 
-    # Under HERMES_IGNORE_USER_CONFIG=1, both EFFECTIVE and MERGED ignore user config.yaml.
+    # Under HERMES_IGNORE_USER_CONFIG=1, EFFECTIVE, MERGED and behavioral RAW reads ignore user config.yaml.
     monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
     assert "model" not in ConfigStore.for_home(other).read(ConfigLayer.EFFECTIVE)
     assert ConfigStore.for_home(other).read(ConfigLayer.MERGED)["model"] != {"default": "other-live"}
+    assert ConfigStore.for_home(other).read(ConfigLayer.RAW, on_error=OnReadError.EMPTY) == {}
+    assert ConfigStore.for_home(other).read(ConfigLayer.RAW, on_error=OnReadError.RECOVER) == {}
+    # Explicit raw reads (write-back and pre-write guard) still see the on-disk user layer.
+    assert ConfigStore.for_home(other).read_unbuffered() == {"model": {"default": "other-live"}}
+    assert cfg.require_readable_config_before_write(other / "config.yaml") == {"model": {"default": "other-live"}}
     monkeypatch.delenv("HERMES_IGNORE_USER_CONFIG", raising=False)
 
     # Inside a managed worker serving root: root().read_unbuffered() returns snapshot, not live disk;

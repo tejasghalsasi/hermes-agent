@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 import hermes_yaml as yaml
 from fastapi import APIRouter, HTTPException, Query
 
-from hermes_cli.config import get_config_path, read_raw_config
+from hermes_cli.config import get_config_path, read_user_config_raw
 from hermes_cli.web_deps import late
 from hermes_cli.web_routers._common import config_write_allowed_or_409, corrupt_store_as_status, http_failure
 from hermes_cli.web_server_profiles import (
@@ -67,7 +67,7 @@ async def update_config_raw(body: RawConfigUpdate, profile: Optional[str] = None
             # Full-document replacement: the editor owns the whole file; never
             # merge omitted sections back from disk.
             # See #62723.
-            approvals_mode_changed = _approval_mode_of(parsed) != _approval_mode_of(read_raw_config())
+            approvals_mode_changed = _approval_mode_of(parsed) != _approval_mode_of(read_user_config_raw())
             save_config(parsed, merge_existing=False)
         # Same indicator refresh as the schema-driven save.
         if approvals_mode_changed and not _is_other_profile(body.profile or profile):

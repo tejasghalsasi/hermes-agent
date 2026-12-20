@@ -160,3 +160,27 @@ def test_a_managed_null_override_does_not_block_a_later_pause(tmp_path, monkeypa
     _write(cfg_path, "kanban:\n  max_in_progress: 3\n  max_spawn: 0\n")
     dispatcher.refresh_caps(load_config)
     assert settings.max_spawn == 0
+
+
+def test_ignored_user_config_live_caps_follow_the_effective_view(tmp_path, monkeypatch, caplog):
+    """``--ignore-user-config``: a user-set cap in config.yaml must not make every live-cap re-read
+    look like a lost load. The caps follow the effective view (DEFAULT_CONFIG + managed) and a
+    managed cap edit still applies."""
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    managed_cfg = managed / "config.yaml"
+    _write(managed_cfg, "kanban:\n  max_spawn: 2\n")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    _home(tmp_path, monkeypatch, "kanban:\n  max_in_progress: 3\n  max_in_progress_per_profile: 2\n")
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+
+    settings = kwd._resolve_dispatcher_settings(load_config().get("kanban", {}), kb)
+    dispatcher = kwd._KanbanDispatcher(MagicMock(), settings)
+    assert (settings.max_spawn, settings.max_in_progress, settings.max_in_progress_per_profile) == (2, None, None)
+
+    _write(managed_cfg, "kanban:\n  max_spawn: 4\n")
+    with caplog.at_level(logging.WARNING, logger=kwd.logger.name):
+        dispatcher.refresh_caps(load_config)
+
+    assert (settings.max_spawn, settings.max_in_progress, settings.max_in_progress_per_profile) == (4, None, None)
+    assert not [r for r in caplog.records if "cap re-read skipped" in r.getMessage()]
