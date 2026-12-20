@@ -210,6 +210,120 @@ def test_two_desktops_reaching_one_machine_share_the_target(root):
         [DESKTOP_A, "d" * 32], [DESKTOP_B]]
 
 
+def test_shared_machine_is_online_when_any_desktop_reports_it_online(root):
+    """Two Desktops publishing one machine hash are one target to the bots. Its liveness belongs
+    to all of them: the first Desktop's view must not hide another Desktop seeing the machine up."""
+    row = {**_rows()[0], "install": "c" * 32}
+    bot_relay.write_remote_roster(root, [{**row, "online": False}], DESKTOP_A)
+    bot_relay.write_remote_roster(root, [{**row, "online": True}], DESKTOP_B)
+
+    roster = bot_relay.read_remote_roster(root)
+    assert len(roster) == 1 and roster[0]["desktops"] == [DESKTOP_A, DESKTOP_B]
+    assert roster[0].get("online") is True
+    target = bot_relay.resolve_remote_target("hermes@cloud-1", roster)
+    env = bot_relay.enqueue_envelope(root, target=target, message="hi", sender_profile="ops", sender_handle="ops")
+    assert env["target_desktops"] == [DESKTOP_A, DESKTOP_B]
+
+    # The reverse publisher order agrees; all offline stays offline; all unknown stays absent.
+    bot_relay.write_remote_roster(root, [{**row, "online": True}], DESKTOP_A)
+    bot_relay.write_remote_roster(root, [{**row, "online": False}], DESKTOP_B)
+    assert bot_relay.read_remote_roster(root)[0].get("online") is True
+
+    bot_relay.write_remote_roster(root, [{**row, "online": False}], DESKTOP_A)
+    assert bot_relay.read_remote_roster(root)[0].get("online") is False
+
+    bot_relay.write_remote_roster(root, [row], DESKTOP_A)
+    bot_relay.write_remote_roster(root, [row], DESKTOP_B)
+    assert "online" not in bot_relay.read_remote_roster(root)[0]
+
+
+def test_two_processes_draining_a_shared_envelope_elect_exactly_one_courier(root, tmp_path):
+    """The outbox lock serializes claiming and narrowing a shared-machine envelope. Tests that drain
+    one Desktop after another pass with the lock removed; two real processes racing over 30 rounds
+    must hand each shared envelope to exactly one of them."""
+    import subprocess
+    import sys
+    import textwrap
+
+    repo = str(Path(bot_relay.__file__).resolve().parents[1])
+    worker = tmp_path / "relay_drain_worker.py"
+    worker.write_text(textwrap.dedent("""\
+        import json, os, sys, time
+        root, desktop, repo = sys.argv[1:4]
+        sys.path.insert(0, repo)
+        from bots import relay
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            if line == "quit":
+                break
+            round_no, barrier = line.split(None, 1)
+            print(f"armed {round_no}", flush=True)
+            while not os.path.exists(barrier):
+                time.sleep(0.0005)
+            envelopes = relay.claim_pending_envelopes(root, desktop)
+            print(f"result {round_no} " + json.dumps([e['id'] for e in envelopes]), flush=True)
+    """), encoding="utf-8")
+
+    procs = [
+        subprocess.Popen(
+            [sys.executable, str(worker), str(root), desktop, repo],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
+        )
+        for desktop in (DESKTOP_A, DESKTOP_B)
+    ]
+
+    def read_line(proc):
+        assert proc.stdout is not None
+        line = proc.stdout.readline()
+        if not line:
+            assert proc.stderr is not None
+            raise AssertionError(f"worker exited early: {proc.stderr.read()}")
+        return line.strip()
+
+    def send_line(proc, line):
+        assert proc.stdin is not None
+        proc.stdin.write(line)
+        proc.stdin.flush()
+
+    try:
+        for round_no in range(30):
+            env = bot_relay.enqueue_envelope(
+                root, target={**_target(), "desktops": [DESKTOP_A, DESKTOP_B]},
+                message=f"shared {round_no}", sender_profile="ops", sender_handle="ops",
+            )
+            barrier = root / f"barrier-{round_no}"
+            for proc in procs:
+                send_line(proc, f"{round_no} {barrier}\n")
+            for proc in procs:
+                assert read_line(proc) == f"armed {round_no}"
+            barrier.touch()
+            got = []
+            for proc in procs:
+                line = read_line(proc)
+                prefix = f"result {round_no} "
+                assert line.startswith(prefix), line
+                got.append(json.loads(line[len(prefix):]))
+            winners = [ids for ids in got if env["id"] in ids]
+            assert len(winners) == 1, f"round {round_no}: {got}"
+            bot_relay.write_reply(root, env["id"], reply="done")
+    finally:
+        for proc in procs:
+            try:
+                if proc.poll() is None:
+                    send_line(proc, "quit\n")
+                    proc.wait(timeout=5)
+            except Exception:
+                proc.kill()
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+
+
 def test_a_claim_cut_short_is_finished_by_the_next_of_its_desktops(root):
     """Claiming a shared envelope is a rename and then a write. A gateway that stopped between the
     two leaves it claimed but still stamped for both: the next of them to drain becomes its
@@ -839,6 +953,67 @@ def test_drain_expires_old_envelope_with_queued_expired_reply(root):
     assert reply["reason"] == "queued_expired"
     assert reply["error"]
     assert not reply["reply"]
+
+
+@pytest.mark.parametrize("settlement", ["queued_expired", "delivery_timeout"])
+def test_settling_old_envelopes_does_not_hold_the_outbox_lock_for_another_desktop(root, monkeypatch, settlement):
+    """Settling expired outbox rows or timed-out claims writes (and fsyncs) a reply per envelope.
+    A large backlog of them used to hold ``outbox.lock`` past ``MAILBOX_LOCK_SECONDS``, so a second
+    Desktop's drain failed with relay_busy. Those writes are idempotent and must happen before the
+    lock: while one Desktop is blocked writing the settlement, another Desktop's drain still claims
+    its fresh envelope."""
+    import threading
+    import time
+
+    base = bot_relay._ensure_dirs(root)
+    fresh = bot_relay.enqueue_envelope(
+        root, target={**_target(), "desktops": [DESKTOP_B]}, message="fresh",
+        sender_profile="ops", sender_handle="ops",
+    )
+    old_id = "e" * 32
+    if settlement == "queued_expired":
+        expired = bot_relay.enqueue_envelope(
+            root, target=_target(), message="old",
+            sender_profile="ops", sender_handle="ops",
+        )
+        old_id = expired["id"]
+        path = base / bot_relay.OUTBOX_DIR / f"{old_id}.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["created_at"] = int(time.time()) - bot_relay.DEFAULT_ENVELOPE_TTL_SECONDS - 10
+        path.write_text(json.dumps(payload), encoding="utf-8")
+    else:
+        payload = {"id": old_id, "created_at": int(time.time()) - bot_relay.REPLY_WAIT_SECONDS - 10,
+                   "canonical_delivery_v1": True, "from_profile": "ops", "from_handle": "ops",
+                   "target_connection": "cloud-1", "target_profile": "scout", "target_handle": "scout",
+                   "message": "old"}
+        (base / bot_relay.CLAIMED_DIR / f"{old_id}.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    real_write_reply = bot_relay.write_reply
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocking_write_reply(root_arg, envelope_id, *, reply="", error="", reason=""):
+        if reason == settlement and threading.current_thread().name == "drain-a":
+            entered.set()
+            assert release.wait(10)
+        return real_write_reply(root_arg, envelope_id, reply=reply, error=error, reason=reason)
+
+    monkeypatch.setattr(bot_relay, "write_reply", blocking_write_reply)
+    results = {}
+    worker = threading.Thread(
+        target=lambda: results.setdefault("a", bot_relay.claim_pending_envelopes(root, DESKTOP_A)),
+        name="drain-a", daemon=True,
+    )
+    worker.start()
+    try:
+        assert entered.wait(10)
+        claimed_b = bot_relay.claim_pending_envelopes(root, DESKTOP_B)
+        assert [e["id"] for e in claimed_b] == [fresh["id"]]
+    finally:
+        release.set()
+        worker.join(10)
+    assert not worker.is_alive()
+    assert results["a"] == []
 
 
 def test_the_outbox_is_claimed_oldest_first(root):

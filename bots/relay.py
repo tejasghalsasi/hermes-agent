@@ -23,6 +23,7 @@ import re
 import shlex
 import shutil
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -252,9 +253,22 @@ def read_remote_roster(root: Path | str) -> list[dict]:
         for row in [row for row in group if row["desktop"]] or group:
             # Rows with no machine hash are never known to be one machine: each stays its own.
             machines.setdefault(row.get("install") or f"desktop:{row['desktop']}", []).append(row)
-        out.extend(rows[0] if len(rows) == 1 else {**rows[0], "desktops": [row["desktop"] for row in rows]}
-                   for rows in machines.values())
+        out.extend(_fold_machine_rows(rows) for rows in machines.values())
     return out
+
+
+def _fold_machine_rows(rows: list[dict]) -> dict:
+    """One target for rows naming the same machine from several Desktops. Liveness is theirs
+    together: online if ANY of them reports the machine online, offline only when none does."""
+    if len(rows) == 1:
+        return rows[0]
+    folded = {**rows[0], "desktops": [row["desktop"] for row in rows]}
+    known = [row["online"] for row in rows if isinstance(row.get("online"), bool)]
+    if known:
+        folded["online"] = any(known)
+    else:
+        folded.pop("online", None)
+    return folded
 
 
 def _target_ids(row: dict) -> set[str]:
@@ -451,9 +465,30 @@ def _sole_courier(claimed: Path, envelope: dict, mine: str) -> dict:
         return envelope
     queued_at = claimed.stat()
     envelope = {**envelope, "target_desktops": [mine]}
-    _atomic_write_json(claimed, envelope)
+    _write_claimed_stamp(claimed, envelope)
     os.utime(claimed, ns=(queued_at.st_atime_ns, queued_at.st_mtime_ns))
     return envelope
+
+
+def _write_claimed_stamp(claimed: Path, envelope: dict) -> None:
+    """Atomically rewrite a claimed envelope's narrowed courier stamp without fsync. The narrowing
+    is idempotent and recoverable by the next drain of its Desktops, so an fsync per envelope (the
+    only thing this write needs from ``_atomic_write_json``) would just hold the outbox lock longer."""
+    text = json.dumps(envelope, indent=None, ensure_ascii=False)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        text = json.dumps(envelope, indent=None, ensure_ascii=True)
+    fd, tmp = tempfile.mkstemp(dir=claimed.parent, prefix=f".{claimed.stem}_", suffix=".tmp")
+    tmp_path = Path(tmp)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp_path, claimed)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink()
+        raise
 
 
 def _queued_at(path: Path) -> tuple[float, str]:
@@ -471,6 +506,10 @@ def claim_pending_envelopes(root: Path | str, owner: Optional[str] = "") -> list
     'queued_expired' reply and are removed instead. One drain at a time: picking the one courier of
     an envelope several Desktops may carry is a rename and then a write.
 
+    The lock covers ONLY claiming and narrowing that courier stamp. Expired and timed-out envelopes
+    are settled (their replies written) before it is taken: those writes are idempotent, and a large
+    backlog of them held the lock past ``MAILBOX_LOCK_SECONDS`` for every other Desktop's drain.
+
     An envelope stamped for other Desktops is left queued for them (``_may_carry``) and still
     expires here, so its sender hears back when its Desktop never returns.
 
@@ -479,23 +518,68 @@ def claim_pending_envelopes(root: Path | str, owner: Optional[str] = "") -> list
     item 2).
     """
     base = _ensure_dirs(root)
-    with _mailbox_lock(base / f"{OUTBOX_DIR}.lock"):
-        return _claim(root, base, relay_owner(owner))
-
-
-def _claim(root: Path | str, base: Path, mine: str) -> list[dict]:
-    _sweep_stale(base)
     ttl = _envelope_ttl_seconds()
     now = time.time()
+    _sweep_stale(base, now=now)
+    _settle_expired_outbox(root, base, ttl, now)
+    _settle_claimed_outcomes(root, base, now)
+    with _mailbox_lock(base / f"{OUTBOX_DIR}.lock"):
+        return _claim(base, mine=relay_owner(owner), ttl=ttl, now=now)
+
+
+def _settle_expired_outbox(root: Path | str, base: Path, ttl: float, now: float) -> None:
+    """Write ``queued_expired`` replies and drop expired outbox entries BEFORE taking the outbox
+    lock. ``write_reply`` fsyncs once per reply; under the lock a backlog of them starved other
+    Desktops' drains. Idempotent by envelope id, and an unlink racing a concurrent drain is harmless."""
+    if ttl <= 0:
+        return
+    for path in (base / OUTBOX_DIR).glob("*.json"):
+        if _expire_if_stale(root, path, ttl, now):
+            with contextlib.suppress(OSError):
+                path.unlink()
+
+
+def _settle_claimed_outcomes(root: Path | str, base: Path, now: float) -> None:
+    """Settle claimed envelopes whose sender-side wait is over BEFORE taking the outbox lock: the
+    ``delivery_timeout`` reply, or the pre-upgrade ``unknown`` verdict. Same idempotent writes that
+    replaying used to perform under the lock; keeps the lock to claiming and courier narrowing."""
+    for path in (base / CLAIMED_DIR).glob("*.json"):
+        if (base / REPLIES_DIR / path.name).exists():
+            continue
+        with contextlib.suppress(OSError, ValueError):
+            envelope = json.loads(path.read_text(encoding="utf-8-sig"))
+            if not isinstance(envelope, dict):
+                raise ValueError(f"expected a JSON object, got {type(envelope).__name__}")
+            env_id = str(envelope.get("id") or "")
+            label = f"@{envelope.get('target_handle') or '?'} on {envelope.get('target_connection') or '?'}"
+            if envelope.get("canonical_delivery_v1") is not True:
+                _settle_pre_upgrade_claim(root, path, env_id, label, now)
+                continue
+            created = float(envelope.get("created_at") or path.stat().st_mtime)
+            if now - created > REPLY_WAIT_SECONDS:
+                write_reply(root, env_id, reason="delivery_timeout", error=(
+                    f"no reply from {label} within {REPLY_WAIT_SECONDS}s of sending — the Desktop picked "
+                    "the message up but never reported a delivery. It will not be retried; resend if it matters."))
+
+
+def _expired_at(path: Path, envelope: Any, ttl: float, now: float) -> bool:
+    """True when an already-parsed outbox envelope is past TTL (unreadable envelopes are left to the
+    claim, as ``_expire_if_stale`` left them)."""
+    if ttl <= 0 or not isinstance(envelope, dict):
+        return False
+    try:
+        created = float(envelope.get("created_at") or path.stat().st_mtime)
+    except (OSError, TypeError, ValueError):
+        return False
+    return now - created > ttl
+
+
+def _claim(base: Path, *, mine: str, ttl: float, now: float) -> list[dict]:
     out: list[tuple[tuple[float, str], dict]] = []
     # Oldest first: the Desktop delivers each target's claimed envelopes in the order this list
     # gives them, so a sender's two DMs to one agent arrive in the order they were sent. Sorting
     # by filename ordered them by ``uuid4().hex`` — at random.
     for path in sorted((base / OUTBOX_DIR).glob("*.json"), key=_queued_at):
-        if ttl > 0 and _expire_if_stale(root, path, ttl, now):
-            with contextlib.suppress(OSError):
-                path.unlink()
-            continue
         # Read BEFORE claiming: the owner check decides whether this drain may take the envelope
         # at all, and claiming first would steal another Desktop's mail to inspect it.
         try:
@@ -504,6 +588,10 @@ def _claim(root: Path | str, base: Path, mine: str) -> list[dict]:
             continue  # gone mid-drain (a concurrent claim)
         except (OSError, ValueError):
             queued = None  # unreadable: never a Desktop's, quarantined below (as is a non-object)
+        if _expired_at(path, queued, ttl, now):
+            # Expired envelopes were settled before the lock. One that newly crossed TTL while this
+            # drain waited is left for the next drain's settlement rather than writing under the lock.
+            continue
         if not _may_carry(queued, mine):
             continue
         claimed = base / CLAIMED_DIR / path.name
@@ -515,12 +603,11 @@ def _claim(root: Path | str, base: Path, mine: str) -> list[dict]:
     seen = {row["id"] for _order, row in out}
     # One enqueue-ordered list: a claimed-but-unanswered DM (Desktop reconnected before its reply)
     # is OLDER than mail queued since, so appending replays after fresh rows reversed them.
-    out.extend(_replay_unanswered(root, base, seen, now, mine))
+    out.extend(_replay_unanswered(base, seen, now, mine))
     return [envelope for _order, envelope in sorted(out, key=lambda item: item[0])]
 
 
-def _replay_unanswered(root: Path | str, base: Path, seen: set, now: float,
-                        mine: str) -> list[tuple[tuple[float, str], dict]]:
+def _replay_unanswered(base: Path, seen: set, now: float, mine: str) -> list[tuple[tuple[float, str], dict]]:
     """``claimed/`` canonical envelopes whose reply has not landed yet, replayed on EVERY drain.
 
     A drained envelope is not "delivered": its stable id is handed out again until the target's
@@ -529,9 +616,9 @@ def _replay_unanswered(root: Path | str, base: Path, seen: set, now: float,
     replay is safe because ``bot_relay.deliver`` forwards the SAME id to the target profile's
     authority, which admits one turn per id and answers a retry with the existing record — never a
     second turn. Once ``created_at + REPLY_WAIT_SECONDS`` passes with no reply the waiter is gone
-    (or about to be): a ``delivery_timeout`` reply is written so it learns, and the envelope is
-    never handed out again. Each envelope comes back with its ``_queued_at`` enqueue key so the
-    drain can merge it with fresh outbox rows in send order.
+    (or about to be): ``_settle_claimed_outcomes`` has already written its ``delivery_timeout``
+    reply before the lock, and the envelope is never handed out again. Each envelope comes back
+    with its ``_queued_at`` enqueue key so the drain can merge it with fresh outbox rows in order.
     """
     out: list[tuple[tuple[float, str], dict]] = []
     for path in sorted((base / CLAIMED_DIR).glob("*.json"), key=_queued_at):
@@ -543,17 +630,11 @@ def _replay_unanswered(root: Path | str, base: Path, seen: set, now: float,
                 raise ValueError(f"expected a JSON object, got {type(envelope).__name__}")
             if envelope.get("id") in seen:
                 continue
-            env_id = str(envelope.get("id") or "")
-            label = f"@{envelope.get('target_handle') or '?'} on {envelope.get('target_connection') or '?'}"
             if envelope.get("canonical_delivery_v1") is not True:
-                _settle_pre_upgrade_claim(root, path, env_id, label, now)
-                continue
+                continue  # pre-upgrade claims settle (unknown) before the lock and never replay
             created = float(envelope.get("created_at") or path.stat().st_mtime)
             if now - created > REPLY_WAIT_SECONDS:
-                write_reply(root, env_id, reason="delivery_timeout", error=(
-                    f"no reply from {label} within {REPLY_WAIT_SECONDS}s of sending — the Desktop picked "
-                    "the message up but never reported a delivery. It will not be retried; resend if it matters."))
-                continue
+                continue  # timed out pre-lock; never handed out again
             # Settled above by whoever drains, so the sender hears back even when the Desktop that
             # claimed it is gone; handed out again only to a Desktop it names, or to anyone when it
             # names none. A stamp still naming several is a claim cut short before
