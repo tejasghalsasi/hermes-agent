@@ -374,3 +374,47 @@ def test_repair_user_dir_grants_an_existing_dir_once_and_never_creates(tmp_path,
     ungranted.mkdir()
     hermes_dir_acl.repair_user_dir(ungranted)
     assert len(granted) == 1
+
+
+@pytest.mark.parametrize("elevated", [False, True])
+def test_make_user_dir_below_never_creates_a_missing_boundary(tmp_path, monkeypatch, elevated):
+    monkeypatch.setattr(hermes_dir_acl, "process_is_elevated", lambda: elevated)
+    boundary = tmp_path / "home"
+    with pytest.raises(FileNotFoundError):
+        hermes_dir_acl.make_user_dir_below(boundary, boundary / "a" / "b", exist_ok=True)
+    assert not boundary.exists()
+
+
+def test_make_user_dir_below_grants_created_dirs_and_memoizes_an_existing_leaf(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(hermes_dir_acl, "process_is_elevated", lambda: True)
+    monkeypatch.setattr(hermes_dir_acl, "_granted", set())
+    granted = []
+    monkeypatch.setattr(hermes_dir_acl, "grant_user_access", lambda p, **_k: granted.append(p) or True)
+
+    leaf = hermes_dir_acl.make_user_dir_below(home, home / "a" / "b", exist_ok=True)
+    assert leaf.is_dir() and granted == [home / "a", leaf]
+    hermes_dir_acl.make_user_dir_below(home, leaf, exist_ok=True)
+    assert granted == [home / "a", leaf]  # existing leaf: memoized once per object
+
+
+@pytest.mark.require_symlinks
+def test_make_user_dir_below_refuses_grants_through_a_link_ancestor(tmp_path, monkeypatch, caplog):
+    home = tmp_path / "home"
+    home.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (home / "cache").symlink_to(outside, target_is_directory=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(hermes_dir_acl, "process_is_elevated", lambda: True)
+    monkeypatch.setattr(hermes_dir_acl, "_granted", set())
+    granted = []
+    monkeypatch.setattr(hermes_dir_acl, "grant_user_access", lambda p, **_k: granted.append(p) or True)
+
+    with caplog.at_level("WARNING", logger="hermes_dir_acl"):
+        leaf = hermes_dir_acl.make_user_dir_below(home, home / "cache" / "a" / "b", exist_ok=True)
+    assert leaf.is_dir() and (outside / "a" / "b").is_dir()
+    assert granted == []
+    assert any("never follows a junction" in record.getMessage() for record in caplog.records)

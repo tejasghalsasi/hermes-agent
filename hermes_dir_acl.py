@@ -28,6 +28,7 @@ either; the icacls fallback passes ``/L``. :func:`grant_tree_user_access` is the
 from __future__ import annotations
 
 import contextvars
+import errno
 import functools
 import logging
 import os
@@ -718,6 +719,81 @@ def make_user_dir(path: str | Path, mode: int = 0o777, *, parents: bool = False,
             _grant_dirs(target, [target])
         raise
     _grant_dirs(target, list(reversed(created or [target])), fresh=set(created))
+    return target
+
+
+def _make_user_dir_below_plain(boundary: Path, target: Path, mode: int, exist_ok: bool) -> Path:
+    """Unelevated leaf-first walk of :func:`make_user_dir` stopped at *boundary*: every component
+    created is strictly below *boundary*; a missing *boundary* is never created."""
+    try:
+        target.mkdir(mode=mode, parents=False, exist_ok=exist_ok)
+    except FileNotFoundError:
+        if target.parent == boundary:
+            raise
+        _make_user_dir_below_plain(boundary, target.parent, mode, exist_ok)
+        if target.name != "..":  # ``missing/..`` is the dir this walk just reached, already handled
+            target.mkdir(mode=mode, parents=False, exist_ok=exist_ok)
+    return target
+
+
+def make_user_dir_below(boundary: str | Path, path: str | Path, mode: int = 0o777, *,
+                        exist_ok: bool = False, elevated: bool | None = None) -> Path:
+    """Create *path* and its missing parents strictly below *boundary*, never creating *boundary*.
+
+    Off Windows or unelevated this is the leaf-first ``Path.mkdir`` walk stopped at *boundary*, as
+    :func:`_mkdir_below_home` always was. Elevated it records the missing chain once, creates each
+    missing component outermost first (one ``mkdir`` per component), and grants all of them in one
+    :func:`_grant_dirs` pass: the reparse-point checks are made once and a component created by this
+    call is granted fresh, while an existing leaf keeps :func:`make_user_dir`'s once-per-object
+    repair. *elevated* is the host fact (default: probed)."""
+    target = Path(path)
+    edge = Path(boundary)
+    if target == edge or edge not in target.parents:
+        raise ValueError(f"{target} is not strictly below {edge}")
+    if not _elevated(elevated):
+        return _make_user_dir_below_plain(edge, target, mode, exist_ok)
+    missing: list[Path] = []
+    probe = target
+    while probe != edge and not probe.exists() and probe.parent != probe:
+        missing.append(probe)
+        probe = probe.parent
+    if probe == edge and not edge.exists():
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT),
+                                str(missing[-1] if missing else target))
+    if not missing:  # target exists: mkdir/repair contract of make_user_dir for an existing leaf
+        try:
+            target.mkdir(mode=mode, parents=False, exist_ok=exist_ok)
+        except FileExistsError:
+            if target.is_dir() and not is_reparse_point(target):
+                _grant_dirs(target, [target])
+            raise
+        _grant_dirs(target, [target])
+        return target
+    to_grant: list[Path] = []
+    fresh: set[Path] = set()
+    for component in reversed(missing):
+        try:
+            component.mkdir(mode=mode, parents=False, exist_ok=False)
+        except FileExistsError:
+            if not component.is_dir():
+                if to_grant:
+                    _grant_dirs(to_grant[-1], to_grant, fresh=fresh)
+                raise
+            if not exist_ok:
+                if not is_reparse_point(component):
+                    _grant_dirs(component, [*to_grant, component], fresh=fresh)
+                elif to_grant:
+                    _grant_dirs(to_grant[-1], to_grant, fresh=fresh)
+                raise
+            to_grant.append(component)  # raced into existence: existing, never fresh
+        except BaseException:
+            if to_grant:
+                _grant_dirs(to_grant[-1], to_grant, fresh=fresh)
+            raise
+        else:
+            to_grant.append(component)
+            fresh.add(component)
+    _grant_dirs(target, to_grant, fresh=fresh)
     return target
 
 

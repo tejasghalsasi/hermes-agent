@@ -12,6 +12,7 @@ import pytest
 
 import hermes_constants
 from hermes_platform.host import runtime as host_runtime
+from hermes_cli.profiles import create_profile
 from hermes_constants import (
     get_default_hermes_root,
     get_hermes_dir,
@@ -893,3 +894,295 @@ class TestNamedProfileHomeThroughDotdot:
         monkeypatch.setattr(hermes_dir_acl, "make_user_dir", unmounted)
         with pytest.raises(FileNotFoundError):
             hermes_constants.mkdir_under_hermes_home(tmp_path / "plain" / "m" / ".." / "n")
+
+
+@pytest.fixture()
+def profile_env(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    default_home = tmp_path / ".hermes"
+    default_home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(default_home))
+    return tmp_path
+
+
+class TestMkdirBoundaryNeverRecreatesNamedHome:
+    """Direct ``mkdir_under_hermes_home`` boundary tests (the rename/delete integration cases stay
+    in tests/hermes_cli/test_deleted_profile_tombstone.py)."""
+
+    @staticmethod
+    def _after_liveness_check(monkeypatch, action, site=None):
+        """Run *action* right after the first liveness check, or the first one *site* makes."""
+        import sys
+
+        import hermes_constants
+
+        real = hermes_constants.assert_named_profile_home_live
+        fired = []
+
+        def check_then_act(path):
+            home = real(path)
+            if not fired and site in (None, sys._getframe(1).f_code.co_name):
+                fired.append((path, home))
+                action()
+            return home
+
+        monkeypatch.setattr(hermes_constants, "assert_named_profile_home_live", check_then_act)
+        return fired
+
+    def test_custom_root_losing_its_marker_mid_call_does_not_recreate_the_home(self, tmp_path, monkeypatch):
+        from hermes_constants import mkdir_under_hermes_home
+
+        root = tmp_path / "custom"
+        home = root / "profiles" / "worker"
+        home.mkdir(parents=True)
+        (root / "config.yaml").write_text("x", encoding="utf-8")
+
+        def delete_marker_and_home():
+            (root / "config.yaml").unlink()
+            home.rmdir()
+
+        fired = self._after_liveness_check(monkeypatch, delete_marker_and_home)
+        with pytest.raises(FileNotFoundError):
+            mkdir_under_hermes_home(home / "logs")
+        assert fired and not home.exists()
+
+    def test_regular_file_at_named_home_is_not_a_successful_mkdir(self, profile_env):
+        from hermes_constants import mkdir_under_hermes_home
+
+        home = create_profile("worker", no_alias=True, no_skills=True)
+        home.rename(home.with_name("moved"))
+        home.write_text("not a directory", encoding="utf-8")
+        with pytest.raises(FileExistsError):
+            mkdir_under_hermes_home(home)
+        assert home.read_text(encoding="utf-8") == "not a directory"
+
+    def test_live_named_home_creates_only_below_it(self, profile_env, monkeypatch):
+        from hermes_constants import mkdir_under_hermes_home
+
+        profile_dir = create_profile("worker", no_alias=True, no_skills=True)
+        before = sorted(p.name for p in profile_dir.iterdir())
+        assert mkdir_under_hermes_home(profile_dir) == profile_dir
+        assert sorted(p.name for p in profile_dir.iterdir()) == before
+
+        deep = profile_dir / "a" / "b" / "c"
+        assert mkdir_under_hermes_home(deep) == deep and deep.is_dir()
+
+        monkeypatch.chdir(profile_env / ".hermes")
+        relative = Path("profiles") / "worker" / "rel" / "d"
+        assert mkdir_under_hermes_home(relative) == relative and (profile_dir / "rel" / "d").is_dir()
+
+    def test_default_home_still_creates_missing_parents(self, profile_env):
+        from hermes_constants import mkdir_under_hermes_home
+
+        nested = profile_env / ".hermes" / "x" / "y"
+        assert mkdir_under_hermes_home(nested) == nested and nested.is_dir()
+
+
+class TestMkdirBoundaryElevatedGrantSelection:
+    @pytest.fixture()
+    def granted(self, monkeypatch):
+        import hermes_dir_acl
+
+        calls = []
+        monkeypatch.setattr(hermes_dir_acl, "process_is_elevated", lambda: True)
+        monkeypatch.setattr(hermes_dir_acl, "_granted", set())
+        monkeypatch.setattr(hermes_dir_acl, "grant_user_access", lambda p, **_k: calls.append(Path(p)) or True)
+        return calls
+
+    @staticmethod
+    def _forget_creation(granted):
+        import hermes_dir_acl
+
+        granted.clear()
+        hermes_dir_acl._granted.clear()
+
+    def test_the_home_as_target_is_repaired_once_and_never_created(self, profile_env, granted, monkeypatch):
+        from hermes_constants import mkdir_under_hermes_home
+
+        home = create_profile("worker", no_alias=True, no_skills=True)
+        self._forget_creation(granted)
+        assert mkdir_under_hermes_home(home) == home and mkdir_under_hermes_home(home) == home
+        assert granted == [home]
+
+        def delete_home():
+            hermes_constants.mark_named_profile_deleted(home)
+            shutil.rmtree(home)
+
+        fired = TestMkdirBoundaryNeverRecreatesNamedHome._after_liveness_check(monkeypatch, delete_home)
+        mkdir_under_hermes_home(home)
+        assert fired and not home.exists() and granted == [home]
+
+    def test_existing_ancestors_are_not_granted_on_the_way_to_the_leaf(self, profile_env, granted):
+        from hermes_constants import mkdir_under_hermes_home
+
+        home = create_profile("worker", no_alias=True, no_skills=True)
+        (home / "cache" / "media").mkdir(parents=True)
+        self._forget_creation(granted)
+
+        mkdir_under_hermes_home(home / "cache" / "media" / "new" / "leaf")
+        assert granted == [home / "cache" / "media" / "new", home / "cache" / "media" / "new" / "leaf"]
+        mkdir_under_hermes_home(home / "cache" / "media")
+        mkdir_under_hermes_home(home / "cache" / "media")
+        assert granted[2:] == [home / "cache" / "media"]
+
+    def test_dotdot_through_a_missing_dir_never_repairs_the_home_tree(self, profile_env, granted):
+        from hermes_constants import mkdir_under_hermes_home
+
+        home = create_profile("worker", no_alias=True, no_skills=True)
+        self._forget_creation(granted)
+
+        target = home / "missing" / ".." / "dest"
+        assert mkdir_under_hermes_home(target).is_dir()
+        assert granted == [home / "missing", target]
+
+    @pytest.mark.parametrize("racer", ["dir", "file"])
+    def test_a_leaf_created_after_its_parent_still_goes_through_mkdir(self, profile_env, granted, monkeypatch, racer):
+        import hermes_dir_acl
+        from hermes_constants import mkdir_under_hermes_home
+
+        home = create_profile("worker", no_alias=True, no_skills=True)
+        self._forget_creation(granted)
+        leaf = home / "new" / "leaf"
+        real = os.mkdir
+
+        def parent_then_race(path, *args, **kwargs):
+            result = real(path, *args, **kwargs)
+            if Path(path) == leaf.parent:
+                leaf.mkdir() if racer == "dir" else leaf.write_text("x", encoding="utf-8")
+            return result
+
+        monkeypatch.setattr(hermes_dir_acl.os, "mkdir", parent_then_race)
+        if racer == "file":
+            with pytest.raises(FileExistsError):
+                mkdir_under_hermes_home(leaf)
+            assert granted == [leaf.parent]
+        else:
+            mkdir_under_hermes_home(leaf)
+            assert granted == [leaf.parent, leaf]
+
+    @pytest.mark.require_symlinks
+    def test_dotdot_after_a_symlink_follows_the_link_like_mkdir(self, profile_env):
+        from hermes_constants import mkdir_under_hermes_home
+
+        home = create_profile("worker", no_alias=True, no_skills=True)
+        (profile_env / "outside" / "inner").mkdir(parents=True)
+        (home / "link").symlink_to(profile_env / "outside" / "inner", target_is_directory=True)
+        target = home / "link" / ".." / "dest"
+        assert mkdir_under_hermes_home(target).is_dir()
+        assert (profile_env / "outside" / "dest").is_dir() and not (home / "dest").exists()
+
+    def test_default_home_grant_selection_is_unchanged(self, profile_env, granted):
+        from hermes_constants import mkdir_under_hermes_home
+
+        root = profile_env / ".hermes"
+        mkdir_under_hermes_home(root / "x" / "y")
+        assert granted == [root / "x", root / "x" / "y"]
+
+
+class TestMkdirBoundaryElevatedSyscallBudget:
+    """#157842: an elevated five-directory missing chain probes once, grants once, and matches the
+    pre-boundary stat/lstat budget; the boundary itself is never created and reparse checks stay."""
+
+    @pytest.fixture()
+    def elevated_grants(self, monkeypatch):
+        import hermes_dir_acl
+
+        grants = []
+        monkeypatch.setattr(hermes_dir_acl, "process_is_elevated", lambda: True)
+        monkeypatch.setattr(hermes_dir_acl, "_granted", set())
+        monkeypatch.setattr(hermes_dir_acl, "grant_user_access", lambda p, **_k: grants.append(Path(p)) or True)
+        return grants
+
+    @staticmethod
+    def _count(monkeypatch):
+        counts = {"stat": 0, "lstat": 0, "mkdir": 0}
+        for name in counts:
+            real = getattr(os, name)
+            while hasattr(real, "__wrapped__"):  # count syscalls, not tests/home_io_guard's own probes
+                real = real.__wrapped__
+
+            def wrapper(*args, _name=name, _real=real, **kwargs):
+                counts[_name] += 1
+                return _real(*args, **kwargs)
+
+            monkeypatch.setattr(os, name, wrapper)
+        return counts
+
+    def test_elevated_missing_chain_uses_main_syscall_budget(self, profile_env, elevated_grants, monkeypatch):
+        import hermes_dir_acl
+        from hermes_constants import mkdir_under_hermes_home
+
+        home = create_profile("worker", no_alias=True, no_skills=True)
+        elevated_grants.clear()
+        hermes_dir_acl._granted.clear()
+        target = home / "a" / "b" / "c" / "d" / "e"
+
+        counts = self._count(monkeypatch)
+        assert mkdir_under_hermes_home(target) == target
+        assert counts == {"stat": 8, "lstat": 12, "mkdir": 5}
+        assert target.is_dir()
+        assert elevated_grants == [home / "a", home / "a" / "b", home / "a" / "b" / "c",
+                                   home / "a" / "b" / "c" / "d", target]
+
+    def test_elevated_existing_leaf_matches_main_syscall_budget(self, profile_env, elevated_grants, monkeypatch):
+        import hermes_dir_acl
+        from hermes_constants import mkdir_under_hermes_home
+
+        home = create_profile("worker", no_alias=True, no_skills=True)
+        leaf = home / "logs"
+        assert leaf.is_dir()  # the common existing-leaf case (profile create made it)
+        elevated_grants.clear()
+        hermes_dir_acl._granted.clear()
+        counts = self._count(monkeypatch)
+        assert mkdir_under_hermes_home(leaf) == leaf
+        assert counts == {"stat": 4, "lstat": 4, "mkdir": 1}
+        assert elevated_grants == [leaf]
+
+    def test_unelevated_missing_chain_matches_main_syscall_budget(self, profile_env, elevated_grants, monkeypatch):
+        import hermes_dir_acl
+        from hermes_constants import mkdir_under_hermes_home
+
+        home = create_profile("worker", no_alias=True, no_skills=True)
+        monkeypatch.setattr(hermes_dir_acl, "process_is_elevated", lambda: False)
+        elevated_grants.clear()
+        hermes_dir_acl._granted.clear()
+        target = home / "a" / "b" / "c" / "d" / "e"
+        counts = self._count(monkeypatch)
+        assert mkdir_under_hermes_home(target) == target
+        assert counts == {"stat": 2, "lstat": 0, "mkdir": 9}
+        assert elevated_grants == []
+
+    def test_elevated_missing_chain_never_creates_a_vanished_boundary(self, profile_env, elevated_grants, monkeypatch):
+        from hermes_constants import mkdir_under_hermes_home
+
+        home = create_profile("worker", no_alias=True, no_skills=True)
+        elevated_grants.clear()
+        real = hermes_constants.assert_named_profile_home_live
+
+        def check_then_remove(path):
+            result = real(path)
+            shutil.rmtree(home)
+            return result
+
+        monkeypatch.setattr(hermes_constants, "assert_named_profile_home_live", check_then_remove)
+        with pytest.raises(FileNotFoundError):
+            mkdir_under_hermes_home(home / "a" / "b")
+        assert not home.exists()
+        assert elevated_grants == []
+
+    @pytest.mark.require_symlinks
+    def test_elevated_missing_chain_still_refuses_grants_through_a_reparse_point(
+            self, profile_env, elevated_grants, caplog):
+        from hermes_constants import mkdir_under_hermes_home
+
+        home = create_profile("worker", no_alias=True, no_skills=True)
+        outside = profile_env / "outside"
+        outside.mkdir()
+        (home / "cache").symlink_to(outside, target_is_directory=True)
+        elevated_grants.clear()
+        target = home / "cache" / "new" / "leaf"
+        with caplog.at_level("WARNING", logger="hermes_dir_acl"):
+            mkdir_under_hermes_home(target)
+        assert target.is_dir() and (outside / "new" / "leaf").is_dir()
+        assert elevated_grants == []
+        assert any("never follows a junction" in record.getMessage() for record in caplog.records)

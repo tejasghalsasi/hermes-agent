@@ -674,8 +674,15 @@ def _repair_found_home(home: Path) -> None:
 
 
 def _mkdir_below_home(home: Path, path: Path) -> None:
-    """Create *path* leaf first, its missing parents likewise, never *home* itself."""
-    from hermes_dir_acl import make_user_dir
+    """Create *path* and its missing parents, never *home* itself.
+
+    Elevated, the missing chain is recorded once by :func:`hermes_dir_acl.make_user_dir_below`
+    (which creates and grants each component); unelevated, the leaf-first ``make_user_dir`` walk is
+    unchanged."""
+    from hermes_dir_acl import make_user_dir, make_user_dir_below, process_is_elevated
+    if process_is_elevated():
+        make_user_dir_below(home, path, exist_ok=True)
+        return
     try:
         make_user_dir(path, exist_ok=True)
     except FileNotFoundError:
