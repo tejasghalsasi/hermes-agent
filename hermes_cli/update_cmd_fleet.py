@@ -1628,6 +1628,21 @@ def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None
     # ``all_profiles`` is host-wide: a sibling install's gateway matches too. Only this update's
     # homes are stopped; the profile-mapped PIDs come from this install's own PID files (#93349).
     manual_pids = _scoped_manual_gateway_pids(manual_pids, keep=profile_processes)
+    # A unit left running on a stale ExecStart would respawn it if its gateway exits. _get_service_pids
+    # only knows each unit's MainPID, so a gateway child of a non-exec wrapper looks manual here:
+    # classify by the unit's cgroup instead (an unreadable one stays running and is named).
+    if out.left_running_units:
+        from hermes_cli.update_cmd_stale_survivors import (
+            _left_running_unit_membership, warn_left_running_unit_gateway_skipped,
+        )
+        kept = []
+        for pid in manual_pids:
+            membership = _left_running_unit_membership(pid, out.left_running_units)
+            if membership == "outside":
+                kept.append(pid)
+            elif membership == "unknown":
+                warn_left_running_unit_gateway_skipped(pid, out.left_running_units)
+        manual_pids = kept
     # A profile-mapped PID running another checkout was dropped above: never arm or stop it.
     profile_processes = {pid: proc for pid, proc in profile_processes.items() if pid in manual_pids}
     # Profile gateways we couldn't arm a relaunch for must NOT keep running stale:

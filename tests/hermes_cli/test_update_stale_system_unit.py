@@ -28,7 +28,14 @@ def _restart_installed_unit(tmp_path, monkeypatch, edit):
 
     def recorded_systemctl(argv, **_kwargs):
         calls.append(argv)
-        out = "active\n" if "is-active" in argv else (f"{MAIN_PID}\n" if "show" in argv else "")
+        if "is-active" in argv:
+            out = "active\n"
+        elif "show" in argv and "--property=ControlGroup" in argv:
+            out = f"/system.slice/{svc}.service\n"
+        elif "show" in argv:
+            out = f"{MAIN_PID}\n"
+        else:
+            out = ""
         return SimpleNamespace(returncode=0, stdout=out, stderr="")
 
     monkeypatch.setattr(fleet, "_systemctl", recorded_systemctl)
@@ -59,11 +66,11 @@ def test_stale_exec_start_is_left_running_and_reported(tmp_path, monkeypatch, ca
 
 
 @pytest.mark.platforms("linux")
-def test_stale_survivor_escalation_skips_only_the_left_running_units_gateways(tmp_path, monkeypatch):
+def test_stale_survivor_escalation_skips_only_the_left_running_units_gateways(tmp_path, monkeypatch, capsys):
     """Fleet verification sees the untouched gateway on the old SHA. Draining the gateway in that
     unit's cgroup (its MainPID, or one systemd respawned since) lets systemd respawn the stale
     ExecStart; a stale manual gateway is still drained, as before; an unreadable cgroup counts as
-    the unit's."""
+    the unit's and is named."""
     from hermes_cli import update_cmd_posix_pause as pause
 
     svc, out, _mutating, drained = _restart_installed_unit(
@@ -75,6 +82,141 @@ def test_stale_survivor_escalation_skips_only_the_left_running_units_gateways(tm
 
     assert signal_stale_fleet_survivors(rows, out, 1.0) == [777]
     assert drained == [777]
+    output = capsys.readouterr().out
+    assert "888" in output and "restart stays owed" in output
+
+
+@pytest.mark.platforms("linux")
+def test_left_running_unit_membership_uses_unit_control_group_not_path_segment(monkeypatch):
+    from hermes_cli import update_cmd_posix_pause as pause
+    from hermes_cli.update_cmd_stale_survivors import _in_left_running_unit
+
+    unit_cgroup = "/system.slice/hermes-gateway.service"
+    cgroups = {
+        111: "/system.slice/other.service/hermes-gateway.service",  # same-named delegated subtree
+        222: unit_cgroup,
+        333: f"{unit_cgroup}/gateway.scope",
+    }
+    monkeypatch.setattr(pause, "_pid_cgroup", lambda pid: cgroups[pid])
+    monkeypatch.setattr(pause, "_unit_cgroup", lambda _scope_cmd, unit: unit_cgroup)
+
+    assert _in_left_running_unit(111, {"hermes-gateway"}) is False
+    assert _in_left_running_unit(222, {"hermes-gateway"}) is True
+    assert _in_left_running_unit(333, {"hermes-gateway"}) is True
+
+
+WRAPPER_MAIN_PID = 4321
+
+
+def _fleet_restart_with_left_running(
+    monkeypatch, *, svc, gateway_pids, profile_pids, cgroups, unit_cgroups
+):
+    """Run the real fleet restart; its systemd pass leaves *svc* running on a stale ExecStart."""
+    from hermes_cli import gateway, update_cmd_posix_pause as pause
+
+    drained, armed, killed = [], [], []
+    procs = [SimpleNamespace(pid=pid, profile=f"p{pid}") for pid in profile_pids]
+
+    def find_gateway_pids(exclude_pids=(), all_profiles=False, **_kw):
+        return [pid for pid in gateway_pids if pid not in (exclude_pids or ())]
+
+    def find_profile_processes(exclude_pids=(), **_kw):
+        return [proc for proc in procs if proc.pid not in (exclude_pids or ())]
+
+    monkeypatch.setattr(gateway, "find_gateway_pids", find_gateway_pids)
+    monkeypatch.setattr(gateway, "_get_service_pids", lambda **_kw: {WRAPPER_MAIN_PID})
+    monkeypatch.setattr(gateway, "find_profile_gateway_processes", find_profile_processes)
+    monkeypatch.setattr(gateway, "_prepare_profile_gateway_update_restart",
+                        lambda profile, pid: armed.append(pid) or "watcher")
+    monkeypatch.setattr(gateway, "_wait_for_gateway_exit", lambda **_kw: None)
+    monkeypatch.setattr(gateway, "is_macos", lambda: False)
+    monkeypatch.setattr(fleet, "_drain_or_signal_gateway_for_update",
+                        lambda pid, *_a, **_kw: drained.append(pid) or True)
+    monkeypatch.setattr(fleet, "_scoped_manual_gateway_pids", lambda pids, **_kw: list(pids))
+    monkeypatch.setattr(fleet, "_idle_on_demand_gateways", lambda pids: set())
+    monkeypatch.setattr(fleet, "_process_start_times", lambda pids: {})
+    monkeypatch.setattr(fleet, "_gateway_drain_budget", lambda: 1.0)
+    monkeypatch.setattr(pause, "already_restarted", lambda: {"units": set(), "labels": set(), "pids": set()})
+    monkeypatch.setattr(pause, "_pid_cgroup", lambda pid: cgroups[pid])
+    monkeypatch.setattr(pause, "_unit_cgroup", lambda _scope_cmd, unit: unit_cgroups[unit])
+    monkeypatch.setattr(fleet.os, "kill", lambda pid, sig: killed.append((pid, sig)))
+    monkeypatch.setattr(fleet, "_force_kill_stuck_gateways", lambda _killed: None)
+    monkeypatch.setattr(fleet, "_recover_after_restart_phase_abort",
+                        lambda exc, *_a, **_kw: pytest.fail(f"restart phase aborted: {exc!r}"))
+
+    def restart_units(restarted, failed, _scoped, _budget, _pending, left_running):
+        failed.append(svc)
+        left_running.add(svc)
+
+    monkeypatch.setattr(fleet, "_restart_systemd_gateway_units", restart_units)
+    restart = fleet._restart_gateway_fleet_after_update(SimpleNamespace(runtimes=[]), gateway_mode=False)
+    return restart, drained, armed, killed
+
+
+@pytest.mark.platforms("linux")
+def test_manual_restart_skips_gateway_child_of_wrapper_mainpid_in_left_running_unit(monkeypatch):
+    """The unit's MainPID is a non-exec wrapper, so _get_service_pids misses the gateway child; the
+    manual pass must still see it is in the left-running unit's cgroup and leave it alone."""
+    svc = "hermes-gateway"
+    child = 4444
+    unit_cgroup = f"/system.slice/{svc}.service"
+    restart, drained, armed, killed = _fleet_restart_with_left_running(
+        monkeypatch, svc=svc, gateway_pids=[child], profile_pids=[child],
+        cgroups={child: unit_cgroup}, unit_cgroups={f"{svc}.service": unit_cgroup})
+
+    assert (drained, armed, killed) == ([], [], [])
+    assert restart.killed_pids == set() and restart.stopped_unmapped_pids == set()
+
+
+@pytest.mark.platforms("linux")
+def test_manual_restart_drains_gateway_in_nested_same_name_cgroup_outside_unit(monkeypatch):
+    """A delegated cgroup under another service that happens to be named <unit>.service is not
+    the left-running unit: compare the unit's ControlGroup, not a path segment."""
+    svc = "hermes-gateway"
+    nested = 5555
+    unit_cgroup = f"/system.slice/{svc}.service"
+    nested_cgroup = f"/system.slice/other.service/{svc}.service"
+    restart, drained, armed, killed = _fleet_restart_with_left_running(
+        monkeypatch, svc=svc, gateway_pids=[nested], profile_pids=[nested],
+        cgroups={nested: nested_cgroup}, unit_cgroups={f"{svc}.service": unit_cgroup})
+
+    assert (drained, armed, killed) == ([nested], [nested], [])
+    assert restart.killed_pids == {nested}
+    assert restart.relaunched_profiles == [f"p{nested}"]
+
+
+@pytest.mark.platforms("linux")
+def test_manual_restart_leaves_unreadable_cgroup_gateway_and_names_its_pid(monkeypatch, capsys):
+    """An unreadable cgroup is the safe default (not drained), but it must not be silent."""
+    svc = "hermes-gateway"
+    unreadable = 6666
+    unit_cgroup = f"/system.slice/{svc}.service"
+    restart, drained, armed, killed = _fleet_restart_with_left_running(
+        monkeypatch, svc=svc, gateway_pids=[unreadable], profile_pids=[unreadable],
+        cgroups={unreadable: None}, unit_cgroups={f"{svc}.service": unit_cgroup})
+
+    assert (drained, armed, killed) == ([], [], [])
+    assert restart.killed_pids == set() and restart.stopped_unmapped_pids == set()
+    output = capsys.readouterr().out
+    assert str(unreadable) in output
+    assert "restart stays owed" in output
+
+
+@pytest.mark.platforms("linux")
+def test_manual_restart_treats_unknown_unit_control_group_as_unknown(monkeypatch, capsys):
+    """When the unit's ControlGroup cannot be read, membership is unknown: keep the gateway and
+    name the skipped PID rather than draining into a possible stale respawn."""
+    svc = "hermes-gateway"
+    pid = 7777
+    restart, drained, armed, killed = _fleet_restart_with_left_running(
+        monkeypatch, svc=svc, gateway_pids=[pid], profile_pids=[pid],
+        cgroups={pid: f"/system.slice/{svc}.service"}, unit_cgroups={f"{svc}.service": None})
+
+    assert (drained, armed, killed) == ([], [], [])
+    assert restart.killed_pids == set()
+    output = capsys.readouterr().out
+    assert str(pid) in output
+    assert "restart stays owed" in output
 
 
 @pytest.mark.platforms("linux")

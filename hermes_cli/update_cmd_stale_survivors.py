@@ -88,17 +88,49 @@ def warn_stale_system_unit_left_running(svc_name: str, unit_home: str) -> None:
     )
 
 
-def _in_left_running_unit(pid: int, units) -> bool:
-    """Whether *pid* runs in the cgroup of a system unit left on its old command. The cgroup, not
-    a MainPID, so a respawn cannot hide it; an unreadable cgroup counts as inside."""
+def _left_running_unit_membership(pid: int, units) -> str:
+    """``"inside"``, ``"outside"`` or ``"unknown"`` for *pid* relative to the system unit(s) left
+    running on a stale ``ExecStart``.
+
+    Compares the process cgroup with each unit's ``ControlGroup`` (not a path segment, so a
+    same-named delegated subtree under another service does not match). An unreadable process
+    cgroup or an unknown unit ``ControlGroup`` is unknown, never outside."""
     if not units:
-        return False
-    from hermes_cli.update_cmd_posix_pause import _pid_cgroup
+        return "outside"
+    from hermes_cli.update_cmd_posix_pause import _inside, _pid_cgroup, _unit_cgroup
 
     cgroup = _pid_cgroup(pid)
     if cgroup is None:
-        return True
-    return "/user@" not in cgroup and any(f"{unit}.service" in cgroup.split("/") for unit in units)
+        return "unknown"
+    unknown = False
+    for unit in units:
+        unit_name = str(unit)
+        if not unit_name.endswith(".service"):
+            unit_name += ".service"
+        # Left-running units are always system-scope (stale_system_unit_home).
+        unit_cgroup = _unit_cgroup(["systemctl"], unit_name)
+        if not unit_cgroup:
+            unknown = True
+            continue
+        if _inside(cgroup, unit_cgroup):
+            return "inside"
+    return "unknown" if unknown else "outside"
+
+
+def _in_left_running_unit(pid: int, units) -> bool:
+    """Whether *pid* runs in the cgroup of a system unit left on its old command. The cgroup, not
+    a MainPID, so a respawn cannot hide it; an unreadable cgroup (or unknown unit ControlGroup)
+    counts as inside."""
+    return _left_running_unit_membership(pid, units) != "outside"
+
+
+def warn_left_running_unit_gateway_skipped(pid: int, units) -> None:
+    """Name a gateway left running because its unit membership could not be proven."""
+    names = ", ".join(sorted(str(unit) for unit in units))
+    print(
+        f"  ⚠ Gateway PID {pid}: cgroup could not be matched to the left-running unit "
+        f"({names}) — not draining it; its restart stays owed"
+    )
 
 
 def stale_fleet_survivor_pids(fleet: list, already_signalled: set) -> list[int]:
@@ -122,8 +154,13 @@ def signal_stale_fleet_survivors(fleet: list, restart, drain_budget: float) -> l
     from hermes_cli.update_cmd_fleet import _drain_or_signal_gateway_for_update, _restart_left_pending, _signalled_identity
 
     left_running = restart.left_running_units
-    pids = [pid for pid in stale_fleet_survivor_pids(fleet, set(restart.killed_pids))
-            if not _in_left_running_unit(pid, left_running)]
+    pids: list[int] = []
+    for pid in stale_fleet_survivor_pids(fleet, set(restart.killed_pids)):
+        membership = _left_running_unit_membership(pid, left_running)
+        if membership == "outside":
+            pids.append(pid)
+        elif membership == "unknown":
+            warn_left_running_unit_gateway_skipped(pid, left_running)
     if not pids:
         return []
     try:
