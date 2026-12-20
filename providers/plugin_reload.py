@@ -61,6 +61,13 @@ _SETUP_WAIT_SECONDS = 30
 _snapshot_root: Path | None = None
 _snapshot_lock = threading.Lock()
 
+# Claimed dead roots are deleted by a short-lived daemon thread per batch, joined on process exit, so the lookup
+# that claimed them never waits for a large dead tree. Normally a process claims roots only once, when it makes
+# its own root. A killed process leaves any unfinished claims for the next sweep to finish.
+_dead_root_delete_thread_name = "provider-snapshot-dead-root-delete"
+_dead_root_delete_workers: list[tuple[threading.Thread, int]] = []
+_dead_root_delete_workers_lock = threading.Lock()
+
 
 def _owner_gone(root: Path) -> bool:
     """Whether *root* has an owner lock file that nobody holds. A root without one is not provably ours (a directory
@@ -97,6 +104,62 @@ def _claim_dead_roots(parent: Path) -> list[Path]:
                     os.rename(entry, claim)
                     claimed.append(claim)
     return claimed
+
+
+def _delete_claimed_roots_now(claimed: list[Path]) -> None:
+    for claim in claimed:
+        try:
+            shutil.rmtree(long_root(claim), ignore_errors=True)
+        except BaseException:  # cleanup is best effort, and a background worker must never surface an exception
+            with contextlib.suppress(BaseException):
+                logger.debug("Could not delete claimed provider snapshot root %s", claim, exc_info=True)
+
+
+def _delete_claimed_roots_worker(claimed: list[Path]) -> None:
+    try:
+        _delete_claimed_roots_now(claimed)
+    except BaseException:  # e.g. iterating a malformed batch; never let the thread's excepthook fire
+        pass
+
+
+def _join_dead_root_worker(worker: threading.Thread, creator_pid: int) -> None:
+    # A forked child inherits this hook and its copy of the parent's Thread object, whose thread does not exist in
+    # the child: joining it could hang. Only the process that started the worker waits for it.
+    if os.getpid() != creator_pid or worker is threading.current_thread():
+        return
+    with contextlib.suppress(RuntimeError):  # thread was never started
+        worker.join()
+
+
+def _delete_claimed_roots(claimed: list[Path]) -> None:
+    """Delete *claimed* roots on a process-owned background thread, joined at exit; fall back to deleting inline
+    if the thread cannot be started. The claims are already renamed out of a sweep's way."""
+    if not claimed:
+        return
+    try:
+        worker = threading.Thread(target=_delete_claimed_roots_worker, args=(claimed,),
+                                  name=_dead_root_delete_thread_name, daemon=True)
+        worker.start()
+    except BaseException:
+        with contextlib.suppress(BaseException):
+            logger.debug("Could not start provider snapshot dead-root deleter; deleting inline", exc_info=True)
+        _delete_claimed_roots_now(claimed)
+        return
+    with _dead_root_delete_workers_lock:
+        _dead_root_delete_workers[:] = [(t, pid) for t, pid in _dead_root_delete_workers if t.is_alive()]
+        _dead_root_delete_workers.append((worker, os.getpid()))
+    atexit.register(_join_dead_root_worker, worker, os.getpid())
+
+
+def _wait_for_dead_root_deletes() -> None:
+    """Join every background dead-root deleter this process started (tests and shutdown-adjacent checks)."""
+    with _dead_root_delete_workers_lock:
+        workers = [worker for worker, pid in _dead_root_delete_workers if pid == os.getpid()]
+        _dead_root_delete_workers[:] = [(worker, pid) for worker, pid in _dead_root_delete_workers
+                                        if pid == os.getpid() and worker.is_alive()]
+    for worker in workers:
+        if worker is not threading.current_thread():
+            worker.join()
 
 
 def _release_root(root: Path, owner_fd: int | None, creator_pid: int) -> None:
@@ -142,8 +205,7 @@ def _new_root() -> Path:
             raise OSError(f"{root / _OWNER_LOCK} is held by another process")
     finally:
         os.close(setup_fd)
-        for claim in claimed:
-            shutil.rmtree(long_root(claim), ignore_errors=True)
+        _delete_claimed_roots(claimed)
     atexit.register(_release_root, root, owner_fd, os.getpid())
     return root
 
