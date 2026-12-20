@@ -1774,9 +1774,46 @@ def _fallback_api_mode_hint(fb: dict, fb_provider: str, fb_base_url_hint: Option
     return False, "chat_completions"
 
 
-def _fallback_api_mode_resolved(agent, fb_provider: str, fb_model: str, fb_base_url: str) -> str:
-    """Re-detect api_mode from provider / resolved base URL / model when the hint pass
-    landed on the chat_completions default (never called for an explicit api_mode)."""
+def _fallback_url_is_azure_openai(base_url: str) -> bool:
+    return base_url_host_matches(str(base_url or "").lower(), "openai.azure.com")
+
+
+def _fallback_url_is_direct_openai(base_url: str) -> bool:
+    return base_url_hostname(base_url) == "api.openai.com"
+
+
+def _model_requires_responses_api(model: str) -> bool:
+    return (model or "").lower().rsplit("/", 1)[-1].startswith("gpt-5")
+
+
+def _provider_model_requires_responses_api(model: str, *, provider: Optional[str] = None) -> bool:
+    """Pure provider/model Responses-API predicate shared by the agent and fallback routing."""
+    from hermes_cli.providers import is_actual_route
+    normalized_provider = (provider or "").strip().lower()
+    if normalized_provider in ("nous", "custom") or is_actual_route(provider or ""):
+        return False
+    from hermes_cli.runtime_provider_backends import _is_external_process_provider
+    if _is_external_process_provider(normalized_provider):
+        return False
+    from providers import get_provider_profile
+    profile = get_provider_profile(normalized_provider) if normalized_provider else None
+    from agent.provider_route_hooks import model_api_mode
+    derived = model_api_mode(profile, model) if profile is not None else None
+    if derived is not None:
+        return derived == "codex_responses"
+    return _model_requires_responses_api(model)
+
+
+def fallback_api_mode_resolved(fb_provider: str, fb_model: str, fb_base_url: str, *,
+                               is_azure_url: Any = None, is_direct_openai_url: Any = None,
+                               requires_responses: Any = None) -> str:
+    """Final wire for a fallback entry from provider / resolved base URL / model (pure).
+
+    Called when the hint pass landed on the chat_completions default (never for an explicit
+    api_mode). Shared by the fallback swap and the live readiness probe so both use one wire.
+    Predicate overrides keep ``_fallback_api_mode_resolved(agent, ...)`` compatibility for callers
+    that inject an agent's URL/model predicates.
+    """
     from hermes_cli.runtime_provider_custom import _opencode_family_for_custom, is_builtin_xai_route
     if fb_provider == "openai-codex" or is_builtin_xai_route(fb_provider):  # agent_init pins these to Responses (#54671)
         return "codex_responses"
@@ -1794,15 +1831,28 @@ def _fallback_api_mode_resolved(agent, fb_provider: str, fb_model: str, fb_base_
     if _is_anthropic_wire_url(fb_base_url):
         # Named custom providers (cron-anthropic) resolve base_url from config; the hint pass never saw it.
         return "anthropic_messages"
-    if agent._is_azure_openai_url(fb_base_url):
+    azure = is_azure_url(fb_base_url) if is_azure_url else _fallback_url_is_azure_openai(fb_base_url)
+    if azure:
         return "chat_completions"  # Azure serves gpt-5.x on /chat/completions — no Responses API.
     # Per-model provider exceptions stay inside the requires-responses predicate.
-    if agent._is_direct_openai_url(fb_base_url) or agent._provider_model_requires_responses_api(fb_model, provider=fb_provider):
+    direct = is_direct_openai_url(fb_base_url) if is_direct_openai_url else _fallback_url_is_direct_openai(fb_base_url)
+    needs_responses = (requires_responses(fb_model, provider=fb_provider)
+                       if requires_responses else _provider_model_requires_responses_api(fb_model, provider=fb_provider))
+    if direct or needs_responses:
         return "codex_responses"
     host = base_url_hostname(fb_base_url)
     if fb_provider == "bedrock" or (host.startswith("bedrock-runtime.") and base_url_host_matches(fb_base_url, "amazonaws.com")):
         return "bedrock_converse"
     return "chat_completions"
+
+
+def _fallback_api_mode_resolved(agent, fb_provider: str, fb_model: str, fb_base_url: str) -> str:
+    """Backward-compatible agent wrapper around :func:`fallback_api_mode_resolved`."""
+    return fallback_api_mode_resolved(
+        fb_provider, fb_model, fb_base_url,
+        is_azure_url=agent._is_azure_openai_url,
+        is_direct_openai_url=agent._is_direct_openai_url,
+        requires_responses=agent._provider_model_requires_responses_api)
 
 
 def _rebind_fallback_credential_pool(agent, fb_provider: str, fb_model: str, prefetched_pool=None) -> None:

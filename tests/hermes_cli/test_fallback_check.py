@@ -292,3 +292,93 @@ def test_a_judging_error_fails_the_entry_not_the_command(monkeypatch):
                         lambda response: (_ for _ in ()).throw(TypeError("odd body")))
     result = fc.check_entry_live({"provider": "local-oai", "model": "m"}, _ready())
     assert result.inference_ready is False and result.status.startswith("live_") and result.latency_ms is not None
+
+
+@pytest.mark.parametrize("provider,model", [
+    ("nous", "Hermes-4-Llama-3.1-405B"),
+    ("openai-codex", "gpt-5.4"),
+    ("openai", "gpt-4o"),
+])
+def test_static_inline_key_does_not_satisfy_swap_provider_policy(monkeypatch, provider, model):
+    """Inline api_key is accepted by runtime resolution, but the swap resolves these providers
+    from their stored login (Nous/Codex) or named custom/explicit route (bare openai)."""
+    monkeypatch.setattr("agent.auxiliary_client._read_nous_auth", lambda: None)
+    monkeypatch.setattr(
+        "agent.auxiliary_client._resolve_codex_credential_and_base",
+        lambda model=None: (None, "https://chatgpt.com/backend-api/codex"))
+    result = fc.check_entry_static({"provider": provider, "model": model, "api_key": _KEY})
+    assert (result.auth_ready, result.status) == (False, "auth")
+
+
+def test_static_stored_logins_still_satisfy_swap_policy(monkeypatch):
+    monkeypatch.setattr(
+        "agent.auxiliary_client._read_nous_auth",
+        lambda: {"refresh_token": "refresh", "inference_base_url": "https://inference-api.nousresearch.com/v1"})
+    monkeypatch.setattr("agent.auxiliary_client._nous_api_key", lambda provider: "nous-token")
+    nous = fc.check_entry_static({"provider": "nous", "model": "Hermes-4-Llama-3.1-405B", "api_key": _KEY})
+    assert nous.ready and nous.auth_ready
+    monkeypatch.setattr(
+        "agent.auxiliary_client._resolve_codex_credential_and_base",
+        lambda model=None: ("codex-token", "https://chatgpt.com/backend-api/codex"))
+    codex = fc.check_entry_static({"provider": "openai-codex", "model": "gpt-5.4", "api_key": _KEY})
+    assert codex.ready and codex.auth_ready
+
+
+def _sse(*events):
+    lines = [f"data: {json.dumps(e)}\n\n" for e in events]
+    return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                          content="".join(lines) + "data: [DONE]\n\n")
+
+
+def _stream_chunk(content=None, finish_reason=None, **extra):
+    delta = {"role": "assistant"}
+    if content is not None:
+        delta["content"] = content
+    return {"id": "c1", "object": "chat.completion.chunk", "created": 0, "model": "m",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}], **extra}
+
+
+def _stream_only_live(monkeypatch, events):
+    calls: list = []
+    _route_to(monkeypatch, _openai_client(lambda request: _sse(*events), calls))
+    monkeypatch.setattr("agent.auxiliary_client._provider_requires_stream", lambda provider, base_url: True)
+    return fc.check_entry_live({"provider": "local-oai", "model": "m"}, _ready()), calls
+
+
+def test_live_stream_text_then_failed_status_is_not_ready(monkeypatch):
+    result, _calls = _stream_only_live(monkeypatch, [
+        _stream_chunk(content="OK"),
+        {"id": "c1", "object": "chat.completion.chunk", "created": 0, "model": "m",
+         "choices": [], "status": "failed"},
+    ])
+    assert result.status == "live_response"
+
+
+def test_live_stream_cut_off_without_finish_reason_is_not_ready(monkeypatch):
+    result, _calls = _stream_only_live(monkeypatch, [_stream_chunk(content="OK")])
+    assert result.status == "live_response"
+
+
+def test_live_completed_stream_is_still_ready(monkeypatch):
+    result, _calls = _stream_only_live(monkeypatch, [
+        _stream_chunk(content="OK"),
+        _stream_chunk(finish_reason="stop"),
+    ])
+    assert result.status == "ready"
+
+
+def test_route_entry_client_builds_probe_adapter_on_final_responses_wire():
+    from agent.auxiliary_client import CodexAuxiliaryClient
+    from agent.route_binding import resolve_route_entry_client
+    entry = {"provider": "custom", "model": "gpt-5-codex",
+             "base_url": "https://api.openai.com/v1", "api_key": _KEY}
+    route = resolve_route_entry_client(entry, "custom", "gpt-5-codex", raw_codex=False)
+    assert route.api_mode == "codex_responses"
+    assert isinstance(route.client, CodexAuxiliaryClient)
+
+
+def test_fallback_wire_decision_is_pure_and_agent_free():
+    from agent.chat_completion_helpers import fallback_api_mode_resolved
+    assert fallback_api_mode_resolved("custom", "gpt-5-codex", "https://api.openai.com/v1") == "codex_responses"
+    assert fallback_api_mode_resolved("openai-codex", "gpt-5.4", "https://chatgpt.com/backend-api/codex") == "codex_responses"
+    assert fallback_api_mode_resolved("custom", "gpt-5.4", "https://myres.openai.azure.com/openai/v1") == "chat_completions"

@@ -4748,6 +4748,16 @@ def _resolve_openrouter_branch(req: _ResolveRequest) -> _ResolveResult:
 def _resolve_nous_branch(req: _ResolveRequest) -> _ResolveResult:
     """Nous Portal (OAuth)."""
     model = req.model
+    if _aux_probe_active():
+        # Availability probes must not refresh tokens over the network; mirror ``_try_nous``'s
+        # stored-login requirement from local state only.
+        nous = _read_nous_auth()
+        api_key = _nous_api_key(nous or {}) or str((nous or {}).get("refresh_token") or "")
+        if not (nous and api_key):
+            return None, None
+        final_model = _normalize_resolved_model(model or _get_aux_model_for_provider(req.provider), req.provider)
+        base_url = str(nous.get("inference_base_url") or _NOUS_DEFAULT_BASE_URL).strip().rstrip("/")
+        return _route_client(req, _AuxProbeClientStub(api_key=api_key, base_url=base_url), final_model)
     # Vision: caller flag, _PROVIDER_VISION_MODELS override, or a known vision id.
     client, default = _try_nous(vision=(req.is_vision or model in _PROVIDER_VISION_MODELS.values()
                                         or (model or "").strip().lower() == "mimo-v2-omni"))
@@ -6910,6 +6920,11 @@ class _ChatStreamAccumulator:
         self.finish_reason = self.usage = None
         self.resp_id = ""
         self.resp_model = model or ""
+        # A stream can carry its own failure / termination state outside the completion shape
+        # (e.g. ``status: failed`` on a trailing chunk, or a truncation with no finish_reason).
+        self.status: Optional[str] = None
+        self.error: Any = None
+        self.terminated = False
 
     def _check_deadlines(self) -> None:
         """Raise TimeoutError past the total ceiling or the host deadline; a host hard cancel (/stop, session
@@ -6977,6 +6992,19 @@ class _ChatStreamAccumulator:
         chunk_usage = getattr(chunk, "usage", None)
         if chunk_usage:
             self.usage = chunk_usage
+        extra = getattr(chunk, "model_extra", None)
+        status = getattr(chunk, "status", None)
+        if status is None and isinstance(extra, dict):
+            status = extra.get("status")
+        if isinstance(status, str) and status.strip():
+            self.status = status.strip().lower()
+            if self.status in {"completed", "incomplete"}:
+                self.terminated = True
+        error = getattr(chunk, "error", None)
+        if error is None and isinstance(extra, dict):
+            error = extra.get("error")
+        if error:
+            self.error = error
         if progress is not None:
             # llama-server is still reading the prompt: new tokens read keep the compression fence
             # alive. It is no first token, so the stream watchdog keeps its pre-token patience: a
@@ -6988,7 +7016,10 @@ class _ChatStreamAccumulator:
         if not choices:
             return False
         choice = choices[0]
-        self.finish_reason = getattr(choice, "finish_reason", None) or self.finish_reason
+        finish = getattr(choice, "finish_reason", None)
+        if finish:
+            self.finish_reason = finish
+            self.terminated = True
         delta = getattr(choice, "delta", None)
         if delta is None:
             return False
@@ -7026,8 +7057,13 @@ class _ChatStreamAccumulator:
             reasoning_details=self.reasoning_details or None,
         )
         choice = SimpleNamespace(index=0, message=message, finish_reason=self.finish_reason or "stop")
-        return SimpleNamespace(id=self.resp_id, model=self.resp_model, object="chat.completion",
-                               choices=[choice], usage=self.usage)
+        response = SimpleNamespace(id=self.resp_id, model=self.resp_model, object="chat.completion",
+                                   choices=[choice], usage=self.usage, stream_terminated=self.terminated)
+        if self.status:
+            response.status = self.status
+        if self.error is not None:
+            response.error = self.error
+        return response
 
 
 async def _aggregate_chat_stream_async(

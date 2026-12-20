@@ -34,7 +34,7 @@ def resolve_route_entry_client(entry: dict[str, Any], provider: str, model: str,
     comes from its credential pool the way a direct pick takes it; the pool is not touched until the
     caller commits ``pool_choice``."""
     from agent.auxiliary_client import resolve_provider_client
-    from agent.chat_completion_helpers import _fallback_api_mode_hint
+    from agent.chat_completion_helpers import _fallback_api_mode_hint, fallback_api_mode_resolved
     from hermes_cli.fallback_config import resolve_entry_api_key
     from hermes_cli.runtime_provider import PoolChoice
     # Pass the entry's base_url/api_key so custom endpoints (Ollama Cloud) resolve instead
@@ -57,7 +57,31 @@ def resolve_route_entry_client(entry: dict[str, Any], provider: str, model: str,
             model = normalize_model_for_provider(model, provider)
         except Exception as norm_err:  # health: allow BLE001 -- a bad catalog entry keeps the raw id
             logger.warning("Could not normalize fallback model %r for provider %r: %s", model, provider, norm_err)
+        # Same final wire bind_route_entry installs (pure decision, no agent); the readiness probe
+        # must build its adapter from this mode rather than the preliminary hint.
+        from hermes_cli.providers import is_actual_route
+        base_url = str(getattr(client, "base_url", "") or "")
+        if is_actual_route(provider, base_url):
+            api_mode = "chat_completions"
+        elif not api_mode_explicit and api_mode == "chat_completions":
+            api_mode = fallback_api_mode_resolved(provider, model, base_url)
+            if not raw_codex and not _client_matches_api_mode(client, api_mode):
+                rebuilt, _rebuilt_model = resolve_provider_client(
+                    provider, model=model, raw_codex=False, explicit_base_url=base_url_hint,
+                    explicit_api_key=api_key_hint, api_mode=api_mode)
+                if rebuilt is not None:
+                    client = rebuilt
     return RouteEntryClient(client, model, api_mode_explicit, api_mode, choice if client is not None else None)
+
+
+def _client_matches_api_mode(client: Any, api_mode: str) -> bool:
+    """Whether ``client`` already exposes the adapter for ``api_mode`` (skip a probe rebuild)."""
+    from agent.auxiliary_client import AnthropicAuxiliaryClient, CodexAuxiliaryClient
+    if api_mode == "codex_responses":
+        return isinstance(client, CodexAuxiliaryClient)
+    if api_mode == "anthropic_messages":
+        return isinstance(client, AnthropicAuxiliaryClient)
+    return api_mode in {"chat_completions", "bedrock_converse"}
 
 
 def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: str, *,
@@ -68,7 +92,7 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     ``commit_pool_choice=False`` leaves the pool's pick uncounted in ``agent._route_pool_choice``
     for a caller that may still refuse the route (it calls ``.commit()`` once it keeps it)."""
     from agent.chat_completion_helpers import (
-        _fallback_api_mode_resolved, _rebind_fallback_credential_pool,
+        _rebind_fallback_credential_pool, fallback_api_mode_resolved,
         _reresolve_fallback_reasoning_config, _rescope_fallback_extra_body, _update_fallback_context_compressor,
     )
     # raw_codex=True: the main agent needs direct responses.stream() access for Codex providers.
@@ -87,7 +111,7 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
         if is_actual_route(provider, base_url):
             api_mode = "chat_completions"
         elif not api_mode_explicit and api_mode == "chat_completions":
-            api_mode = _fallback_api_mode_resolved(agent, provider, model, base_url)
+            api_mode = fallback_api_mode_resolved(provider, model, base_url)
 
     from agent.route_verdicts import reset_route_verdicts, save_primary_route_verdicts
     save_primary_route_verdicts(agent)  # before the swap: stamped with the endpoint that earned them

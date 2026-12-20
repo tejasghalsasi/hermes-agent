@@ -141,6 +141,28 @@ def _without_sdk_retries(client: Any) -> Any:
     return client
 
 
+_SWAP_PROVIDER_CREDENTIAL_POLICY = frozenset({"nous", "openai-codex", "openai"})
+
+
+def _swap_accepts_entry_credentials(entry: dict[str, Any], provider: str, model: str) -> bool:
+    """Whether the fallback switch's own resolver builds a client for ``entry``.
+
+    Checked under ``aux_probe_mode`` (no real SDK client, no inference request): providers such as
+    Nous and Codex ignore an entry's inline ``api_key`` and require their stored login, while a bare
+    ``openai`` entry only resolves through its named custom / explicit base_url route.
+    """
+    from agent.auxiliary_client import aux_probe_mode, resolve_provider_client
+    from agent.chat_completion_helpers import _fallback_api_mode_hint
+    from hermes_cli.fallback_config import resolve_entry_api_key
+    base_url_hint = (entry.get("base_url") or "").strip() or None
+    _explicit, api_mode = _fallback_api_mode_hint(entry, provider, base_url_hint)
+    with aux_probe_mode():
+        client, _resolved_model = resolve_provider_client(
+            provider, model=model, raw_codex=False, explicit_base_url=base_url_hint,
+            explicit_api_key=resolve_entry_api_key(entry), api_mode=api_mode)
+    return client is not None
+
+
 def check_entry_static(entry: dict[str, Any]) -> EntryCheck:
     """Resolve ``entry`` the way the fallback switch does; never sends an inference request."""
     from hermes_cli.auth import AuthError
@@ -170,6 +192,8 @@ def check_entry_static(entry: dict[str, Any]) -> EntryCheck:
     result.api_mode = hinted if explicit or hinted != "chat_completions" else str(runtime.get("api_mode") or hinted)
     result.auth_source = str(runtime.get("source") or "")
     result.auth_ready = runtime_has_credentials(runtime)
+    if result.auth_ready and result.provider in _SWAP_PROVIDER_CREDENTIAL_POLICY:
+        result.auth_ready = _swap_accepts_entry_credentials(entry, result.provider, result.model)
     if not result.auth_ready:
         result.error_class = "auth"
         result.error = f"No usable credentials found for {result.provider}.{missing_credentials_suffix(result.provider)}"
@@ -242,6 +266,7 @@ def _judge_answer(result: EntryCheck, raw: Any, model: str, client: Any, secrets
     from agent.transports.chat_completions import is_router_timeout_shim
     provider = result.provider  # already lowercased by check_entry_static
     embedded, failed = _body_failure(raw)
+    stream_incomplete = getattr(raw, "stream_terminated", True) is False
     response = None
     if embedded is None and not failed:
         response = _unwrap_data_envelope(raw)
@@ -263,7 +288,7 @@ def _judge_answer(result: EntryCheck, raw: Any, model: str, client: Any, secrets
     # Partial text under a failed status, or beside a choice-level error (OpenRouter's
     # ``finish_reason: "error"``), is not an answer. An empty stream is re-aggregated into a choice
     # with an empty message: content (or reasoning) is the evidence a model ran, not the shape.
-    elif (failed or not choices or getattr(choices[0], "message", None) is None
+    elif (failed or stream_incomplete or not choices or getattr(choices[0], "message", None) is None
             or str(getattr(choices[0], "finish_reason", "") or "").lower() == "error"
             or is_router_timeout_shim(response) or not extract_content_or_reasoning(response)):
         result.inference_ready, result.error_class = False, "live_response"
