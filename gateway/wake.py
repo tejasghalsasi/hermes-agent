@@ -105,17 +105,58 @@ async def admit_internal_event(adapter: Any, event: Any) -> None:
         raise WakeNotAccepted("gateway is draining; retry after restart", reason="runtime_draining")
     await adapter.handle_message(event)
     if event._gateway_accepted is not True:
+        _drop_refused_pending_copy(adapter, event)
         raise WakeNotAccepted()
     # handle_message can await before it claims or queues the event (Telegram topic recovery, the
     # busy handler's profile scope). A drain seen here dooms the stored event: the drain gate refuses
     # a claimed turn and the pending discard drops a queued follow-up. Refuse it so the producer
     # retries it after the restart.
     if _runner_draining(adapter):
+        # Remove the stored copy before the refusal reaches the producer: otherwise adapter
+        # teardown / shutdown spools it and startup recovery appends its text as a plain user row
+        # while the producer re-delivers the wake (#145049).
+        _drop_refused_pending_copy(adapter, event)
         raise WakeNotAccepted("gateway began draining during admission; retry after restart",
                               reason="runtime_draining")
     # No drain began before or during admission, so the producer takes this receipt as final and
     # will not retry: a drain that begins later must run the wake rather than drop it (#138123).
     event._admitted_before_drain = True
+
+
+def _drop_refused_pending_copy(adapter: Any, event: Any) -> None:
+    """Drop the pending copy *adapter.handle_message* stored for a refused wake (#145049).
+
+    Only the exact refused event object is removed: a newer follow-up that replaced it in the
+    pending slot, or sits ahead of it in the session FIFO tail, stays queued. The FIFO copy is
+    dropped too because shutdown flushes that tail with the same recovery payload shape.
+    """
+    try:
+        key = adapter._event_session_key(event)
+    except Exception:
+        logger.debug("wake: failed to key refused wake for pending cleanup", exc_info=True)
+        key = None
+    pending = getattr(adapter, "_pending_messages", None)
+    if isinstance(pending, dict):
+        if key is not None and pending.get(key) is event:
+            pending.pop(key, None)
+        else:
+            for pending_key, stored in list(pending.items()):
+                if stored is event:
+                    pending.pop(pending_key, None)
+    runner = getattr(adapter, "gateway_runner", None)
+    peek = getattr(runner, "_peek_session_state", None)
+    if key is None or not callable(peek):
+        return
+    try:
+        state = peek(key)
+        queued = getattr(getattr(state, "conversation", None), "queued_events", None)
+        if isinstance(queued, list):
+            for index, queued_event in enumerate(queued):
+                if queued_event is event:
+                    del queued[index]
+                    break
+    except Exception:
+        logger.debug("wake: failed to drop refused wake from the session FIFO tail", exc_info=True)
 
 
 def _runner_draining(adapter: Any) -> bool:
