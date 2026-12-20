@@ -147,6 +147,44 @@ def test_a_forked_child_exiting_keeps_its_parents_copy(loader):
     assert root.is_dir()
 
 
+@pytest.mark.platforms("posix")  # os.fork
+def test_a_forked_child_keeps_its_snapshot_after_its_parent_exits(loader):
+    reload, hooks = loader
+    root = reload._new_root()
+    pkg = root / "pkg"
+    pkg.mkdir()
+    (pkg / "lazy.py").write_text("value = 'v1'\n", encoding="utf-8")
+    ((release, args),) = hooks
+    ready_r, ready_w = os.pipe()
+    go_r, go_w = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # pragma: no cover - runs in the child
+        os.close(ready_r)
+        os.close(go_w)
+        os.write(ready_w, b"1")
+        os.close(ready_w)
+        os.read(go_r, 1)  # the parent has run its normal exit hook
+        os.close(go_r)
+        lazy = pkg / "lazy.py"
+        seen = lazy.read_text(encoding="utf-8") if lazy.is_file() else None
+        release(*args)  # the child is now the last user: its own exit removes the root
+        os._exit(0 if seen == "value = 'v1'\n" else 1)
+    os.close(ready_w)
+    os.close(go_r)
+    assert os.read(ready_r, 1) == b"1"
+    os.close(ready_r)
+
+    release(*args)  # what the parent's normal interpreter exit runs
+    root_survived_parent = root.is_dir()
+    os.write(go_w, b"1")
+    os.close(go_w)
+    _, status = os.waitpid(pid, 0)
+
+    assert root_survived_parent, "the parent's exit deleted the root its forked child was still using"
+    assert os.waitstatus_to_exitcode(status) == 0, "the forked child lost its frozen copy after the parent exited"
+    assert not root.exists()  # last user exited: its hook removed the root
+
+
 def test_snapshots_live_under_the_root_even_for_a_named_profile(loader, tmp_path, monkeypatch):
     # Deleting a named profile removes its whole home while a multiplexed gateway launched in it may keep serving
     # other profiles; the copies that gateway imports from must not be inside that home.

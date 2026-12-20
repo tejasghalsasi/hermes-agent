@@ -217,3 +217,67 @@ def test_process_exit_removes_only_its_own_snapshot(installation, tmp_path, reco
         record_property("observation", json.dumps(observation, sort_keys=True))
         assert lazy == helper == {"value": "v1", "error": None}, observation
     assert not Path(second["root"]).exists()
+
+
+_FORK_CHILD = textwrap.dedent("""
+    import json
+    import os
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, sys.argv[1])
+    import providers
+    from providers import get_provider_profile, plugin_reload
+
+    profile = get_provider_profile("snapshot-demo")
+    assert profile is not None
+    root = str(plugin_reload._snapshot_root)
+    result_path = Path(sys.argv[2])
+    wake_r, wake_w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(wake_w)
+        os.read(wake_r, 1)  # EOF only after the parent exited and its atexit hook ran
+        os.close(wake_r)
+        try:
+            value = profile.create_client(access="lazy")
+            result = {"value": value, "error": None, "root_exists": Path(root).is_dir()}
+        except (ImportError, OSError) as exc:
+            result = {"value": None, "error": type(exc).__name__ + ": " + str(exc),
+                      "root_exists": Path(root).is_dir()}
+        result_path.write_text(json.dumps(result), encoding="utf-8")
+        sys.exit(0)  # a normal child exit, running the inherited atexit hook as the last user
+    os.close(wake_r)
+    print(json.dumps({
+        "root": root,
+        "package": str(Path(sys.modules[type(profile).__module__].__file__).parent),
+        "pid": os.getpid(),
+        "child": pid,
+    }), flush=True)
+""")
+
+
+@pytest.mark.platforms("posix")  # os.fork in the spawned child
+def test_a_forked_child_keeps_its_provider_plugin_snapshot_after_the_parent_exits(
+        installation, tmp_path, record_property):
+    home, _plugin, os_temp = installation
+    result_path = tmp_path / "forked-child.json"
+    env = hermes_child_env(
+        ("PATH",), HOME=str(home), HERMES_HOME=str(home), HERMES_RUNTIME_DIR=str(home / "tools"),
+        TMPDIR=str(os_temp), TMP=str(os_temp), TEMP=str(os_temp), LANG="C.UTF-8", TZ="UTC",
+    )
+    for key in ("SYSTEMROOT", "USERPROFILE", "LOCALAPPDATA"):
+        if key in os.environ:
+            env[key] = str(home) if key != "SYSTEMROOT" else os.environ[key]
+
+    completed = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", _FORK_CHILD, str(_REPO), str(result_path)],
+        cwd=_REPO, env=env, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    ready = json.loads(completed.stdout.strip().splitlines()[0])
+    result = json.loads(result_path.read_text(encoding="utf-8"))
+    observation = {"ready": ready, "result": result, "stderr": completed.stderr}
+    record_property("observation", json.dumps(observation, sort_keys=True))
+    assert result == {"value": "v1", "error": None, "root_exists": True}, observation
+    assert not Path(ready["root"]).exists()  # the child was the last user: its exit removed the root

@@ -16,7 +16,9 @@ process that takes the setup lock makes an ``owned-`` root and holds an OS lock 
 the next such process reclaims the owned roots whose lock file nobody holds: their process is gone, killed or
 crashed included. Creating a root and that sweep run under the setup lock, so a sweep never sees a root its owner has
 made but not locked yet. A process that cannot take the setup lock makes an ``unswept-`` root instead, which no sweep
-matches: removed on its normal exit, left behind by a crash.
+matches: removed on its normal exit, left behind by a crash. A forked child inherits the owner lock's open file
+description, so the root lives until its last user exits: an exit hook deletes the root only when it can take the
+owner lock itself, leaving it to the next process's sweep when a forked child still holds it.
 """
 
 from __future__ import annotations
@@ -99,15 +101,54 @@ def _claim_dead_roots(parent: Path) -> list[Path]:
     return claimed
 
 
+def _owner_lock_free(root: Path) -> bool:
+    """Whether nobody holds *root*'s owner lock: a fresh descriptor can take it. A missing lock file (none was
+    held, or the root is already gone) counts as free."""
+    from pm.filesystem import lock_fd, unlock_fd
+
+    try:
+        fd = os.open(root / _OWNER_LOCK, os.O_RDWR)
+    except OSError:
+        return True
+    try:
+        if lock_fd(fd, wait=False):
+            unlock_fd(fd)
+            return True
+        return False
+    finally:
+        os.close(fd)
+
+
 def _release_root(root: Path, owner_fd: int | None, creator_pid: int) -> None:
-    # A forked child inherits this hook and shares the flock (it belongs to the open file): its exit must
-    # neither delete the parent's live copy nor drop the parent's lock.
-    if os.getpid() != creator_pid:
+    # A forked child inherits the open file description behind owner_fd and with it the flock (the lock
+    # belongs to the description, not the descriptor), so the lock stays held until the last process sharing
+    # it exits. Closing our own descriptor first and then trying to take the lock tells us whether a child is
+    # still using the frozen copies: if one is, keep the root; the child deletes it when it is the last user,
+    # and a crash leaves it for the next process's sweep. creator_pid is kept in the signature for callers.
+    del creator_pid
+    if owner_fd is None:
+        shutil.rmtree(long_root(root), ignore_errors=True)
         return
-    if owner_fd is not None:
-        with contextlib.suppress(OSError):
-            os.close(owner_fd)
-    shutil.rmtree(long_root(root), ignore_errors=True)
+    with contextlib.suppress(OSError):
+        os.close(owner_fd)
+    if _owner_lock_free(root):
+        shutil.rmtree(long_root(root), ignore_errors=True)
+
+
+class _RootLease:
+    """One process's hold on a snapshot root, released at normal exit: closes its owner lock descriptor and
+    removes the root unless a forked child still shares it. Calling release again is harmless."""
+
+    def __init__(self, root: Path, owner_fd: int | None) -> None:
+        self.root = root
+        self._owner_fd = owner_fd
+
+    def release(self) -> None:
+        fd, self._owner_fd = self._owner_fd, None
+        if fd is not None:
+            _release_root(self.root, fd, os.getpid())
+        elif _owner_lock_free(self.root):
+            shutil.rmtree(long_root(self.root), ignore_errors=True)
 
 
 def _new_root() -> Path:
@@ -126,7 +167,11 @@ def _new_root() -> Path:
         logger.warning("Could not take %s; this process's provider plugin snapshots will not be reclaimed if it "
                        "crashes, and it reclaims no others", parent / _SETUP_LOCK)
         root = Path(tempfile.mkdtemp(prefix=_UNSWEPT_PREFIX, dir=parent))
-        atexit.register(_release_root, root, None, os.getpid())
+        try:  # held for the same fork-safe exit as an owned root; no sweep matches unswept-* either way
+            owner_fd = lock_path(root / _OWNER_LOCK, timeout=0)
+        except OSError:
+            owner_fd = None
+        atexit.register(_RootLease(root, owner_fd).release)
         return root
     claimed: list[Path] = []
     try:
@@ -144,7 +189,7 @@ def _new_root() -> Path:
         os.close(setup_fd)
         for claim in claimed:
             shutil.rmtree(long_root(claim), ignore_errors=True)
-    atexit.register(_release_root, root, owner_fd, os.getpid())
+    atexit.register(_RootLease(root, owner_fd).release)
     return root
 
 
