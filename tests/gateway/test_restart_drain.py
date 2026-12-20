@@ -187,6 +187,74 @@ async def test_request_restart_defers_stop_until_active_turn_finishes():
 
 
 @pytest.mark.asyncio
+async def test_restart_waits_for_an_accepted_idle_wake_before_its_runner_slot_claim():
+    """A wake receipted by an idle adapter is active work before the turn claims a runner slot.
+
+    Its producer takes the receipt as final. While the background task awaits its profile scope
+    (here: a pause before the real handler claims the session) nothing runner-side counts it, so
+    the restart wait used to treat the gateway as idle and adapter teardown cancelled the task.
+    """
+    from gateway.wake import deliver_wake
+
+    runner, adapter = make_restart_runner()
+    adapter.gateway_runner = runner
+    source = make_restart_source()
+    runner._delivery_adapter_for = lambda source: adapter
+    started, release = asyncio.Event(), asyncio.Event()
+    turns = []
+    original_handler = runner._handle_message
+
+    async def paused_handler(event):
+        started.set()
+        await release.wait()
+        return await original_handler(event)
+
+    adapter.set_message_handler(paused_handler)
+
+    async def agent_turn(event, source, quick_key, run_generation):
+        turns.append(event.text)
+
+    runner._handle_message_with_agent = agent_turn
+
+    stopped = asyncio.Event()
+
+    async def fake_stop(**_kwargs):
+        stopped.set()
+        await adapter.cancel_background_tasks()  # what real teardown does to an accepted task
+
+    runner.stop = AsyncMock(side_effect=fake_stop)
+    runner._scale_to_zero_status = MagicMock()
+
+    await deliver_wake(adapter, text="[kanban] Task t_1 completed.", source=source)
+    await asyncio.wait_for(started.wait(), timeout=5.0)
+    assert runner._awaitable_work_count() == 1
+
+    waiting = asyncio.ensure_future(runner._await_active_work_before_restart())
+    try:
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert not waiting.done(), "the restart wait treated an accepted wake as idle"
+        assert runner.request_restart(detached=False, via_service=True) is True
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(stopped.wait(), timeout=0.2)
+        assert runner._draining is False
+        release.set()
+        await asyncio.wait_for(waiting, timeout=5.0)
+        await asyncio.wait_for(runner._restart_task, timeout=5.0)
+    finally:
+        release.set()
+        if not waiting.done():
+            waiting.cancel()
+            await asyncio.gather(waiting, return_exceptions=True)
+        if getattr(runner, "_restart_task", None) is not None and not runner._restart_task.done():
+            runner._restart_task.cancel()
+            await asyncio.gather(runner._restart_task, return_exceptions=True)
+
+    runner.stop.assert_awaited_once_with(restart=True, detached_restart=False, service_restart=True)
+    assert turns == ["[kanban] Task t_1 completed."]
+
+
+@pytest.mark.asyncio
 async def test_request_restart_waits_for_async_delegation(monkeypatch):
     runner, _adapter = make_restart_runner()
     runner.stop = AsyncMock()

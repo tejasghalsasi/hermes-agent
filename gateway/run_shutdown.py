@@ -1,3 +1,5 @@
+# health: allow FILE_LINES -- #145046: count accepted adapter session tasks in the restart wait; the
+# growth is the minimal, method-scoped accounting in _awaitable_work_count and its helper.
 """Stop/drain/restart, scale-to-zero and active-work accounting methods for GatewayRunner.
 
 Split out of ``gateway/run.py``; bound onto ``GatewayRunner`` via the MRO.
@@ -1412,6 +1414,12 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         either way. Cron runs are counted per profile-scoped run by the scheduler, not by
         subtracting from the bare-ID active count: two profiles can run the same job ID, and one
         excluded run must not hide the other.
+
+        Adapter session tasks whose session has not claimed a runner slot yet are counted too
+        (#145046): a wake admitted by ``adapter.handle_message`` can await its profile scope in
+        ``adapter._session_tasks`` before the turn registers, and restart drain must wait for it
+        instead of cancelling it at adapter teardown. A session already in ``_running_agents`` is
+        judged by the runner rules above, so it is not counted twice.
         """
         non_cron = (
             self._running_agent_count()
@@ -1423,7 +1431,25 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             max(0, non_cron - self._wedged_chat_agent_count())
             + _active_async_delegation_count()
             + self._restart_wait_cron_counts()["awaitable"]
+            + self._pending_adapter_session_task_count()
         )
+
+    def _pending_adapter_session_task_count(self) -> int:
+        """Accepted adapter session tasks not yet owning a runner slot (#145046)."""
+        running = set(getattr(self, "_running_agents", None) or ())
+        groups = [getattr(self, "adapters", None) or {}]
+        groups.extend((getattr(self, "_profile_adapters", None) or {}).values())
+        pending = 0
+        for group in groups:
+            for adapter in list(group.values()):
+                tasks = getattr(adapter, "_session_tasks", None)
+                if not isinstance(tasks, dict):
+                    continue
+                for key, task in list(tasks.items()):
+                    done = getattr(task, "done", None)
+                    if key not in running and not (callable(done) and done()):
+                        pending += 1
+        return pending
 
     def _describe_active_work(self) -> list:
         """One dict per in-flight work unit the restart wait is holding for, so an observer
