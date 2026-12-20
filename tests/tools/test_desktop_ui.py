@@ -57,3 +57,35 @@ def test_session_scoped_falls_back_to_ui_session_id(monkeypatch):
 
     assert desktop_ui.emit("message.reaction", {"row_id": 1, "reactions": ["👍"]}) is True
     assert seen == [("win-5", "message.reaction", {"row_id": 1, "reactions": ["👍"]})]
+
+
+def test_window_event_without_ui_session_id_is_not_success(monkeypatch):
+    """A member turn has HERMES_SESSION_ID but no window id; report failure, not
+    a phantom emit to an empty id (#172695)."""
+    monkeypatch.setattr(
+        desktop_ui, "get_session_env",
+        lambda name, default="": "sess-9" if name == "HERMES_SESSION_ID" else default,
+    )
+    seen = []
+    desktop_ui.set_emitter(lambda sid, event, payload: seen.append((sid, event, payload)))
+
+    assert desktop_ui.emit("preview.open", {"url": "/tmp/page.html"}) is False
+    assert seen == []
+
+
+def test_group_room_member_turn_emits_no_window_event(monkeypatch):
+    """A hosted group-chat member turn has no desktop window, even if the hidden
+    session id is present in HERMES_UI_SESSION_ID."""
+    monkeypatch.setattr(
+        desktop_ui, "get_session_env",
+        lambda name, default="": {
+            "HERMES_UI_SESSION_ID": "room-member-1",
+            "HERMES_SESSION_ID": "sess-9",
+            "HERMES_SESSION_SOURCE": "bot_room",
+        }.get(name, default),
+    )
+    seen = []
+    desktop_ui.set_emitter(lambda sid, event, payload: seen.append((sid, event, payload)))
+
+    assert desktop_ui.emit("preview.open", {"url": "/tmp/page.html"}) is False
+    assert seen == []

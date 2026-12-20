@@ -10,6 +10,9 @@ Window-level events (``pane.reveal``, ``preview.open``) route by
 Session-scoped events (``message.reaction``) route by ``HERMES_SESSION_ID``
 so the renderer's gateway-event stream, keyed on the chat session, receives
 the frame on the correct transcript transport (#80678).
+A hosted group-room member turn has no desktop window even when its hidden
+local session carries an id: window events must fail instead of reporting
+success for an event no window will show (#172695).
 """
 
 import json
@@ -21,6 +24,11 @@ from tools.registry import tool_error
 # (sid, event, payload) sink, installed by the desktop gateway.
 _emit: Optional[Callable[[str, str, dict], None]] = None
 
+# True when the installed emitter resolves the window from HERMES_SESSION_ID
+# itself (the session authority's local-viewer sink does) and may receive an
+# empty HERMES_UI_SESSION_ID.
+_emitter_routes_by_session: bool = False
+
 # Events that target a specific chat session rather than a window/socket.
 # The renderer's gateway-event stream is keyed on the session id, so
 # routing these through HERMES_UI_SESSION_ID (the window identity) means
@@ -29,10 +37,38 @@ _emit: Optional[Callable[[str, str, dict], None]] = None
 _SESSION_SCOPED_EVENTS: frozenset[str] = frozenset({"message.reaction"})
 
 
-def set_emitter(fn: Optional[Callable[[str, str, dict], None]]) -> None:
-    """Install (or clear) the renderer-event sink. Called by the desktop gateway."""
-    global _emit
+def set_emitter(fn: Optional[Callable[[str, str, dict], None]], *, routes_by_session: bool = False) -> None:
+    """Install (or clear) the renderer-event sink. Called by the desktop gateway.
+
+    ``routes_by_session`` marks a sink that falls back to ``HERMES_SESSION_ID`` itself
+    (the authority's local-viewer emitter), so an empty ``HERMES_UI_SESSION_ID`` is not
+    an error on that path."""
+    global _emit, _emitter_routes_by_session
     _emit = fn
+    _emitter_routes_by_session = bool(fn is not None and routes_by_session)
+
+
+def is_group_room_member_turn() -> bool:
+    """True inside a hosted group-chat member turn (a hidden ``bot_room`` session).
+
+    Such a turn runs locally but has no desktop window; window events must not be
+    published to its own hidden session stream and reported as delivered (#172695)."""
+    for name in ("HERMES_SESSION_SOURCE", "HERMES_SESSION_PLATFORM"):
+        if str(get_session_env(name, "") or "").strip() == "bot_room":
+            return True
+    try:
+        from gateway.session_policy import active_policy
+        if getattr(active_policy(), "source", None) == "bot_room":
+            return True
+    except Exception:
+        pass
+    try:
+        from gateway.hosted_room_execution_policy import current_room_execution_policy
+        if current_room_execution_policy() is not None:
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def user_enabled(setting: str, default: bool) -> bool:
@@ -52,8 +88,9 @@ def user_enabled(setting: str, default: bool) -> bool:
 
 
 def emit(event: str, payload: dict) -> bool:
-    """Route ``event`` to the window owning the current turn; False when no emitter."""
-    if _emit is None:
+    """Route ``event`` to the window owning the current turn; False when no emitter or
+    no window/session id can receive it."""
+    if _emit is None or is_group_room_member_turn():
         return False
     if event in _SESSION_SCOPED_EVENTS:
         sid = get_session_env("HERMES_SESSION_ID", "")
@@ -61,6 +98,14 @@ def emit(event: str, payload: dict) -> bool:
             sid = get_session_env("HERMES_UI_SESSION_ID", "")
     else:
         sid = get_session_env("HERMES_UI_SESSION_ID", "")
+        if not sid and _emitter_routes_by_session:
+            # Session-authority local-viewer turns bind only HERMES_SESSION_ID;
+            # their emitter resolves the turn from it.
+            sid = get_session_env("HERMES_SESSION_ID", "")
+    if not sid:
+        # A turn with no window/session id cannot have a window to route to;
+        # report failure instead of a phantom emit (#172695).
+        return False
     _emit(sid, event, payload)
     return True
 

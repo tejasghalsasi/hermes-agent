@@ -86,6 +86,16 @@ def test_window_events_reach_the_turns_stream(window):
     assert "failed: " in _emit("preview.open", {"url": "https://example.com"})
 
 
+def test_group_room_member_turn_gets_no_desktop_window_bridges(window, monkeypatch):
+    """A hosted group-chat member turn runs on a hidden local session: it has no viewer,
+    so window events must not be wired to its own stream (#172695)."""
+    from gateway import session_policy
+    monkeypatch.setattr(session_policy, "active_policy", lambda: SimpleNamespace(source="bot_room"))
+    local_viewer_events.wire(window.turn, window.agent)
+    assert getattr(window.agent, "read_preview_callback", None) is None
+    assert json.loads(_emit("preview.open", {"url": "https://example.com"})).get("success") is not True
+
+
 def test_gui_reads_are_server_requests_to_the_session_viewers(window):
     local_viewer_events.wire(window.turn, window.agent)
     assert window.agent.read_preview_callback() == "page text"

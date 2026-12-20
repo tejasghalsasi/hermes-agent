@@ -105,7 +105,7 @@ def _install_emitter() -> None:
     if _emitter_installed:
         return
     from tools import desktop_ui
-    desktop_ui.set_emitter(_emit)
+    desktop_ui.set_emitter(_emit, routes_by_session=True)
     _emitter_installed = True
 
 
@@ -313,6 +313,9 @@ def _preview_action(turn, agent, payload) -> str:
 
 def wire(turn, agent):
     """Install the window bridges for one local-viewer turn; returns the registry key to release."""
+    from tools import desktop_ui
+    if desktop_ui.is_group_room_member_turn():
+        return None  # a hosted group-room member turn has no desktop window (#172695)
     owner = getattr(turn, "_approval_owner", None)
     if owner is None:
         return None

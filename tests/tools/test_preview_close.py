@@ -8,8 +8,10 @@ from tools import desktop_ui, preview_tool
 
 
 @pytest.fixture(autouse=True)
-def _reset_emitter():
-    """Each test controls the emitter; never leak one across tests."""
+def _reset_emitter(monkeypatch):
+    """Each test controls the emitter; never leak one across tests.
+    Desktop turns bind a window id; tests stand in for the renderer's window."""
+    monkeypatch.setenv("HERMES_UI_SESSION_ID", "win-test")
     desktop_ui.set_emitter(None)
     yield
     desktop_ui.set_emitter(None)

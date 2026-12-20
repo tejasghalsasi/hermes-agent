@@ -8,8 +8,10 @@ from tools import desktop_ui, open_preview_tool as op
 
 
 @pytest.fixture(autouse=True)
-def _reset_emitter():
-    """Each test controls the emitter; never leak one across tests."""
+def _reset_emitter(monkeypatch):
+    """Each test controls the emitter; never leak one across tests.
+    Desktop turns bind a window id; tests stand in for the renderer's window."""
+    monkeypatch.setenv("HERMES_UI_SESSION_ID", "win-test")
     desktop_ui.set_emitter(None)
     yield
     desktop_ui.set_emitter(None)
@@ -91,3 +93,24 @@ def test_missing_path_still_emits(tmp_path):
 
     assert result["success"] is True
     assert emitted == [("preview.open", {"url": str(missing), "label": ""})]
+
+
+def test_group_room_member_turn_reports_error_not_success(monkeypatch, tmp_path):
+    """#172695: a group-chat member has no desktop window; open must error."""
+    monkeypatch.setattr(
+        desktop_ui, "get_session_env",
+        lambda name, default="": {
+            "HERMES_UI_SESSION_ID": "room-member-1",
+            "HERMES_SESSION_ID": "sess-9",
+            "HERMES_SESSION_SOURCE": "bot_room",
+        }.get(name, default),
+    )
+    emitted = _capture_emits()
+    path = tmp_path / "page.html"
+    path.write_text("<h1>hi</h1>", encoding="utf-8")
+
+    result = json.loads(op.open_preview_tool(str(path)))
+
+    assert result.get("success") is not True
+    assert "error" in result
+    assert emitted == []

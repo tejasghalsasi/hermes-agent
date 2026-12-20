@@ -8,7 +8,8 @@ from tools import desktop_ui, focus_pane_tool as fp
 
 
 @pytest.fixture(autouse=True)
-def _reset_emitter():
+def _reset_emitter(monkeypatch):
+    monkeypatch.setenv("HERMES_UI_SESSION_ID", "win-test")
     desktop_ui.set_emitter(None)
     yield
     desktop_ui.set_emitter(None)
