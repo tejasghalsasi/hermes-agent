@@ -88,6 +88,57 @@ def test_client_resolution_prefers_direct_then_pointer(home: Path, tmp_path: Pat
     assert resolve_client_socket_path(home) == direct
 
 
+def test_stale_valid_pointer_retries_a_live_unprivate_direct_socket(short_home: Path):
+    """A 0600 pointer + control.sock left by a SIGKILLed new-code gateway is still valid on disk,
+    but a live pre-#161732 gateway may serve the unprivate direct socket. A refused pointer target
+    must retry the direct path within the same deadline instead of reporting no gateway."""
+    import threading
+
+    from gateway.control_socket import _home_hash
+
+    home = short_home.resolve()
+    home.chmod(0o700)
+    stale_dir = home.parent / f"hermes-gw-{_home_hash(home)}"
+    stale_dir.mkdir(mode=0o700)
+    stale = stale_dir / "control.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as dead:
+        dead.bind(str(stale))
+    stale.chmod(0o600)
+    pointer = home / "gateway.sock.path"
+    pointer.write_text(str(stale), encoding="utf-8")
+    pointer.chmod(0o600)
+
+    direct = home / "gateway.sock"
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(direct))
+    listener.listen(1)
+    listener.settimeout(5)
+    direct.chmod(0o755)  # unprivate, like a pre-#161732 gateway on a chmod-ignoring mount
+
+    def answer_once():
+        try:
+            conn, _ = listener.accept()
+        except OSError:
+            return
+        with conn:
+            conn.settimeout(5)
+            try:
+                conn.recv(65536)
+                reply = {"ok": True, "protocol": CONTROL_PROTOCOL_VERSION, "result": {"pid": 4242}}
+                conn.sendall(json.dumps(reply).encode("utf-8") + b"\n")
+            except OSError:
+                pass
+
+    worker = threading.Thread(target=answer_once, daemon=True)
+    worker.start()
+    try:
+        assert resolve_client_socket_path(home) == stale  # the valid pointer still wins discovery
+        assert query_gateway_control_checked(home, "identify", timeout=2.0) == ({"pid": 4242}, True)
+    finally:
+        listener.close()
+        worker.join(timeout=5)
+
+
 def test_windows_pipe_name_is_stable_and_home_scoped(tmp_path: Path):
     a = windows_pipe_name(tmp_path / "a")
     b = windows_pipe_name(tmp_path / "b")
@@ -292,6 +343,84 @@ def test_stale_socket_file_is_replaced_on_bind(home: Path):
             await server.stop()
 
     assert _run(scenario()) == {"pid": 7}
+
+
+def test_post_bind_lstat_failure_removes_the_bound_socket_node(short_home: Path, monkeypatch):
+    """Python ≥ 3.13 binds with cleanup_socket=False. If lstat right after bind raises, cleanup_files()
+    has no inode to match, so _bind_posix must remove the just-bound node itself."""
+    import os
+
+    home = short_home.resolve()
+    home.chmod(0o700)
+    bind, pointer = resolve_server_socket_path(home)
+    assert pointer is None and bind == home / "gateway.sock"
+    real_start = asyncio.start_unix_server
+    real_lstat = Path.lstat
+    armed = {"on": False}
+
+    async def start(*args, **kwargs):
+        server = await real_start(*args, **kwargs)
+        armed["on"] = True
+        return server
+
+    def lstat(path, *args, **kwargs):
+        if armed["on"] and path == bind:
+            raise OSError(errno.EIO, "Input/output error", str(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "start_unix_server", start)
+    monkeypatch.setattr(Path, "lstat", lstat)
+
+    async def scenario():
+        server = GatewayControlServer(home, verb_handlers={"identify": lambda: {"pid": 1}})
+        assert not await server.start()
+
+    _run(scenario())
+    assert not os.path.lexists(bind)
+
+
+@pytest.mark.parametrize("failure", ["type", "owner"])
+def test_post_bind_type_or_owner_check_failure_keeps_the_node(short_home: Path, monkeypatch, failure):
+    """Only the lstat-error window is auto-cleaned: a node that fails the type/owner check must not
+    be deleted."""
+    import os
+    import stat
+    import types
+
+    home = short_home.resolve()
+    home.chmod(0o700)
+    bind, pointer = resolve_server_socket_path(home)
+    assert pointer is None and bind == home / "gateway.sock"
+    real_start = asyncio.start_unix_server
+    real_lstat = Path.lstat
+    armed = {"on": False}
+
+    async def start(*args, **kwargs):
+        server = await real_start(*args, **kwargs)
+        armed["on"] = True
+        return server
+
+    def lstat(path, *args, **kwargs):
+        if armed["on"] and path == bind:
+            node = real_lstat(path, *args, **kwargs)
+            if failure == "type":
+                return types.SimpleNamespace(
+                    st_mode=stat.S_IFREG | 0o600, st_uid=node.st_uid,
+                    st_dev=node.st_dev, st_ino=node.st_ino)
+            return types.SimpleNamespace(
+                st_mode=node.st_mode, st_uid=os.getuid() + 1,
+                st_dev=node.st_dev, st_ino=node.st_ino)
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "start_unix_server", start)
+    monkeypatch.setattr(Path, "lstat", lstat)
+
+    async def scenario():
+        server = GatewayControlServer(home, verb_handlers={"identify": lambda: {"pid": 1}})
+        assert not await server.start()
+
+    _run(scenario())
+    assert os.path.lexists(bind)
 
 
 @pytest.fixture()

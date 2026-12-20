@@ -352,7 +352,15 @@ class GatewayControlServer:
             os.umask(old_umask)
         with contextlib.suppress(OSError):
             os.chmod(bind_path, 0o600)
-        node = bind_path.lstat()
+        try:
+            node = bind_path.lstat()
+        except OSError:
+            # With cleanup_socket=False (Python 3.13+) asyncio leaves removal to us, and
+            # cleanup_files() has no inode to match for this just-bound node. Only this lstat-error
+            # window is cleaned up: a node that fails the type/owner check below must not be deleted.
+            with contextlib.suppress(OSError):
+                os.unlink(bind_path)
+            raise
         if not stat.S_ISSOCK(node.st_mode) or node.st_uid != os.getuid():  # windows-footgun: ok -- POSIX listener
             raise PermissionError("control socket must be a socket owned by the gateway user")
         # cleanup_files() checks this inode before unlinking the path.
@@ -360,7 +368,12 @@ class GatewayControlServer:
         self._file_identities[bind_path] = (node.st_dev, node.st_ino)
         if node.st_mode & 0o077:
             # chmod can fail or silently do nothing on a shared mount.
-            raise OSError(errno.EOPNOTSUPP, "filesystem cannot keep control socket private", str(bind_path))
+            raise OSError(
+                errno.EOPNOTSUPP,
+                f"filesystem cannot keep control socket private in {bind_path.parent}; "
+                "point XDG_RUNTIME_DIR or TMPDIR at a local private directory",
+                str(bind_path),
+            )
         return bind_path
 
     async def _start_windows(self) -> bool:
@@ -599,23 +612,47 @@ def _read_response_line(read: Callable[[], bytes], deadline: float) -> Optional[
     return b"".join(chunks).partition(b"\n")[0] or None
 
 
+def _direct_socket_retry(home: Path, resolved: Path) -> Optional[Path]:
+    """The owned direct socket to retry after a refused pointer target (a stale-but-valid pointer can
+    hide a live pre-#161732 gateway serving an unprivate direct socket), or None."""
+    direct = Path(home) / _SOCKET_FILENAME
+    if resolved == direct:
+        return None
+    with contextlib.suppress(OSError):
+        node = direct.lstat()
+        if stat.S_ISSOCK(node.st_mode) and node.st_uid == os.getuid():  # windows-footgun: ok -- POSIX listener
+            return direct
+    return None
+
+
 def _query_unix_socket_with_status(home: Path, request: bytes, timeout: float) -> tuple[Optional[bytes], bool]:
     path = resolve_client_socket_path(home)
     if path is None:
         return None, False
+    deadline = time.monotonic() + timeout
     # Pre-connect OSError (FileNotFoundError / ConnectionRefusedError / stale socket) proves zero
     # request bytes were sent. Once connect() succeeds, any send/read timeout or reset is treated
     # as reached so non-idempotent callers do not retry a request the gateway may already run.
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.settimeout(timeout)
-        try:
-            sock.connect(str(path))
-        except OSError:
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             return None, False
-        with contextlib.suppress(OSError):
-            sock.sendall(request)
-            return _read_response_line(lambda: sock.recv(65536), time.monotonic() + timeout), True
-    return None, True
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(remaining)
+            try:
+                sock.connect(str(path))
+            except OSError:
+                # A refused pointer target may be a stale-but-valid pointer hiding a live unprivate
+                # direct listener; retry the direct path within the same deadline.
+                retry = _direct_socket_retry(home, path)
+                if retry is None:
+                    return None, False
+                path = retry
+                continue
+            with contextlib.suppress(OSError):
+                sock.sendall(request)
+                return _read_response_line(lambda: sock.recv(65536), deadline), True
+            return None, True
 
 
 def _query_unix_socket(home: Path, request: bytes, timeout: float) -> Optional[bytes]:

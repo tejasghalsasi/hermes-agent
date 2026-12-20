@@ -98,6 +98,42 @@ def test_unprivate_socket_falls_back_and_recovers_on_restart(
     assert direct.exists() is retained_inode
 
 
+def test_overlong_home_unprivate_fallback_error_names_directory_and_remedy(tmp_path, monkeypatch, caplog):
+    """An over-long home's temp-dir fallback is the first bind; when that filesystem ignores chmod,
+    the fatal error must name the directory and point at XDG_RUNTIME_DIR / TMPDIR."""
+    import logging
+
+    from gateway.control_socket import resolve_server_socket_path
+
+    deep = tmp_path / ("p" * 120) / ".hermes"
+    deep.mkdir(parents=True, mode=0o700)
+    bind, pointer = resolve_server_socket_path(deep)
+    assert pointer == deep / "gateway.sock.path"
+    assert bind != deep / "gateway.sock"
+    real_chmod = os.chmod
+
+    def ignores_socket_chmod(path, mode, *args, **kwargs):
+        if Path(path) == bind and mode == 0o600:
+            real_chmod(path, 0o755)
+            return
+        return real_chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", ignores_socket_chmod)
+
+    async def scenario():
+        server = GatewayControlServer(deep, verb_handlers={"identify": lambda: {"pid": 1}})
+        with caplog.at_level(logging.WARNING, logger="gateway.control_socket"):
+            started = await server.start()
+        await server.stop()
+        return started
+
+    assert asyncio.run(scenario()) is False
+    message = caplog.text
+    assert "filesystem cannot keep control socket private" in message
+    assert str(bind.parent) in message
+    assert "XDG_RUNTIME_DIR" in message and "TMPDIR" in message
+
+
 @pytest.mark.parametrize(
     "untrusted", ["pointer", "directory", "socket", "profile", "missing"]
 )
