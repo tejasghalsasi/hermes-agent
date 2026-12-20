@@ -1868,9 +1868,9 @@ def _maybe_wrap_anthropic(
     return AnthropicAuxiliaryClient(real_client, model, api_key, base_url, is_oauth=False)
 
 
-def _read_nous_auth() -> Optional[dict]:
+def _read_nous_auth(model: Optional[str] = None) -> Optional[dict]:
     """Nous provider state dict from the credential pool or ~/.hermes/auth.json; None when not active with tokens."""
-    pool_present, entry = _select_pool_entry("nous")
+    pool_present, entry = _select_pool_entry("nous", model)
     if pool_present:
         if entry is None:
             return None
@@ -1914,7 +1914,7 @@ def _nous_api_key(provider: dict) -> str:
     return ""
 
 
-def _resolve_nous_pool_runtime_api(*, force_refresh: bool = False) -> Optional[tuple[str, str]]:
+def _resolve_nous_pool_runtime_api(*, force_refresh: bool = False, model: Optional[str] = None) -> Optional[tuple[str, str]]:
     """Resolve Nous auxiliary credentials from the selected pool entry."""
     try:
         from hermes_cli.auth import _agent_key_is_usable
@@ -1925,7 +1925,7 @@ def _resolve_nous_pool_runtime_api(*, force_refresh: bool = False) -> Optional[t
     if not pool or not pool.has_credentials():
         return None
     try:
-        entry = pool.select()
+        entry = pool.select(model=_normalize_resolved_model(model, "nous")) if model else pool.select()
     except Exception as exc:
         logger.debug("Auxiliary Nous pool selection failed: %s", exc)
         return None
@@ -1953,12 +1953,12 @@ def _resolve_nous_pool_runtime_api(*, force_refresh: bool = False) -> Optional[t
 
 
 def _resolve_nous_runtime_api(
-    *, force_refresh: bool = False, stale_access_token: Optional[str] = None
+    *, force_refresh: bool = False, stale_access_token: Optional[str] = None, model: Optional[str] = None
 ) -> Optional[tuple[str, str]]:
     """Fresh Nous runtime credentials (pool first, then auth store + JWT refresh) — mirrors the main
     agent's 401 recovery. ``stale_access_token`` is the bearer that just 401'd; with ``force_refresh``
     it lets the auth store adopt a sibling process's rotation instead of re-POSTing the shared grant."""
-    pooled = _resolve_nous_pool_runtime_api(force_refresh=force_refresh)
+    pooled = _resolve_nous_pool_runtime_api(force_refresh=force_refresh, model=model)
     if pooled is not None:
         return pooled
     try:
@@ -2285,9 +2285,9 @@ def _describe_openrouter_unavailable(model: str | None = None) -> str:
     return "no usable OpenRouter credentials found"
 
 
-def _try_nous(vision: bool = False) -> tuple[Optional[OpenAI], Optional[str]]:
-    nous = _read_nous_auth()
-    runtime = _resolve_nous_runtime_api(force_refresh=False)
+def _try_nous(vision: bool = False, model: Optional[str] = None) -> tuple[Optional[OpenAI], Optional[str]]:
+    runtime = _resolve_nous_runtime_api(force_refresh=False, model=model)
+    nous = (_read_nous_auth(model) if model else _read_nous_auth()) if runtime is None else None
     if runtime is None and not nous:
         logger.debug("Auxiliary Nous client unavailable: no Nous authentication found (run: hermes auth).")
         _mark_provider_unhealthy("nous", ttl=60, reason="no Nous authentication found", level=logging.DEBUG)
@@ -3316,6 +3316,11 @@ def _evict_cached_client_instance(target: Any) -> bool:
     return evicted
 
 
+# Builders for these providers select from the pool themselves with model-aware ``select()``,
+# so the cache hint predicts the same strategy pick via ``choose()`` instead of peeking.
+_SELECT_SENT_POOL_PROVIDERS = frozenset({"anthropic", "nous", "openai-codex", "xai-oauth"})
+
+
 def _pool_credential_digest(pool: Any, entry: Any = None) -> str:
     """Secret-safe digest over the runtime key(s) backing the cache hint.
 
@@ -3343,25 +3348,40 @@ def _pool_credential_digest(pool: Any, entry: Any = None) -> str:
     return digest.hexdigest()
 
 
-def _pool_cache_hint(provider: str, *, main_runtime: Optional[dict[str, Any]] = None) -> str:
+def _pool_cache_hint(
+    provider: str, *, main_runtime: Optional[dict[str, Any]] = None, model: Optional[str] = None
+) -> str:
     """Return a cache discriminator that follows the pooled credential, not just its entry id.
 
-    ``<provider>:<entry id>:<digest of that entry's key>`` when ``peek()`` names an entry,
-    ``<provider>::<digest of every entry's key>`` when every entry is filtered out (cooldown)
-    but keyed entries exist. A token rotated or
+    ``<provider>:<entry id>:<digest of that entry's key>`` when the model-aware pool pick names an
+    entry, ``<provider>::<digest of every entry's key>`` when every entry is filtered out (cooldown)
+    but keyed entries exist. ``model`` is the one the client build resolves with, so a per-model
+    cooldown skipping the current entry moves the hint too. A token rotated or
     refreshed by another process yields a new client instead of a 401 round trip on the cached
     one; the stale entry ages out through the non-closing FIFO cap (#113022).
     """
     normalized = _normalize_aux_provider(provider)
+    runtime = _normalize_main_runtime(main_runtime)
     if normalized == "auto":
-        runtime = _normalize_main_runtime(main_runtime)
         normalized = _normalize_aux_provider(runtime.get("provider") or _read_main_provider())
     if normalized in {"", "auto", "custom"}:
         return ""
     pool = _load_pool_with_credentials(normalized, " (cache hint)")
     if pool is None:
         return ""
-    entry = main_pool_row(normalized, _normalize_main_runtime(main_runtime), pool) or _peek_pool_entry(normalized, pool)
+    entry = main_pool_row(normalized, runtime, pool)
+    if entry is None and normalized in _SELECT_SENT_POOL_PROVIDERS:
+        # These builders call select(model=...) on the pool themselves: predict the same strategy
+        # pick with choose(model=...), which neither rotates nor counts the entry.
+        choose_fn = getattr(pool, "choose", None)
+        if callable(choose_fn):
+            try:
+                entry = choose_fn(model=_normalize_resolved_model(model, normalized) if model else None)
+            except Exception as exc:
+                logger.debug("Auxiliary client: could not choose pool entry for %s: %s", normalized, exc)
+                entry = None
+    if entry is None:
+        entry = _peek_pool_entry(normalized, pool, model)
     digest = _pool_credential_digest(pool, entry)
     entry_id = str(getattr(entry, "id", "") or "").strip() if entry is not None else ""
     if not entry_id and not digest:
@@ -4750,7 +4770,7 @@ def _resolve_nous_branch(req: _ResolveRequest) -> _ResolveResult:
     model = req.model
     # Vision: caller flag, _PROVIDER_VISION_MODELS override, or a known vision id.
     client, default = _try_nous(vision=(req.is_vision or model in _PROVIDER_VISION_MODELS.values()
-                                        or (model or "").strip().lower() == "mimo-v2-omni"))
+                                        or (model or "").strip().lower() == "mimo-v2-omni"), model=model)
     if client is None:
         logger.debug("resolve_provider_client: nous requested but Nous Portal not configured (run: hermes auth)")
         return None, None
@@ -5515,7 +5535,8 @@ def _client_cache_key(
     # `auto` resolves through the main runtime and task-specific policy, so both join the key.
     runtime_key = tuple(_runtime_cache_discriminator(f, runtime.get(f, "")) for f in _MAIN_RUNTIME_FIELDS) if provider == "auto" else ()
     task_key = (task or "", _task_prefers_fast_model(task)) if provider == "auto" else ""
-    pool_hint = _pool_cache_hint(provider, main_runtime=main_runtime)
+    # The same model the build's pool peek/select gets (_get_cached_client), not model_key's runtime fallback.
+    pool_hint = _pool_cache_hint(provider, main_runtime=main_runtime, model=model)
     # Model MUST be in the key: concurrent calls to the same endpoint with different models would
     # share an entry, and the second builder's _store_cached_client would close the first's client.
     model_key = model or runtime.get("model", "")
@@ -5585,7 +5606,7 @@ def _refresh_nous_auxiliary_client(
     client refreshed on a 401 lands under the ``task=""`` key while the stale entry survives under the
     task-scoped key (#58894).
     """
-    runtime = _resolve_nous_runtime_api(force_refresh=True, stale_access_token=api_key)
+    runtime = _resolve_nous_runtime_api(force_refresh=True, stale_access_token=api_key, model=lookup_model)
     if runtime is None:
         return None, model
     fresh_key, fresh_base_url = runtime
