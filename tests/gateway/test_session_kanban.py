@@ -56,6 +56,43 @@ def test_claim_freezes_task_policy_and_rejects_forgery(tmp_path, monkeypatch):
         build_policy({'source': 'kanban', 'cwd': str(workspace)}, config)
 
 
+def test_workspaces_root_override_reaches_worker_context(tmp_path, monkeypatch):
+    """A task created without an explicit board lives under the process's
+    HERMES_KANBAN_WORKSPACES_ROOT override; the managed worker's bound context
+    must carry that same root or its completion-time cleanup refuses the
+    scratch folder as out-of-scratch (#172754)."""
+    from contextlib import closing
+    from hermes_cli import kanban_db as kb
+    from hermes_cli.kanban_db_connect import connect
+    from gateway.session_contract import SessionActor
+    from gateway.session_kanban import build_kanban_policy
+    monkeypatch.setenv('HERMES_KANBAN_HOME', str(tmp_path))
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setenv('HOME', str(tmp_path / 'home'))
+    monkeypatch.delenv('HERMES_KANBAN_DB', raising=False)
+    monkeypatch.delenv('HERMES_DELEGATED_CHILD', raising=False)
+    monkeypatch.setattr('hermes_cli.profiles.resolve_profile_env', lambda name: str(tmp_path) if name == 'default' else str(tmp_path / name))
+    override = tmp_path / 'Agents' / 'HermesScratch' / 'kanban'
+    monkeypatch.setenv('HERMES_KANBAN_WORKSPACES_ROOT', str(override))
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    (workspace / 'pyproject.toml').write_text('[project]\nname = "task"\n')
+    kb.create_board('owned')
+    with closing(connect(board='owned')) as conn:
+        task_id = kb.create_task(conn, title='Override pin', body='Goal', assignee='default',
+            workspace_kind='dir', workspace_path=str(workspace))
+        kb.recompute_ready(conn)
+        task = kb.claim_task(conn, task_id)
+    actor = SessionActor('owner', str(tmp_path), frozenset({'session:create'}), 'transport')
+    connection = SimpleNamespace(authority=SimpleNamespace(profile_id=str(tmp_path)), actor=actor, native_owner=True)
+    params = dict(board='owned', task_id=task.id, run_id=task.current_run_id, claim_lock=task.claim_lock)
+    config = {'model': {'default': 'loop-model', 'provider': 'custom'}, 'platform_toolsets': {'cli': ['terminal', 'file']},
+              'agent': {'coding_context': 'focus'}}
+    policy, _secrets = build_kanban_policy(connection, params, config)
+    context = json.loads(policy.kanban_json)
+    assert context['workspaces_root'] == str(override.resolve())
+
+
 @pytest.mark.parametrize('mode', ['complete', 'timeout', 'rate_limit', 'billing', 'crash'])
 def test_real_dispatcher_lifecycle(tmp_path, mode):
     import os

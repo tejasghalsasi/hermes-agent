@@ -324,6 +324,38 @@ class TestWorkerSpawnEnv:
         expected_ws = fresh_home / "kanban" / "boards" / "spawntest" / "workspaces"
         assert env["HERMES_KANBAN_WORKSPACES_ROOT"] == str(expected_ws)
 
+    def test_default_spawn_honors_workspaces_root_override(self, fresh_home, monkeypatch):
+        """A task created without an explicit board lives under the
+        HERMES_KANBAN_WORKSPACES_ROOT override; the worker pin must be that
+        same root, or completion-time cleanup refuses the scratch folder as
+        out-of-scratch (#172754)."""
+        override = fresh_home / "Agents" / "HermesScratch" / "kanban"
+        monkeypatch.setenv("HERMES_KANBAN_WORKSPACES_ROOT", str(override))
+        captured = {}
+
+        class FakeProc:
+            pid = 12345
+
+        def fake_popen(cmd, *args, **kwargs):
+            captured["env"] = kwargs.get("env", {})
+            return FakeProc()
+
+        monkeypatch.setattr(subprocess, "Popen", fake_popen)
+        kb.create_board("spawntest")
+
+        task = kb.Task(
+            id="t_abc", title="worker test", body=None, assignee="teknium",
+            status="ready", priority=0, created_by="user", created_at=0,
+            started_at=None, completed_at=None, workspace_kind="scratch",
+            workspace_path=str(override / "t_abc"), claim_lock=None,
+            claim_expires=None, tenant=None,
+        )
+        kbd._default_spawn(task, str(override / "t_abc"), board="spawntest")
+
+        env = captured["env"]
+        assert env["HERMES_KANBAN_WORKSPACES_ROOT"] == str(override)
+        assert env["HERMES_KANBAN_BOARD"] == "spawntest"
+
 
 # ---------------------------------------------------------------------------
 # CLI surface

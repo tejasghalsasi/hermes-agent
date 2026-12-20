@@ -50,8 +50,14 @@ def build_kanban_policy(connection, params, config):
     cwd = task.workspace_path
     private = {}
     policy = kanban_launch_policy(task, cwd, config, private)
+    # Honor this process's own HERMES_KANBAN_WORKSPACES_ROOT override: a task
+    # created without an explicit board lives under the override, and the
+    # per-board default here would make the worker's completion-time cleanup
+    # refuse the folder as out-of-scratch (#172754).
+    with kb.pin_first_board_resolution():
+        workspaces_root = str(kb.workspaces_root(board=board).resolve())
     context = dict(params, workspace=cwd, branch=task.branch_name, tenant=task.tenant,
-        profile=task.assignee, workspaces_root=str(kb.workspaces_root(board=board).resolve()),
+        profile=task.assignee, workspaces_root=workspaces_root,
         skills=skills, goal_mode=task.goal_mode, goal_max_turns=task.goal_max_turns,
         goal_text='\n\n'.join(p for p in (task.title, task.body) if p), context=context,
         max_runtime_seconds=task.max_runtime_seconds, accept_hooks=True)
