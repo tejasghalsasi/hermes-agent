@@ -1687,6 +1687,9 @@ def _plugin_rows() -> list[dict]:
             **({"update_available": True, "update_target": target}
                if _dir_path and (target := git_updates.get(_dir_path.name)) else {}),
             **({"pinned_sha": sha} if (sha := pc.pinned_revision(name, ref_pins)) else {})})
+    # A plugin directory discovery could not read is still on disk: one read-only row keeps it from
+    # reading as uninstalled on Desktop's Plugins page (#152247).
+    out.extend(pc.unreadable_plugin_rows(getattr(entries, "unreadable", ())))
     return out
 
 

@@ -40,7 +40,32 @@ def _entry_status(entry: tuple, enabled: set, disabled: set, active: set, keys=N
 
 
 _STATUS_MARKUP = {"disabled": "[red]disabled[/red]", "enabled": "[green]enabled[/green]",
-                  "invalid manifest": "[red]invalid manifest[/red]"}
+                  "invalid manifest": "[red]invalid manifest[/red]",
+                  # A directory discovery could not read: the row proves the plugin is still there.
+                  "unreadable": "[red]unreadable[/red]"}
+
+
+def _unreadable_list_rows(records, args: Any) -> list[tuple]:
+    """Listing rows for plugin directories discovery could not read (#152247).
+
+    ``--enabled`` drops them (nothing unreadable can be on); ``--user`` / ``--no-bundled`` apply the
+    same source filter as every other row.
+    """
+    if getattr(args, "enabled", False):
+        return []
+    hide_bundled = getattr(args, "no_bundled", False) or getattr(args, "user", False)
+    return [
+        (record.name, "unreadable", "", _pc().unreadable_plugin_description(record), record.source, None)
+        for record in records
+        if not (hide_bundled and record.source == "bundled")
+    ]
+
+
+def _print_unreadable_rows(console, rows) -> None:
+    """Print the full reason and repair for unreadable rows below the table (untruncated)."""
+    for name, status_name, _version, description, _source, _removed in rows:
+        if status_name == "unreadable":
+            console.print(_literal(f"✗ {name}", "red"), "is unreadable:", _literal(description), soft_wrap=True)
 
 
 def _literal(value: object, style: str = ""):
@@ -79,7 +104,8 @@ def cmd_list(args: Any | None = None) -> None:
     """List all plugins (bundled + user) with enabled/disabled state."""
     console = _pc()._console()
     entries = _pc()._discover_all_plugins()
-    if not entries:
+    unreadable = getattr(entries, "unreadable", ())
+    if not entries and not unreadable:
         console.print("[dim]No plugins installed.[/dim]")
         console.print("[dim]Install with:[/dim] hermes plugins install owner/repo")
         return
@@ -109,6 +135,7 @@ def cmd_list(args: Any | None = None) -> None:
         pin = _pc()._pin_annotation(name, pins) if source in {"user", "git"} else None
         rows.append((name, status, str(version), description, catalog.catalog_annotation(directory) or pin or source,
                      catalog.removed_annotation(name, directory, removed_entries)))
+    rows += _unreadable_list_rows(unreadable, args)
 
     if getattr(args, "json", False) or getattr(args, "plain", False):
         for name, error in manifest_errors:  # stderr, so stdout stays machine-readable
@@ -124,7 +151,7 @@ def cmd_list(args: Any | None = None) -> None:
             print(f"{status:16} {source:8} {version:8} {name}")
         return
 
-    if not entries:
+    if not rows:
         console.print("[dim]No plugins matched the selected filters.[/dim]")
         return
 
@@ -147,8 +174,9 @@ def cmd_list(args: Any | None = None) -> None:
             label = _literal(f"{name} ✗", "red")
             removed_lines.append(_literal(f"✗ {name}", "red") + f" was removed from the plugin catalog: {removed}")
         table.add_row(label, status, _literal(version), _literal(description), _literal(source))
-        # class line rides the Source column for user plugins
-        if source in {"user", "git"}:
+        # class line rides the Source column for user plugins — never for a directory we could not
+        # read: the provenance scan has nothing to say about it (#152247).
+        if source in {"user", "git"} and status_name != "unreadable":
             if klass and klass != "git":
                 table.add_row(
                     "", "", "", f"[dim]provenance: {klass}[/dim]", ""
@@ -157,6 +185,7 @@ def cmd_list(args: Any | None = None) -> None:
     console.print(table)
     for line in removed_lines:
         console.print(line)
+    _print_unreadable_rows(console, rows)
     for name, error in manifest_errors:
         console.print(_literal(f"✗ {name}", "red"), "is enabled but does not load:", _literal(error))
     console.print()

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 from hermes_constants import get_hermes_home
+from hermes_dir_acl import unusable_dir_remedy
 from hermes_cli.config import cfg_get
 from hermes_cli.plugin_capabilities import VALID_CAPABILITY_IDS
 from hermes_cli.plugin_capabilities import parse_declared_capabilities as _parse_declared_capabilities
@@ -135,20 +136,47 @@ def plugin_tree_signature() -> tuple:
             frozenset(_get_disabled_plugins()))
 
 
+@dataclass(frozen=True)
+class UnreadablePluginDir:
+    """One plugin directory discovery skipped because this process cannot read it (#152247).
+
+    Discovery must keep going past one unreadable folder (#111804), but the skip is reported so a
+    listing can show the folder, why it is unusable, and the command that repairs it instead of
+    letting the plugin read as uninstalled.
+    """
+
+    path: Path
+    reason: str
+    source: str = "user"
+
+    @property
+    def name(self) -> str:
+        return self.path.name
+
+    @property
+    def repair(self) -> str:
+        return unusable_dir_remedy(self.path)
+
+
 def scan_directory(
-    path: Path, source: str, *, skip_names: Optional[set[str]] = None, prefix: str = "", depth: int = 0
+    path: Path, source: str, *, skip_names: Optional[set[str]] = None, prefix: str = "", depth: int = 0,
+    skips: Optional[list[UnreadablePluginDir]] = None,
 ) -> list[PluginManifest]:
     """Read manifests under *path*: flat ``<root>/<name>/plugin.yaml`` (key ``name``) or category
     ``<root>/<cat>/<name>/plugin.yaml`` (key ``cat/name``; a manifest-less directory recurses one level, depth
     capped at two). *skip_names* ignores top-level names; portable ``plugin.json`` packages are accepted
-    alongside YAML manifests."""
+    alongside YAML manifests. *skips*, when given, collects one :class:`UnreadablePluginDir` per directory
+    this scan could not read; the returned manifests still contain only loadable plugins (#152247)."""
     manifests: list[PluginManifest] = []
     if not path.is_dir():
         return manifests
     try:
         children = sorted(path.iterdir())
     except OSError as exc:
-        logger.warning("Skipping unreadable plugin directory %s: %s", path, exc)
+        logger.warning("Skipping unreadable plugin directory %s: %s — to repair, %s", path, exc,
+                       unusable_dir_remedy(path))
+        if skips is not None:
+            skips.append(UnreadablePluginDir(path, str(exc), source))
         return manifests
     for child in children:
         if is_skipped_plugin_dir(child.name):
@@ -165,7 +193,10 @@ def scan_directory(
         except OSError as exc:
             # stat() raises (not "False") on an unsearchable directory — Windows ACLs (WinError 5) or a
             # mode-000 dir; one such plugin must not abort discovery for every other plugin (#111804).
-            logger.warning("Skipping unreadable plugin directory %s: %s", child, exc)
+            logger.warning("Skipping unreadable plugin directory %s: %s — to repair, %s", child, exc,
+                           unusable_dir_remedy(child))
+            if skips is not None:
+                skips.append(UnreadablePluginDir(child, str(exc), source))
             continue
         if manifest_file is not None:
             manifest = parse_manifest_file(manifest_file, child, source, prefix)
@@ -180,7 +211,12 @@ def scan_directory(
             logger.debug("Skipping %s (no plugin.yaml, depth cap reached)", child)
         else:
             sub_prefix = f"{prefix}/{child.name}" if prefix else child.name
-            manifests.extend(scan_directory(child, source, prefix=sub_prefix, depth=depth + 1))
+            # Keep the recursive call's keywords stable for test doubles / wrappers that predate
+            # the ``skips`` parameter when no collector was passed.
+            if skips is None:
+                manifests.extend(scan_directory(child, source, prefix=sub_prefix, depth=depth + 1))
+            else:
+                manifests.extend(scan_directory(child, source, prefix=sub_prefix, depth=depth + 1, skips=skips))
     return manifests
 
 

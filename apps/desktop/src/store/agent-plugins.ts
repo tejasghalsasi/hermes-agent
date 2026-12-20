@@ -47,7 +47,7 @@ export interface AgentPluginRow {
   description: string
   /** 'bundled' | 'user' | 'git' | 'project' | 'entrypoint' */
   source: string
-  status: 'enabled' | 'disabled' | 'not enabled'
+  status: 'enabled' | 'disabled' | 'not enabled' | 'unreadable'
   /** Agent Plugins v1 package (portable skills/MCP format) vs native Hermes. */
   portable?: boolean
   /** Curated-catalog provenance (from the install sidecar), when present. */

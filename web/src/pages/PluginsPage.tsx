@@ -1058,11 +1058,12 @@ function PluginRowCard(props: PluginRowCardProps) {
 
   const busy = rowBusy === row.name;
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const unreadable = row.runtime_status === "unreadable";
 
   const badgeTone =
     row.runtime_status === "enabled"
       ? "success"
-      : row.runtime_status === "disabled"
+      : row.runtime_status === "disabled" || unreadable
         ? "destructive"
         : "outline";
 
@@ -1100,7 +1101,7 @@ function PluginRowCard(props: PluginRowCardProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {row.runtime_status === "enabled" ? (
+            {!unreadable && (row.runtime_status === "enabled" ? (
               <Button
                 disabled={busy}
                 ghost
@@ -1138,7 +1139,7 @@ function PluginRowCard(props: PluginRowCardProps) {
               >
                 {t.pluginsPage.enableRuntime}
               </Button>
-            )}
+            ))}
 
             {tabPath ? (
 

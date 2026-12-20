@@ -156,11 +156,13 @@ def test_entrypoint_spec_does_not_abort_plugin_status(monkeypatch):
 
 @pytest.mark.platforms("posix")  # chmod is a no-op on Windows
 @pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root ignores file permissions")
-def test_unreadable_plugin_dir_is_skipped_by_every_manifest_scan(monkeypatch, tmp_path, caplog):
-    """One plugin directory the process cannot stat() into (Windows WinError 5, POSIX mode 000)
-    must be warned about and skipped — not abort discovery for every other plugin (#111804).
-    Covers the loader scan (``scan_directory``) and the list/hub scan (``_scan_level``)."""
+def test_unreadable_plugin_dir_is_reported_not_loaded(monkeypatch, tmp_path, caplog):
+    """One plugin directory the process cannot read (Windows WinError 5, POSIX mode 000) must be
+    warned about and skipped by the loader — not abort discovery for every other plugin (#111804) —
+    and reported by the list scan so it does not read as uninstalled (#152247). Covers the loader
+    scan (``scan_directory``) and the list/hub scan (``_scan_level``)."""
     from hermes_cli.plugins_discovery import scan_directory
+    from hermes_dir_acl import unusable_dir_remedy
 
     user_dir = tmp_path / "plugins"
     bundled_dir = tmp_path / "bundled"
@@ -175,11 +177,19 @@ def test_unreadable_plugin_dir_is_skipped_by_every_manifest_scan(monkeypatch, tm
 
     try:
         with caplog.at_level(logging.WARNING):
-            loader_names = [m.name for m in scan_directory(user_dir, "user")]
-            listed_names = [entry[0] for entry in plugins_cmd._discover_all_plugins()]
+            loader_manifests = list(scan_directory(user_dir, "user"))
+            inventory = plugins_cmd._discover_all_plugins()
     finally:
         (user_dir / "denied").chmod(0o700)
 
-    assert loader_names == ["good"]
-    assert listed_names == ["good"]
+    # The loader still never sees the unreadable directory as a plugin to load.
+    assert [m.name for m in loader_manifests] == ["good"]
+    # Listing keeps the readable plugin and hands the skipped directory back as a record instead
+    # of dropping it; the record names the folder, the reason and the repair.
+    assert [entry[0] for entry in inventory] == ["good"]
+    assert [record.name for record in inventory.unreadable] == ["denied"]
+    assert inventory.unreadable[0].path == user_dir / "denied"
+    assert "permission" in inventory.unreadable[0].reason.lower()
+    assert inventory.unreadable[0].repair == unusable_dir_remedy(user_dir / "denied")
     assert caplog.text.count("Skipping unreadable plugin directory") == 2
+    assert caplog.text.count(unusable_dir_remedy(user_dir / "denied")) == 2

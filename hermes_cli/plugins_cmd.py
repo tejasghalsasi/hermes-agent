@@ -22,6 +22,7 @@ from hermes_constants import get_hermes_home, hermes_home_key, mkdir_under_herme
 from plugins.context_engine import normalize_engine_name
 from hermes_cli.config import cfg_get
 from hermes_cli.plugin_capabilities import _child_dict
+from hermes_cli.plugins_discovery import UnreadablePluginDir
 from hermes_cli.plugins_manifest import package_manifest_version
 # Tests patch these two on the facade; the install/remove siblings read them through it.
 from hermes_cli.secret_prompt import masked_secret_prompt
@@ -777,9 +778,34 @@ def _catalog_installed_dir(name: str) -> Optional[Path]:
 class _PluginInventory(list):
     """Six-field plugin rows plus the diagnostics from the same directory scan."""
 
-    def __init__(self, rows=()):
+    def __init__(self, rows=(), unreadable=()):
         super().__init__(rows)
         self.errors: dict[Path, str] = {}
+        # Directories discovery had to skip because they could not be read (#152247).
+        self.unreadable: list[UnreadablePluginDir] = list(unreadable)
+
+
+def unreadable_plugin_description(record: UnreadablePluginDir) -> str:
+    """Why a plugin directory cannot be read, plus the command that repairs it (#152247)."""
+    return f"{record.reason} (to repair, {record.repair})"
+
+
+def unreadable_plugin_rows(records) -> list[dict]:
+    """Listing rows for plugin directories discovery could not read (#152247).
+
+    One unreadable directory must not stop discovery for the rest (#111804), but a skip nobody
+    reports reads as "the plugin is gone". ``status`` is ``unreadable`` and ``key`` stays empty, so
+    no surface offers a toggle for a plugin that cannot load. The reason and repair ride
+    ``description`` — the ``plugins.manage`` row contract has no dedicated field for them, and
+    every listing surface renders that caption.
+    """
+    return [{
+        "name": record.name, "key": "", "version": "",
+        "description": unreadable_plugin_description(record),
+        "source": record.source, "status": "unreadable", "portable": False,
+        "install_dir": str(record.path), "has_desktop_half": False,
+        "settings_schema": [], "servers": [], "tools": [], "catalog_default": False,
+    } for record in records]
 
 
 def _leaf_matches(entries: _PluginInventory, name: str, *, for_maintenance: bool = False) -> list:
@@ -998,14 +1024,22 @@ def _default_on(dir_path, source: str) -> bool:
 
 
 def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: int, seen: dict, broken: dict,
-                errors: dict) -> None:
-    """Recursive directory scan matching PluginManager._scan_directory_level."""
+                errors: dict, unreadable: Optional[list[UnreadablePluginDir]] = None) -> None:
+    """Recursive directory scan matching PluginManager._scan_directory_level.
+
+    *unreadable*, when given, collects one :class:`UnreadablePluginDir` for every directory this
+    scan could not read, so the skip can be reported instead of reading as an uninstalled plugin
+    (#152247). Skipping it keeps every other plugin listed (#111804).
+    """
     if not base.is_dir():
         return
     try:
         children = sorted(base.iterdir())
     except OSError as exc:
-        logger.warning("Skipping unreadable plugin directory %s: %s", base, exc)
+        record = UnreadablePluginDir(base, str(exc), source)
+        logger.warning("Skipping unreadable plugin directory %s: %s — to repair, %s", base, exc, record.repair)
+        if unreadable is not None:
+            unreadable.append(record)
         return
     for d in children:
         try:
@@ -1015,11 +1049,15 @@ def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: in
         except (OSError, PluginOperationError) as exc:
             # The PM declaration reader wraps unreadable manifests for install callers;
             # listing still skips them rather than hiding every other plugin.
-            logger.warning("Skipping unreadable plugin directory %s: %s", d, exc)
+            record = UnreadablePluginDir(d, str(exc), source)
+            logger.warning("Skipping unreadable plugin directory %s: %s — to repair, %s", d, exc, record.repair)
+            if unreadable is not None:
+                unreadable.append(record)
             continue
         if info is None:
             if depth == 0:
-                _scan_level(d, source, set(), f"{prefix}/{d.name}" if prefix else d.name, 1, seen, broken, errors)
+                _scan_level(d, source, set(), f"{prefix}/{d.name}" if prefix else d.name, 1, seen, broken, errors,
+                            unreadable)
             continue
         name, version, description, key = info
         src_label = "git" if source == "user" and (d / ".git").exists() else source
@@ -1073,7 +1111,7 @@ def _discover_all_plugins(*, for_maintenance: bool = False) -> _PluginInventory:
         (get_bundled_plugins_dir(), "bundled", {"memory", "context_engine", "computer_use", "model-providers", "config_backends"}),
         (_plugins_dir(), "user", set()),
     ):
-        _scan_level(base, source, skip, "", 0, seen, broken, inventory.errors)
+        _scan_level(base, source, skip, "", 0, seen, broken, inventory.errors, inventory.unreadable)
     # Entry-point plugins are installed as Python packages, so they have no plugin directory.
     for m in discover_entrypoint_manifests():
         seen.setdefault(m.name, (m.name, m.version, m.description, "entrypoint", m.path, m.name))

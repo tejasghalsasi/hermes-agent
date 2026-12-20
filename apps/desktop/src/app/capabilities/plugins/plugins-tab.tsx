@@ -482,6 +482,7 @@ function PackageRow({
               <KindBadge kind={pkg.kind} />
               <ProvenancePill pkg={pkg} />
               {agent?.portable && <Pill>{p.portableBadge}</Pill>}
+              {agent?.status === 'unreadable' && <Pill tone="destructive">unreadable</Pill>}
               {agent?.servers?.map(server => (
                 <Pill data-testid={`server-pill-${server.name}`} key={server.name} tone={SERVER_TONE[server.state]}>
                   {server.name}: {p.serverStates[server.state]}
