@@ -209,10 +209,13 @@ def _soft_auth_failure_refresh(agent, retry, url):
     """An HTTP-200 Codex ``status=failed`` invalid_api_key: the real pool refresh hands back the entry,
     now on ``url``, through the real ``_swap_credential``."""
     from agent.agent_runtime_helpers import extract_api_error_context, recover_with_credential_pool
+    from agent.credential_pool import FailedEntryRecovery, RefreshResult
     from agent.turn_response_check import retry_invalid_response
 
     pool = MagicMock(provider="custom")
-    pool.try_refresh_matching.return_value = SimpleNamespace(runtime_api_key="fresh", runtime_base_url=url, id="a")
+    refreshed = SimpleNamespace(runtime_api_key="fresh", runtime_base_url=url, id="a")
+    pool.recover_failed_entry.return_value = FailedEntryRecovery(
+        entry_id="a", capped=False, refresh=RefreshResult(refreshed, True))
     agent._credential_pool, agent._credential_pool_entry_id, agent._auth_pool_refresh_counts = pool, "a", {}
     agent._extract_api_error_context = extract_api_error_context
     response = SimpleNamespace(status="failed", output=[], error=SimpleNamespace(code="invalid_api_key", message="Invalid API key"))
@@ -225,7 +228,7 @@ def _soft_auth_failure_refresh(agent, retry, url):
             api_duration=0, effective_task_id="t", turn_id="t",
         )
     assert verdict.action == "continue"
-    assert pool.try_refresh_matching.call_count == 1
+    assert pool.recover_failed_entry.call_count == 1
     assert agent.base_url == url
 
 

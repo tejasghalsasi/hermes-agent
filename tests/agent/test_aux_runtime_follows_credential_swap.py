@@ -89,7 +89,7 @@ def test_approval_after_main_pool_refresh_sends_the_new_token(agent, pool, monke
     """The field sequence: main 401 "expired", pool refresh, then a same-turn smart approval."""
     from agent import auxiliary_client as aux
     from agent.credential_auth_recovery import recover_auth_failure
-    from agent.credential_pool import load_pool
+    from agent.credential_pool import FailedEntryRecovery, RefreshResult, load_pool
     from agent.turn_context import _publish_runtime_main
     from run_agent import AIAgent
 
@@ -104,7 +104,9 @@ def test_approval_after_main_pool_refresh_sends_the_new_token(agent, pool, monke
         # Mid-turn 401 "expired": the main loop refreshes the seat (single use, revokes OLD) and swaps.
         with (
             patch.object(AIAgent, "_build_direct_anthropic_client", return_value=MagicMock()),
-            patch.object(pool, "try_refresh_matching", return_value=refreshed),
+            patch.object(pool, "recover_failed_entry",
+                         return_value=FailedEntryRecovery(entry_id="seat", capped=False,
+                                                          refresh=RefreshResult(refreshed, True))),
         ):
             recovered, _ = recover_auth_failure(
                 agent, pool, status_code=401, has_retried_429=False, error_context={},

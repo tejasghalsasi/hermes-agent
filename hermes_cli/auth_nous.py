@@ -1211,10 +1211,12 @@ class _NousRuntimeResolve:
 
     def __init__(
         self, auth_store: dict[str, Any], state: dict[str, Any], state_source_path: Optional[Path],
-        *, force_refresh: bool, stale_access_token: Optional[str], timeout_seconds: float) -> None:
+        *, force_refresh: bool, stale_access_token: Optional[str], timeout_seconds: float,
+        on_refresh: Optional[Callable[[], None]] = None) -> None:
         self.auth_store, self.state, self._source_path = auth_store, state, state_source_path
         self.force_refresh, self.stale_access_token = force_refresh, stale_access_token
         self.timeout_seconds = timeout_seconds
+        self.on_refresh = on_refresh
         self.sequence_id = uuid.uuid4().hex[:12]
         self._persisted_state = dict(state)
         self.persisted_any = False
@@ -1285,6 +1287,8 @@ class _NousRuntimeResolve:
         if not isinstance(self.refresh_token, str) or not self.refresh_token:
             raise _unusable_invoke_jwt_error(
                 invoke_jwt_status or "force_refresh", no_refresh_token=True)
+        if self.on_refresh is not None:
+            self.on_refresh()
         refresh_reason = (
             "force_refresh" if self.force_refresh else (invoke_jwt_status or "access_unusable"))
         _oauth_trace(
@@ -1351,7 +1355,8 @@ class _NousRuntimeResolve:
 def resolve_nous_runtime_credentials(
     *, timeout_seconds: float = 15.0, insecure: Optional[bool] = None,
     ca_bundle: Optional[str] = None, force_refresh: bool = False,
-    stale_access_token: Optional[str] = None) -> dict[str, Any]:
+    stale_access_token: Optional[str] = None,
+    on_refresh: Optional[Callable[[], None]] = None) -> dict[str, Any]:
     """Resolve Nous inference credentials for runtime use (refreshing under the auth-store lock).
 
     A guest whose ``anon_`` credential NAS no longer knows (reaped or claimed) is retired and never
@@ -1365,7 +1370,7 @@ def resolve_nous_runtime_credentials(
         # the exchange's locks have unwound, and the exchange is then run once more.
         return run_with_challenge(lambda: _resolve_nous_runtime_credentials(
             timeout_seconds=timeout_seconds, insecure=insecure, ca_bundle=ca_bundle,
-            force_refresh=force_refresh, stale_access_token=stale_access_token))
+            force_refresh=force_refresh, stale_access_token=stale_access_token, on_refresh=on_refresh))
     except AnonCredentialDead as dead_exc:
         from hermes_cli.auth import get_provider_auth_state
         dead = get_provider_auth_state("nous") or {}
@@ -1376,7 +1381,8 @@ def resolve_nous_runtime_credentials(
 def _resolve_nous_runtime_credentials(
     *, timeout_seconds: float = 15.0, insecure: Optional[bool] = None,
     ca_bundle: Optional[str] = None, force_refresh: bool = False,
-    stale_access_token: Optional[str] = None) -> dict[str, Any]:
+    stale_access_token: Optional[str] = None,
+    on_refresh: Optional[Callable[[], None]] = None) -> dict[str, Any]:
     """Resolve Nous inference credentials for runtime use (refreshing under the auth-store lock).
 
     ``stale_access_token`` is the bearer that just failed upstream (401): with ``force_refresh``,
@@ -1396,7 +1402,8 @@ def _resolve_nous_runtime_credentials(
             raise _nous_err("Hermes is not logged into Nous Portal.", "nous_auth_missing")
         run = _NousRuntimeResolve(
             auth_store, state, state_source_path, force_refresh=force_refresh,
-            stale_access_token=stale_access_token, timeout_seconds=timeout_seconds)
+            stale_access_token=stale_access_token, timeout_seconds=timeout_seconds,
+            on_refresh=on_refresh)
         verify = _resolve_verify(insecure=insecure, ca_bundle=ca_bundle, auth_state=state)
         _oauth_trace(
             "nous_runtime_credentials_start", sequence_id=run.sequence_id,

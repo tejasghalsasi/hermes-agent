@@ -7,7 +7,7 @@ import logging
 import os
 import threading
 import time
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
@@ -333,6 +333,59 @@ class _RefreshDone(Exception):
     def __init__(self, result: Optional[PooledCredential]):
         super().__init__()
         self.result = result
+
+
+@dataclass(frozen=True)
+class RefreshResult:
+    """A refreshed/adopted entry plus whether this pool actually redeemed the grant (POSTed)."""
+
+    entry: Optional[PooledCredential] = None
+    redeemed: bool = False
+
+    @property
+    def adopted(self) -> bool:
+        return self.entry is not None and not self.redeemed
+
+    @property
+    def outcome(self) -> Optional[str]:
+        if self.entry is None:
+            return None
+        return "redeemed" if self.redeemed else "adopted"
+
+
+@dataclass(frozen=True)
+class FailedEntryRecovery:
+    """Outcome of ``CredentialPool.recover_failed_entry``: the failed row id, its cap verdict and refresh."""
+
+    entry_id: Optional[str] = None
+    capped: bool = False
+    refresh: RefreshResult = field(default_factory=RefreshResult)
+
+    @property
+    def entry(self) -> Optional[PooledCredential]:
+        return self.refresh.entry
+
+    @property
+    def redeemed(self) -> bool:
+        return self.refresh.redeemed
+
+    @property
+    def adopted(self) -> bool:
+        return self.refresh.adopted
+
+    @property
+    def outcome(self) -> Optional[str]:
+        return self.refresh.outcome
+
+
+@dataclass
+class _RefreshTrace:
+    """Whether the current refresh attempt actually POSTed the grant, rather than adopting a sibling's token."""
+
+    redeemed: bool = False
+
+    def mark_redeemed(self) -> None:
+        self.redeemed = True
 
 
 class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, CredentialPoolModelCooldownMixin):
@@ -834,7 +887,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
 
     def _refresh_entry(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None,
                        allow_post: bool = True,
-                       recheck: Optional[Callable[[PooledCredential], Optional[PooledCredential]]] = None):
+                       recheck: Optional[Callable[[PooledCredential], Optional[PooledCredential]]] = None,
+                       trace: Optional[_RefreshTrace] = None):
+        trace = trace if trace is not None else _RefreshTrace()
         if entry.auth_type != AUTH_TYPE_OAUTH or not entry.refresh_token or claude_code_row_off(self.provider, entry):
             if force:
                 self._mark_exhausted(entry, None)
@@ -843,7 +898,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # the pool cannot know their grant semantics, and a needless in-lock re-read is cheaper than
         # a ``refresh_token_reused`` login loss. Eligibility comes from the hook, never a name set.
         if self.provider not in _SINGLE_USE_REFRESH_PROVIDERS and plugin_refresh_hook(self.provider) is None:
-            return self._refresh_entry_impl(entry, force=force, failed_key=failed_key) if allow_post else None
+            return self._refresh_entry_impl(entry, force=force, failed_key=failed_key, trace=trace) if allow_post else None
 
         # Single-use refresh tokens: sync -> POST -> write-back must be atomic across Hermes processes, or two
         # processes adopt the same on-disk token, both POST it, and the loser gets ``refresh_token_reused`` /
@@ -855,7 +910,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
                 if synced is not entry and not force and not self._entry_needs_refresh(synced):
                     return synced
-                return self._refresh_entry_impl(synced, force=force) if allow_post else None
+                return self._refresh_entry_impl(synced, force=force, trace=trace) if allow_post else None
             synced = self._sync_entry_from_pool_store(entry)
             # claude_code grants live in one ~/.claude/.credentials.json (or Keychain) every profile reads: take its
             # lock (inner, per ``_auth_store_lock``'s order) and re-read it; a POST a CLI rotation fails is retried once.
@@ -875,7 +930,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                         not claude_code and synced.access_token != entry.access_token)
                 if adopt:
                     return synced
-                return self._refresh_entry_impl(synced, force=force) if allow_post else None
+                return self._refresh_entry_impl(synced, force=force, trace=trace) if allow_post else None
 
     def _replaces_failed_key(self, synced: PooledCredential, failed_key: str) -> bool:
         """``synced`` holds a bearer other than the failed one that is not DEAD/EXHAUSTED, due, or a spent rotation."""
@@ -983,7 +1038,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             # re-POST recovery path — there is nothing left to retry with.
             raise _RefreshDone(self._fail_closed_unpersisted_rotation(entry, wexc, store=store))
 
-    def _refresh_anthropic(self, entry: PooledCredential) -> PooledCredential:
+    def _refresh_anthropic(self, entry: PooledCredential, *, trace: Optional[_RefreshTrace] = None) -> PooledCredential:
         """POST the Anthropic refresh, commit to the singleton, return the rotated (unpersisted) entry."""
         from agent.anthropic_credentials import entry_rotation_is_spent, refresh_anthropic_oauth_pure
         from agent.anthropic_credentials import spent_rotation_source_path
@@ -1000,6 +1055,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 ),
                 store=str(source_path or "credential store"),
             ))
+        if trace is not None:
+            trace.mark_redeemed()
         refreshed = refresh_anthropic_oauth_pure(entry.refresh_token, use_json=entry.source.endswith("hermes_pkce"))
         updated = replace(
             entry,
@@ -1010,28 +1067,33 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         self._commit_anthropic_rotation(entry, refreshed)
         return updated
 
-    def _post_tokens_refresh(self, entry: PooledCredential) -> PooledCredential:
+    def _post_tokens_refresh(self, entry: PooledCredential, *, trace: Optional[_RefreshTrace] = None) -> PooledCredential:
         """Codex / xAI: POST the refresh and return the rotated (unpersisted) entry."""
         refresh_fn_name = _TOKENS_SINGLETON_PROVIDERS[self.provider][2]
 
         def post() -> PooledCredential:
+            if trace is not None:
+                trace.mark_redeemed()
             refreshed = getattr(auth_mod, refresh_fn_name)(entry.access_token, entry.refresh_token)
             return replace(entry, access_token=refreshed["access_token"], refresh_token=refreshed["refresh_token"],
                            last_refresh=refreshed.get("last_refresh"))
         return self._post_outside_pool_lock(entry, post)
 
-    def _refresh_entry_impl(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None):
+    def _refresh_entry_impl(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None,
+                            trace: Optional[_RefreshTrace] = None):
+        trace = trace if trace is not None else _RefreshTrace()
         if not self._store_can_save_rotation(entry):  # a spent single-use token must be saveable (#162931)
             return None
         # Single-use-token providers adopt fresher tokens from their store BEFORE spending the refresh_token; ``entry``
         # is rebound to the synced row so the failure path below recovers against the pair we POSTed.
         try:
             if self.provider == "anthropic":
-                updated = self._refresh_anthropic(entry)
+                updated = self._refresh_anthropic(entry, trace=trace)
             elif self.provider in _TOKENS_SINGLETON_PROVIDERS:
                 entry = self._sync_entry_from_auth_store(entry)
-                updated = self._post_tokens_refresh(entry)
+                updated = self._post_tokens_refresh(entry, trace=trace)
             elif (plugin_refresh := plugin_refresh_hook(self.provider)) is not None:
+                trace.mark_redeemed()
                 rotated = plugin_refresh(entry)
                 if not rotated:
                     # ``None``/empty = the plugin could not rotate: bench like a failed refresh POST, never
@@ -1048,7 +1110,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     if force and entry.runtime_api_key and entry.runtime_api_key != stale_key:
                         logger.debug("Nous entry %s: adopting peer-rotated token, skipping refresh", entry.id)
                         return entry
-                auth_mod.resolve_nous_runtime_credentials(force_refresh=force, stale_access_token=stale_key or None)
+                auth_mod.resolve_nous_runtime_credentials(
+                    force_refresh=force, stale_access_token=stale_key or None,
+                    on_refresh=trace.mark_redeemed,
+                )
                 updated = self._sync_nous_entry_from_auth_store(entry)
             else:
                 return entry
@@ -1056,7 +1121,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             return done.result
         except Exception as exc:
             logger.debug("Credential refresh failed for %s/%s: %s", self.provider, entry.id, exc)
-            return self._recover_failed_refresh(entry, exc)
+            return self._recover_failed_refresh(entry, exc, trace=trace)
 
         return self._commit_rotation(entry, updated)
 
@@ -1076,7 +1141,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             live = self._sync_entry_from_auth_store(live)
         return live
 
-    def _recover_failed_refresh(self, entry: PooledCredential, exc: Exception) -> Optional[PooledCredential]:
+    def _recover_failed_refresh(self, entry: PooledCredential, exc: Exception,
+                                trace: Optional[_RefreshTrace] = None) -> Optional[PooledCredential]:
         """After a failed refresh POST: adopt a peer's rotation, quarantine a dead grant, or bench.
 
         Another process may have consumed the refresh token between our
@@ -1090,6 +1156,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     logger.debug("Retrying refresh with synced token from credentials file")
                     try:
                         from agent.anthropic_credentials import refresh_anthropic_oauth_pure
+                        if trace is not None:
+                            trace.mark_redeemed()
                         refreshed = refresh_anthropic_oauth_pure(
                             synced.refresh_token, use_json=synced.source.endswith("hermes_pkce"),
                         )
@@ -1595,6 +1663,19 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         with self._lock:
             return self._try_refresh_current_unlocked()
 
+    def try_refresh_matching_result(
+        self,
+        api_key_hint: Optional[str] = None,
+        credential_id: Optional[str] = None, allow_post: bool = True,
+    ) -> RefreshResult:
+        """Like :meth:`try_refresh_matching`, reporting whether the result was redeemed or adopted."""
+        with self._lock:
+            return self._try_refresh_matching_result_unlocked(
+                api_key_hint=api_key_hint,
+                credential_id=credential_id,
+                allow_post=allow_post,
+            )
+
     def try_refresh_matching(
         self,
         api_key_hint: Optional[str] = None,
@@ -1607,23 +1688,79 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         select WITHOUT the normal proactive refresh: the forced refresh below
         must consume a rotating refresh token exactly once.
         """
-        with self._lock:
-            entry = self._find(lambda e: e.id == credential_id) if credential_id else None
-            if entry is None:
-                if api_key_hint:
-                    entry = self._find(lambda e: e.runtime_api_key == api_key_hint)
-                else:
-                    entry = self._current_unlocked() or self._select_unlocked(refresh=False, count=False)[0]
-            if entry is None:
-                return None
-            self._current_id = entry.id
-            return self._try_refresh_current_unlocked(failed_key=api_key_hint, allow_post=allow_post)
+        return self.try_refresh_matching_result(
+            api_key_hint=api_key_hint,
+            credential_id=credential_id,
+            allow_post=allow_post,
+        ).entry
 
-    def _try_refresh_current_unlocked(self, failed_key: Optional[str] = None, allow_post: bool = True):
+    def _try_refresh_matching_result_unlocked(
+        self,
+        api_key_hint: Optional[str] = None,
+        credential_id: Optional[str] = None, allow_post: bool = True,
+    ) -> RefreshResult:
+        entry = self._find(lambda e: e.id == credential_id) if credential_id else None
+        if entry is None:
+            if api_key_hint:
+                entry = self._find(lambda e: e.runtime_api_key == api_key_hint)
+            else:
+                entry = self._current_unlocked() or self._select_unlocked(refresh=False, count=False)[0]
+        if entry is None:
+            return RefreshResult()
+        self._current_id = entry.id
+        trace = _RefreshTrace()
+        refreshed = self._try_refresh_current_unlocked(
+            failed_key=api_key_hint, allow_post=allow_post, trace=trace,
+        )
+        return RefreshResult(refreshed, trace.redeemed)
+
+    def recover_failed_entry(
+        self,
+        *,
+        api_key_hint: Optional[str] = None,
+        credential_id: Optional[str] = None,
+        cap_reached: Optional[Callable[[str], bool]] = None,
+    ) -> FailedEntryRecovery:
+        """Resolve the failed row, decide its refresh cap and refresh — one locked operation.
+
+        ``cap_reached`` is called with the resolved entry id (or the supplied credential id when
+        no row matches) while the lock is held; True forbids a new POST but still allows adopting
+        a token a peer rotated. Returns the resolved failed-row id, the cap verdict and whether
+        the refresh redeemed the grant or merely adopted a sibling token.
+        """
+        with self._lock:
+            failed = self._identify_failed_entry(credential_id, api_key_hint)
+            entry_id = failed.id if failed is not None else None
+            target = entry_id or credential_id
+            capped = bool(target) and cap_reached is not None and bool(cap_reached(target))
+            entry = failed
+            if entry is None and credential_id:
+                entry = self._find(lambda e: e.id == credential_id)
+            if entry is None and api_key_hint:
+                entry = self._find(lambda e: e.runtime_api_key == api_key_hint)
+            if entry is None:
+                if not api_key_hint:
+                    entry = self._current_unlocked() or self._select_unlocked(refresh=False, count=False)[0]
+                else:
+                    return FailedEntryRecovery(entry_id=entry_id, capped=capped)
+            if entry is None:
+                return FailedEntryRecovery(entry_id=entry_id, capped=capped)
+            self._current_id = entry.id
+            trace = _RefreshTrace()
+            refreshed = self._try_refresh_current_unlocked(
+                failed_key=api_key_hint, allow_post=not capped, trace=trace,
+            )
+            return FailedEntryRecovery(
+                entry_id=entry_id, capped=capped,
+                refresh=RefreshResult(refreshed, trace.redeemed),
+            )
+
+    def _try_refresh_current_unlocked(self, failed_key: Optional[str] = None, allow_post: bool = True,
+                                      trace: Optional[_RefreshTrace] = None):
         entry = self._current_unlocked()
         if entry is None:
             return None
-        refreshed = self._refresh_entry(entry, force=True, failed_key=failed_key, allow_post=allow_post)
+        refreshed = self._refresh_entry(entry, force=True, failed_key=failed_key, allow_post=allow_post, trace=trace)
         if refreshed is not None:
             self._current_id = refreshed.id
         return refreshed

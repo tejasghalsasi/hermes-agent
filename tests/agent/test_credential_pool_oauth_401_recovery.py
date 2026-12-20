@@ -301,6 +301,97 @@ class TestCapAdoptsAPeerRotation:
         assert endpoint.posts == ["claude-3-rt-0", "claude-3-rt-1", "claude-3-rt-2"]
 
 
+class TestAdoptionDoesNotChargeRefreshBudget:
+    def test_two_adopted_sibling_tokens_do_not_bench_the_row_on_the_next_401(self, endpoint, fake_pool_store):
+        pool = CredentialPool("anthropic", [_row("claude-3")])
+        child = _DelegatedChild(pool, "claude-3")
+        peer = CredentialPool("anthropic", [_row("claude-3")])
+        for expected in ("claude-3-at-1", "claude-3-at-2"):
+            assert peer.try_refresh_matching(credential_id="claude-3").access_token == expected
+            assert _on_401(child) == (True, False)
+            assert child.api_key == expected
+        assert endpoint.posts == ["claude-3-rt-0", "claude-3-rt-1"]
+
+        assert _on_401(child) == (True, False), "two adoptions benched a row that never redeemed its grant"
+
+        assert child.api_key == "claude-3-at-3"
+        assert endpoint.posts == ["claude-3-rt-0", "claude-3-rt-1", "claude-3-rt-2"]
+        assert _status(pool, "claude-3") != STATUS_EXHAUSTED
+
+    def test_the_pool_reports_redeemed_vs_adopted(self, endpoint, fake_pool_store):
+        redeeming = CredentialPool("anthropic", [_row("claude-3")])
+        redeemed = redeeming.try_refresh_matching_result(api_key_hint="claude-3-at-0", credential_id="claude-3")
+        assert (redeemed.outcome, redeemed.redeemed, redeemed.adopted) == ("redeemed", True, False)
+        assert endpoint.posts == ["claude-3-rt-0"]
+        assert redeemed.entry.access_token == "claude-3-at-1"
+
+        adopting = CredentialPool(
+            "anthropic", [_row("claude-4", access="claude-4-at-1", refresh="claude-4-rt-1")],
+        )
+        adopted = adopting.try_refresh_matching_result(api_key_hint="claude-4-at-0", credential_id="claude-4")
+        assert (adopted.outcome, adopted.redeemed, adopted.adopted) == ("adopted", False, True)
+        assert adopted.entry.access_token == "claude-4-at-1"
+        assert endpoint.posts == ["claude-3-rt-0"]
+
+
+class TestLockedFailedEntryRecovery:
+    def test_recover_failed_entry_decides_cap_and_refreshes_under_one_lock(self, endpoint, fake_pool_store):
+        pool = CredentialPool("anthropic", [_row("claude-3")])
+        seen = []
+
+        def cap(row_id):
+            seen.append((row_id, pool._lock._is_owned()))
+            return True
+
+        got = pool.recover_failed_entry(api_key_hint="claude-3-at-0", credential_id="claude-3", cap_reached=cap)
+
+        assert seen == [("claude-3", True)]
+        assert (got.entry_id, got.capped, got.entry, got.outcome) == ("claude-3", True, None, None)
+        assert endpoint.posts == []
+
+    def test_a_capped_failed_entry_still_adopts_a_sibling_token(self, endpoint, fake_pool_store):
+        pool = CredentialPool("anthropic", [_row("claude-3", access="claude-3-at-1", refresh="claude-3-rt-1")])
+        cap_seen = []
+
+        got = pool.recover_failed_entry(
+            api_key_hint="claude-3-at-0", credential_id="claude-3",
+            cap_reached=lambda row_id: cap_seen.append(row_id) or True,
+        )
+
+        assert cap_seen == ["claude-3"]
+        assert (got.capped, got.adopted, got.redeemed, got.entry.access_token) == (
+            True, True, False, "claude-3-at-1")
+        assert endpoint.posts == []
+
+    def test_cap_is_decided_for_the_key_matched_row_not_the_stale_id(self, endpoint, fake_pool_store):
+        pool = CredentialPool("anthropic", [_row("claude-3"), _row("claude-4", priority=1)])
+        seen = []
+
+        got = pool.recover_failed_entry(
+            api_key_hint="claude-4-at-0", credential_id="claude-3",
+            cap_reached=lambda row_id: seen.append(row_id) or False,
+        )
+
+        assert seen == ["claude-4"]
+        assert (got.entry_id, got.entry.id, got.redeemed) == ("claude-4", "claude-4", True)
+        assert endpoint.posts == ["claude-4-rt-0"]
+
+    def test_recover_auth_failure_resolves_identity_under_the_pool_lock(self, endpoint, fake_pool_store, monkeypatch):
+        pool = CredentialPool("anthropic", [_row("claude-3")])
+        child = _DelegatedChild(pool, "claude-3")
+        original = pool._identify_failed_entry
+        lock_held = []
+
+        def identify(credential_id, api_key_hint):
+            lock_held.append(pool._lock._is_owned())
+            return original(credential_id, api_key_hint)
+
+        monkeypatch.setattr(pool, "_identify_failed_entry", identify)
+
+        assert _on_401(child) == (True, False)
+        assert lock_held == [True], "the failed row was resolved outside the pool lock"
+
+
 def test_a_truncated_reply_ends_the_episode_before_its_continuation(endpoint, fake_pool_store, monkeypatch):
     import types
     import agent.turn_response_check as trc

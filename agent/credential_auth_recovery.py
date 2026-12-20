@@ -258,10 +258,13 @@ def recover_auth_failure(agent, pool, *, status_code, has_retried_429, error_con
     # Only a 401 is the "valid key refused" shape worth backing off on; a non-entitlement 403
     # keeps the capped-refresh path and fails fast.
     nous = provider == "nous" and status_code == 401
-    failed = _entry_for(pool, credential_id, api_key_hint) if nous else pool._identify_failed_entry(
-        credential_id, api_key_hint)
-    entry_id = getattr(failed, "id", None) or (credential_id if nous else None)
+    entry_id: Optional[str] = None
+    target: Optional[str] = None
+    capped = False
     if nous:
+        failed = _entry_for(pool, credential_id, api_key_hint)
+        entry_id = getattr(failed, "id", None) or credential_id
+        target = entry_id or credential_id
         episode = _episode(agent, provider, entry_id)
         if episode["refreshes"] >= 1:
             # The one forced refresh of this episode already happened: never re-redeem the grant.
@@ -274,17 +277,22 @@ def recover_auth_failure(agent, pool, *, status_code, has_retried_429, error_con
             return _retry_after_backoff(
                 agent, pool, episode, failed_key=api_key_hint, entry_id=entry_id,
                 credential_id=credential_id, has_retried_429=has_retried_429)
-    # At the cap the pool may still adopt a bearer a peer rotated, but it never POSTs again.
-    target = entry_id or credential_id
-    capped = not nous and bool(target) and _episode(agent, provider, target)["refreshes"] >= _MAX_AUTH_REFRESH_ATTEMPTS
-    # Refresh the entry that supplied the failing key, not current(): refreshing a healthy entry
-    # burns its single-use refresh token for a failure it never had.
-    refresh_kwargs = {"api_key_hint": api_key_hint}
-    if entry_id or credential_id:
-        refresh_kwargs["credential_id"] = entry_id or credential_id
-    if capped:
-        refresh_kwargs["allow_post"] = False
-    refreshed = pool.try_refresh_matching(**refresh_kwargs)
+        refresh_kwargs = {"api_key_hint": api_key_hint}
+        if entry_id or credential_id:
+            refresh_kwargs["credential_id"] = entry_id or credential_id
+        result = pool.try_refresh_matching_result(**refresh_kwargs)
+        refreshed, redeemed = result.entry, result.redeemed
+    else:
+        # Resolve the failed row, decide its cap and refresh in one locked pool operation, so a
+        # concurrent rotation cannot move the row between the identity and the refresh.
+        recovery = pool.recover_failed_entry(
+            api_key_hint=api_key_hint,
+            credential_id=credential_id,
+            cap_reached=lambda row_id: _episode(agent, provider, row_id)["refreshes"] >= _MAX_AUTH_REFRESH_ATTEMPTS,
+        )
+        entry_id, capped = recovery.entry_id, recovery.capped
+        refreshed, redeemed = recovery.entry, recovery.redeemed
+        target = entry_id or credential_id
     if refreshed is None:
         if capped:
             log.warning(
@@ -297,19 +305,23 @@ def recover_auth_failure(agent, pool, *, status_code, has_retried_429, error_con
     refreshed_id = getattr(refreshed, "id", None)
     if nous:
         episode = _episode(agent, provider, refreshed_id or entry_id)
-        episode["refreshes"] += 1
+        if redeemed:
+            episode["refreshes"] += 1
         if api_key_hint and getattr(refreshed, "runtime_api_key", None) == api_key_hint:
             # The "refresh" handed back the bearer that just failed: replaying it at once is
             # the 1.5 s give-up; it is a valid key the server is refusing, so back off instead.
             return _retry_after_backoff(
                 agent, pool, episode, failed_key=api_key_hint, entry_id=refreshed_id,
                 credential_id=credential_id, has_retried_429=has_retried_429)
-    elif refreshed_id is not None:
+    elif refreshed_id is not None and redeemed:
         state = _episode(agent, provider, refreshed_id)
         state["refreshes"] += 1
         if not target and state["refreshes"] > _MAX_AUTH_REFRESH_ATTEMPTS:
             return False, has_retried_429
-    log.info("Credential auth failure — refreshed pool entry %s", refreshed_id or "?")
+    log.info(
+        "Credential auth failure — %s pool entry %s",
+        "refreshed" if redeemed else "adopted", refreshed_id or "?",
+    )
     if agent._swap_credential(refreshed) is False:
         return False, has_retried_429
     return True, has_retried_429
