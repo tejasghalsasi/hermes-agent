@@ -7482,20 +7482,27 @@ def _failure_sender(route: _LadderRoute, failure: aux_errors.Failure) -> Any:
     return route.client if failure.client is None else failure.client
 
 
-def _failure_pool(route: _LadderRoute, failure: aux_errors.Failure) -> tuple[Optional[str], str]:
+def _failure_pool(
+    route: _LadderRoute, failure: aux_errors.Failure, *, same_path: bool = False,
+) -> tuple[Optional[str], str]:
     """The credential pool a failure's verdict is about, and the key that sent the request. A rebuilt retry an
-    auto route resolved to another backend belongs to no pool of this route, so its verdict benches nothing here."""
-    pool_provider = _recoverable_pool_provider(route.resolved_provider, route.client, main_runtime=route.main_runtime)
+    auto route resolved to another backend belongs to no pool of this route, so its verdict benches nothing here.
+    ``same_path``: require endpoint affinity (same origin and relay path) for a custom/auto route matched to the
+    main runtime's API-key provider; retry eligibility stays host-scoped, pool mutation does not."""
+    pool_provider = _recoverable_pool_provider(
+        route.resolved_provider, route.client, main_runtime=route.main_runtime, same_path=same_path)
     sender = _failure_sender(route, failure)
     if sender is not route.client and _recoverable_pool_provider(
-            route.resolved_provider, sender, main_runtime=route.main_runtime) != pool_provider:
+            route.resolved_provider, sender, main_runtime=route.main_runtime, same_path=same_path) != pool_provider:
         return None, ""
     # The exact key used, so recovery finds the right pool entry even if another process rotated meanwhile.
     return pool_provider, str(getattr(sender, "api_key", "") or "")
 
 
 def _recover_failure_pool(route: _LadderRoute, failure: aux_errors.Failure) -> bool:
-    pool_provider, failed_api_key = _failure_pool(route, failure)
+    # Mutating a main-runtime pool takes endpoint/product affinity: another product on the same host
+    # (OpenCode Zen beside Go) must not bench the session's key or move its unmatched-rotation streak.
+    pool_provider, failed_api_key = _failure_pool(route, failure, same_path=True)
     return bool(pool_provider) and _recover_provider_pool(
         pool_provider, failure.error, failed_api_key=failed_api_key, verdict=failure.verdict, base_url=str(getattr(_failure_sender(route, failure), "base_url", "") or ""))
 
@@ -7532,6 +7539,8 @@ def _ladder_credential_rungs(
             # pool gate below and the ladder tail's eviction check both read this narrowed
             # value. An unclaimed failure (e.g. a 500) re-raised out of ``_rung`` above
             # instead, since the provider-fallback rung only acts on ``aux_errors.fallback_label``.
+    # Host-scoped for same-key backoff eligibility (a custom Zen 429 still retries its own key);
+    # mutating a pool goes through _recover_failure_pool, which requires endpoint affinity.
     pool_provider = _failure_pool(route, first_err)[0]
     # Gate on the narrowed error: a connection failure from the retry above arrives here
     # unaccepted on purpose (a fresh key cannot fix an unreachable endpoint), so rotation
