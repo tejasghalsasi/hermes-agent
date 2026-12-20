@@ -831,8 +831,20 @@ class TerminalClosePayload(Payload):
     process_id: str
 
 
+class ProcessHandoffPayload(Payload):
+    """``tui_gateway/session_notifications.py::_wire_desktop_sinks`` and
+    ``gateway/local_desktop_ui.py::_install_process_sinks`` on a successful
+    ``ProcessRegistry.transfer_ownership`` (``process_manage action="handoff"``). Published on the
+    receiving (parent) session's stream, so the envelope's ``session_id`` is the parent's live
+    session id; ``process_id`` names the handed-off process."""
+
+    process_id: str
+
+
 event("agent.terminal.output", TerminalOutputPayload, doc="Output chunk from an agent-owned background process.")
 event("terminal.close", TerminalClosePayload, doc="An agent-owned background process closed.")
+event("process.handoff", ProcessHandoffPayload,
+      doc="A running background process was handed off to this session; re-read process.list.")
 
 
 class BrowserProgressPayload(Payload):
@@ -1000,7 +1012,7 @@ __all__ = [
     "MoaPhasePayload", "MoaProgressPayload", "MoaReferencePayload", "NoticePayload",
     "NotificationClearPayload", "NotificationShowPayload", "OpenPayload", "PaneRevealPayload",
     "PetChangedPayload", "PetGenerateProgressPayload", "PetHatchProgressPayload", "PreviewClosePayload",
-    "PreviewOpenPayload", "PreviewRestartProgressPayload", "ProfileSessionsChangePayload",
+    "PreviewOpenPayload", "PreviewRestartProgressPayload", "ProcessHandoffPayload", "ProfileSessionsChangePayload",
     "ProjectsChangedPayload", "ReactionPayload", "ResumePhaseStatus",
     "ReviewSummaryPayload", "SessionControlSnapshot", "SessionControlUpdatePayload",
     "SessionReclaimedPayload", "SessionResumeProgressPayload", "SessionTitlePayload",

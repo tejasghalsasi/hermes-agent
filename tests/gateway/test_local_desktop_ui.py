@@ -56,6 +56,7 @@ def window(monkeypatch):
     monkeypatch.setattr(desktop_ui, "_emit", None)
     monkeypatch.setattr(process_registry, "on_output", None)
     monkeypatch.setattr(process_registry, "on_close", None)
+    monkeypatch.setattr(process_registry, "on_handoff", None, raising=False)
 
     published, streamed, requests, silent = [], [], [], set()
     stream = SimpleNamespace(
@@ -121,6 +122,17 @@ def test_background_process_output_follows_its_session_after_the_turn(window):
     assert window.streamed == [
         ("canon", "agent.terminal.output", {"process_id": "proc_1", "chunk": "tick 1\n"}),
         ("canon", "terminal.close", {"process_id": "proc_1"})]
+
+
+def test_background_process_handoff_publishes_on_the_receiving_sessions_stream(window):
+    """A handed-off process carries the parent agent's ``session_id`` as its session key (not the
+    route key); its handoff event still reaches the parent's canonical session stream so Desktop can
+    refresh the status stack before the subagent finishes."""
+    sinks = local_viewer_events.wire(window.turn, window.agent)
+    local_viewer_events.restore(window.agent, sinks)
+    proc = SimpleNamespace(id="proc_1", session_key="canon")
+    process_registry.on_handoff(proc)
+    assert window.streamed == [("canon", "process.handoff", {"process_id": "proc_1"})]
 
 
 def test_restore_puts_the_agents_callbacks_back(window):

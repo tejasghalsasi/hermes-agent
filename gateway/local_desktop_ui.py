@@ -135,6 +135,9 @@ def _install_process_sinks() -> None:
     if getattr(process_registry, "on_close", None) is None:
         process_registry.on_close = lambda session, pid: _publish_process(
             session, "terminal.close", {"process_id": pid})
+    if getattr(process_registry, "on_handoff", None) is None:
+        process_registry.on_handoff = lambda session: _publish_process(
+            session, "process.handoff", {"process_id": session.id})
     _process_sinks_installed = True
 
 
@@ -331,6 +334,10 @@ def wire(turn, agent):
         _workspace_routes[key] = (owner[0], owner[1], process_key, publish)
         if process_key:
             _process_routes[process_key] = (owner[0], owner[1])
+        if owner[1]:
+            # A handed-off process is re-keyed to the parent agent's ``session_id`` (the canonical
+            # conversation id), not the route key: route its events to the same live session.
+            _process_routes.setdefault(str(owner[1]), (owner[0], owner[1]))
     agent.read_terminal_callback = _read_block(turn, agent, "terminal.read", _TERMINAL_READ_TIMEOUT_S)
     agent.read_preview_callback = _read_block(turn, agent, "preview.read", _PREVIEW_READ_TIMEOUT_S)
     agent.drive_preview_callback = lambda payload: _preview_action(turn, agent, dict(payload or {}))

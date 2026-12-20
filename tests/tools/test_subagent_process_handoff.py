@@ -16,7 +16,7 @@ import pytest
 from agent.subagents.child_run import _ChildRun
 from agent.subagents.spawn import _register_subagent, _unregister_subagent
 from tools.process_manage_tool import _handle_process
-from terminal_backends.process_registry import ProcessRegistry, process_registry
+from terminal_backends.process_registry import ProcessRegistry, ProcessSession, process_registry
 from agent.completion_notices.rendering import _process_accounting_lines, format_process_notification
 
 
@@ -86,6 +86,63 @@ def test_handed_off_process_completion_reaches_parent_and_leftover_is_reported(c
         evt, text = mine[0]
         assert evt["owner_task_id"] == "parent-turn-1"
         assert "Handed off to you by a subagent" in text and "CI watcher for PR 1" in text
+    finally:
+        process_registry.kill_all(source="test")
+        _unregister_subagent(sid)
+
+
+def test_transfer_ownership_emits_parent_scoped_handoff_event_after_rekey():
+    """A successful transfer notifies the desktop sink with the session already re-keyed to the parent's
+    owner/session identity, so the parent's client can list the process immediately. Refused transfers
+    emit nothing and a failing sink never undoes the committed transfer."""
+    reg = ProcessRegistry()
+    proc = ProcessSession(
+        id="proc_handoff_emit", command="sleep 30", task_id="child-container",
+        owner_task_id="sa-child", session_key="",
+    )
+    reg._running[proc.id] = proc
+    seen = []
+    reg.on_handoff = lambda session: seen.append((
+        session.id, session.owner_task_id, session.task_id, session.session_key, session.handoff_note,
+    ))
+
+    assert reg.transfer_ownership(
+        proc.id, from_owner="sa-child", to_owner="parent-turn-1", to_task_id="parent-container",
+        to_session_key="sess-parent", note="watch CI",
+    ) is proc
+    assert seen == [(proc.id, "parent-turn-1", "parent-container", "sess-parent", "watch CI")]
+
+    # A refused transfer (wrong owner) leaves ownership alone and emits nothing.
+    assert reg.transfer_ownership(
+        proc.id, from_owner="not-the-owner", to_owner="someone", to_task_id="t", to_session_key="s",
+    ) is None
+    assert len(seen) == 1
+
+    # A sink failure is best-effort: the transfer still succeeds and returns the re-keyed session.
+    def _broken(session):
+        raise RuntimeError("no desktop window")
+    reg.on_handoff = _broken
+    assert reg.transfer_ownership(
+        proc.id, from_owner="parent-turn-1", to_owner="grandparent-turn-2", to_task_id="gp-container",
+        to_session_key="sess-grandparent",
+    ) is proc
+    assert (proc.owner_task_id, proc.task_id, proc.session_key) == ("grandparent-turn-2", "gp-container", "sess-grandparent")
+
+
+def test_handoff_tool_emits_parent_scoped_handoff_event(clean_queue, monkeypatch):
+    """``process_manage action='handoff'`` reaches the registry sink with the parent's session/process identity."""
+    sid = "sa-0-handoff04"
+    parent = _Parent()
+    _register(sid, _Child(parent))
+    seen = []
+    monkeypatch.setattr(process_registry, "on_handoff", lambda session: seen.append(session))
+    try:
+        proc = process_registry.spawn_local("sleep 30", task_id=sid, owner_task_id=sid)
+        out = json.loads(_handle_process(
+            {"action": "handoff", "session_id": proc.id, "data": "CI watcher for PR 1"}, task_id=sid))
+        assert out["status"] == "handed_off"
+        assert [(s.id, s.owner_task_id, s.session_key) for s in seen] == [
+            (proc.id, "parent-turn-1", "sess-handoff")]
     finally:
         process_registry.kill_all(source="test")
         _unregister_subagent(sid)

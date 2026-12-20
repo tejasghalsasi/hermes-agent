@@ -271,6 +271,11 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
     Thread-safe: accessed from executor threads (terminal_tool, process handlers),
     the gateway asyncio loop (watchers, reset checks) and the cleanup thread."""
 
+    # Driver-installed desktop sinks (None until a gateway/client wires them).
+    on_output: Any = None
+    on_close: Any = None
+    on_handoff: Any = None
+
     _SHELL_NOISE_SUBSTRINGS = (
         "no job control in this shell", "cannot set terminal process group",
         "tcsetattr: Inappropriate ioctl for device")
@@ -311,9 +316,11 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         self._global_watch_window_hits = self._global_watch_suppressed_during_trip = 0
         # Driver-installed sinks (desktop gateway): on_output(session, chunk) streams
         # live output from reader threads; on_close(session_or_none, process_id) drops
-        # a read-only terminal tab without killing the process.
+        # a read-only terminal tab without killing the process; on_handoff(session)
+        # re-scopes a process handed to the parent's session.
         self.on_output = None
         self.on_close = None
+        self.on_handoff = None
         self._heartbeat_thread: Optional[threading.Thread] = None
 
     # ── heartbeat ───────────────────────────────────────────────────────────
@@ -1957,12 +1964,23 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                     and s.exit_code is not None
                     and s.id not in self._completion_consumed and s.id not in self._poll_observed]
 
+    def _emit_handoff(self, session: ProcessSession) -> None:
+        """Tell the driver's sink that ``session`` changed owners (parent-scoped, best-effort).
+        Emitted after the re-key so the sink routes by the receiving session's key; a missing or
+        failing sink never undoes a committed transfer."""
+        sink = getattr(self, "on_handoff", None)
+        if sink is None or session.sandbox_key:  # the UI sinks are local surfaces with no scope
+            return
+        with suppress(Exception):
+            sink(session)
+
     def transfer_ownership(self, session_id: str, *, from_owner: str, to_owner: str, to_task_id: str,
                            to_session_key: str, note: str = "") -> Optional[ProcessSession]:
         """Move a RUNNING process from one owner to another under the registry lock. Ownership is the ``owner_task_id``
         field: completion notices are stamped from it at exit time and teardown kills by it, so flipping it here is the
         whole transfer. Returns the session, or None when it is unknown, already exited, or not owned by ``from_owner``
-        (the caller must not report a transfer that did not happen)."""
+        (the caller must not report a transfer that did not happen). A committed transfer notifies the UI sink
+        (``on_handoff``) after the re-key so the receiving session can list the process without waiting for the child."""
         session = self.get(session_id)
         with self._lock:
             if session is None or session.exited or session.owner_task_id != from_owner:
@@ -1971,7 +1989,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             session.task_id = to_task_id
             session.session_key = to_session_key
             session.handoff_note = note
-            return session
+        self._emit_handoff(session)
+        return session
 
     def has_active_for_session(self, session_key: str, max_active_age: Optional[float] = None) -> bool:
         """Active processes for a gateway session key. Processes older than

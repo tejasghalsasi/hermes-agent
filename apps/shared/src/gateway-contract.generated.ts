@@ -6943,6 +6943,10 @@ export interface TerminalOutputPayload {
 export interface TerminalClosePayload {
   process_id: string
 }
+/** ``tui_gateway/session_notifications.py::_wire_desktop_sinks`` and ``gateway/local_desktop_ui.py::_install_process_sinks`` on a successful ``ProcessRegistry.transfer_ownership`` (``process_manage action="handoff"``). Published on the receiving (parent) session's stream, so the envelope's ``session_id`` is the parent's live session id; ``process_id`` names the handed-off process. */
+export interface ProcessHandoffPayload {
+  process_id: string
+}
 /** ``methods_browser`` announce(); ``level``: info | warn | error. */
 export interface BrowserProgressPayload {
   message: string
@@ -8197,6 +8201,8 @@ export interface BackendGatewayEventMap {
   'preview.restart.complete': SideAgentCompletePayload
   /** Progress line from the preview-restart agent. */
   'preview.restart.progress': PreviewRestartProgressPayload
+  /** A running background process was handed off to this session; re-read process.list. */
+  'process.handoff': ProcessHandoffPayload
   /** projects.db moved; names affected profile(s) (empty {} = legacy full refresh). */
   'projects.changed': ProjectsChangedPayload
   /** Ghost text for an empty composer after a finished turn; accepting it fills the draft, never sends. */
@@ -8320,6 +8326,7 @@ export const GATEWAY_EVENT_TYPES = [
   'preview.open',
   'preview.restart.complete',
   'preview.restart.progress',
+  'process.handoff',
   'projects.changed',
   'prompt.suggestion',
   'reaction',

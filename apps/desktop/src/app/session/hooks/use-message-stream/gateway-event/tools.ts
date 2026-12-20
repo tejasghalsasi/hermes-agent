@@ -153,6 +153,16 @@ export function handleToolEvent(ctx: GatewayEventContext): boolean {
     return true
   }
 
+  if (event.type === 'process.handoff') {
+    // A subagent handed a running background process to this session (process_manage
+    // action=handoff): list it now instead of waiting for the subagent's completion.
+    if (sessionId) {
+      void refreshBackgroundProcesses(sessionId)
+    }
+
+    return true
+  }
+
   if (event.type === 'tool.generating') {
     // Announced while the model is still emitting the call's JSON, so it
     // carries a name and nothing else — no id, no args. Materializing a row

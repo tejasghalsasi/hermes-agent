@@ -106,6 +106,18 @@ describe('event-driven background process sync', () => {
     })
   })
 
+  it('refreshes background processes when a subagent hands one off to this session', async () => {
+    emit({
+      payload: { process_id: 'proc-1' },
+      session_id: SID,
+      type: 'process.handoff'
+    })
+
+    await waitFor(() => {
+      expect($backgroundStatusBySession.get()[SID]).toHaveLength(1)
+    })
+  })
+
   it('refreshes once (throttled) when agent.terminal.output arrives for an unlisted process_id', async () => {
     emit({
       payload: { chunk: 'line 1\n', process_id: 'proc-1' },

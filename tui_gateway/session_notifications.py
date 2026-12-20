@@ -994,6 +994,15 @@ def _wire_desktop_sinks() -> None:
             "agent.terminal.output", _owner_sid(session), {"process_id": session.id, "chunk": chunk})
     if getattr(process_registry, "on_close", None) is None:
         process_registry.on_close = lambda session, pid: _emit("terminal.close", _owner_sid(session), {"process_id": pid})
+
+    def _emit_handoff(session) -> None:
+        # Ownership moved to the parent's session key; emit only on its live session (never unscoped,
+        # or the active chat would refresh for another session's handoff).
+        sid = _owner_sid(session)
+        if sid:
+            _emit("process.handoff", sid, {"process_id": session.id})
+    if getattr(process_registry, "on_handoff", None) is None:
+        process_registry.on_handoff = _emit_handoff
     if not _desktop_ui_wired:
         with contextlib.suppress(Exception):
             from tools import desktop_ui
