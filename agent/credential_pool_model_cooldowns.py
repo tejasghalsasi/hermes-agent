@@ -156,6 +156,126 @@ def model_cooldown_until(entry: PooledCredential, model: Optional[str]) -> Optio
     return max(active) if active else None
 
 
+def model_cooldown_bench(entry: PooledCredential, model: str, now: float) -> Optional[tuple[float, bool]]:
+    """*entry*'s active model cooldown for *model* as ``(until, resettable)``, or ``None``.
+
+    *resettable* is decided by the stored kind (``model_cooldown_kinds``), never by the time left:
+    an entitlement bench never clears on its own even when its year-long deadline is close. A
+    legacy deadline-only row (persisted before kinds were recorded) falls back to the long-deadline
+    reading in :func:`is_entitlement_bench`.
+    """
+    until = (entry.model_cooldowns or {}).get(model)
+    if not isinstance(until, (int, float)) or until <= now:
+        return None
+    kind = (entry.model_cooldown_kinds or {}).get(model)
+    resettable = kind != COOLDOWN_KIND_ENTITLEMENT if kind in COOLDOWN_KINDS else not is_entitlement_bench(
+        entry, model, float(until), now)
+    return float(until), resettable
+
+
+def credential_bench(entry: PooledCredential, *, sole_credential: bool, now: float) -> Optional[tuple[float, bool]]:
+    """*entry*'s active credential-wide 429 bench as ``(until, resettable)``, or ``None``."""
+    from agent.credential_pool import _exhausted_until
+
+    if entry.last_error_code != 429:
+        return None
+    until = _exhausted_until(entry, sole_credential=sole_credential)
+    if until is None or until <= now:
+        return None
+    return float(until), entry.cooldown_kind != COOLDOWN_KIND_ENTITLEMENT
+
+
+def entry_latest_bench(
+    entry: PooledCredential, model: str, *, sole_credential: bool, now: float,
+) -> Optional[tuple[float, bool]]:
+    """The latest active bench blocking *entry* for *model*: ``(until, resettable)`` or ``None``.
+
+    A credential-wide bench blocks every model; the later of it and the model's own cooldown is
+    the bench that decides when *entry* can serve *model* again. On a tie the non-resettable
+    bench wins, so a sentinel cannot be hidden behind an equal account deadline.
+    """
+    benches = [bench for bench in (model_cooldown_bench(entry, model, now),
+                                   credential_bench(entry, sole_credential=sole_credential, now=now)) if bench]
+    return max(benches, key=lambda bench: (bench[0], not bench[1])) if benches else None
+
+
+def _live_anthropic_credentials(entries: Iterable[Any]) -> list[Any]:
+    """Non-DEAD Anthropic pool rows that carry a credential usable for a request."""
+    from agent.credential_pool import STATUS_DEAD
+
+    rows = list(entries)
+    return [entry for entry in rows if entry.last_status != STATUS_DEAD
+            and bool((entry.runtime_api_key or "").strip()) and not claude_code_row_off("anthropic", entry)]
+
+
+def _sole_credential(entries: Iterable[Any]) -> bool:
+    from agent.credential_pool import STATUS_DEAD
+
+    return sum(1 for entry in entries if entry.last_status != STATUS_DEAD) <= 1
+
+
+def token_reset_wait(
+    token: Optional[str], model: Optional[str], entries: Iterable[Any], *, now: Optional[float] = None,
+) -> Optional[float]:
+    """Pinned route: seconds until *token*'s latest bench on *model* clears, or ``None``.
+
+    Only a resettable rate-limit window yields a wait. The bench that sets it is the latest of
+    every bench on the entries carrying *token*; if that bench is a plan-entitlement sentinel
+    waiting out its deadline would not free the model, so no availability date is returned.
+    """
+    if not token or not model:
+        return None
+    now = time.time() if now is None else now
+    rows = list(entries)
+    live = _live_anthropic_credentials(rows)
+    sole = _sole_credential(rows)
+    benches = [bench for entry in live if entry.runtime_api_key == token
+               for bench in (entry_latest_bench(entry, model, sole_credential=sole, now=now),) if bench]
+    if not benches:
+        return None
+    until, resettable = max(benches, key=lambda bench: (bench[0], not bench[1]))
+    return max(0.0, until - now) if resettable else None
+
+
+def earliest_credential_wait(
+    token: Optional[str], model: Optional[str], entries: Iterable[Any], *, now: Optional[float] = None,
+) -> Optional[float]:
+    """Pool-first route: seconds until the earliest usable credential (pool rows and *token*) is
+    free for *model*, or ``None`` when one is free now or no resettable window is running.
+
+    Rows sharing a key are one credential (its latest bench decides). *token* is the route's own
+    credential; it is one of these rows whenever the pool can gate it (env, OAuth or borrowed
+    rows are seeded on load). An entitlement bench never contributes a wait: waiting out the
+    sentinel does not make the model usable. Auth/billing exhaustion is not a resettable
+    rate-limit window and contributes no wait either.
+    """
+    from agent.credential_pool import STATUS_EXHAUSTED
+
+    if not model:
+        return None
+    now = time.time() if now is None else now
+    rows = list(entries)
+    live = _live_anthropic_credentials(rows)
+    sole = _sole_credential(rows)
+    credentials: dict[str, list[Any]] = {}
+    for entry in live:
+        credentials.setdefault(entry.runtime_api_key, []).append(entry)
+    # *token* is the route's own credential; when the pool gates it, its rows carry the same
+    # runtime key and are already part of the credential groups above.
+    waits: list[float] = []
+    for rows in credentials.values():
+        benches = [bench for entry in rows
+                   for bench in (entry_latest_bench(entry, model, sole_credential=sole, now=now),) if bench]
+        if not benches:
+            if all(entry.last_status == STATUS_EXHAUSTED for entry in rows):
+                continue  # auth/billing/other bench, not a resettable rate-limit window
+            return None  # a usable credential is free for this model right now
+        until, resettable = max(benches, key=lambda bench: (bench[0], not bench[1]))
+        if resettable:
+            waits.append(until)
+    return max(0.0, min(waits) - now) if waits else None
+
+
 def merge_model_cooldowns(*maps: Any) -> dict[str, float]:
     """Latest reset per model across snapshots — each writer only observed its own model."""
     merged: dict[str, float] = {}

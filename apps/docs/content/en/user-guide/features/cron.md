@@ -641,12 +641,18 @@ cron:
 ### Holding a job through a closed provider usage window
 
 The mirror case: the provider says exactly how long it will stay closed. When
-the scheduler resolves a subscription provider (currently the OpenAI Codex
-usage probe) and the provider reports its usage limit exhausted with a
-`retry after <N>s` hint (often many hours), and the whole fallback chain is
-unavailable, re-firing a sub-hourly job into that window is guaranteed to fail
-identically on every tick — and to alert every time. A 429 the model API
-returns mid-run is not held this way; it is retried on the normal cadence.
+the scheduler resolves a provider whose credential is benched after a
+rate-limit (429) with a resettable reset window — the OpenAI Codex usage probe
+reporting its usage limit exhausted with a `retry after <N>s` hint (often many
+hours), or an Anthropic credential the credential pool benched after a 429 —
+and the whole fallback chain is unavailable, re-firing a sub-hourly job into
+that window is guaranteed to fail identically on every tick — and to alert
+every time. For Anthropic the wait is route-aware: the explicit base-URL route
+waits on the token it pins, while the env route waits for the earliest
+credential (pool rows or the token) free for the model. The stored bench kind
+decides whether the wait is a resettable window: a plan-entitlement bench (the
+plan lacks the model) is not a window and never holds the job. A 429 the model
+API returns mid-run is not held this way; it is retried on the normal cadence.
 
 Instead, the scheduler **parks the job**: the one failure alert says the
 window is closed and that the job is held. If the provider reopens well before

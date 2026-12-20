@@ -490,7 +490,14 @@ def _anthropic_cfg_base_url(model_cfg: dict[str, Any]) -> str:
     return cfg_base_url if _anthropic_base_url_override_ok(cfg_base_url) else ""
 
 
-def _anthropic_token_or_raise(*, model: str | None = None) -> str:
+def _anthropic_token_or_raise(*, model: str | None = None, pinned: bool = True) -> str:
+    """The token for a native Anthropic route, or the refusal that explains why there is none.
+
+    *pinned*: the route only ever sends the token ``resolve_anthropic_token()`` returns (the
+    explicit base-URL route). Otherwise the route can use any usable pool row first (the env
+    route). A rate-limited refusal carries ``retry_after`` for a resettable bench window, chosen
+    for that route by :func:`_anthropic_retry_wait`.
+    """
     from agent.anthropic_credentials import resolve_anthropic_token
     token = resolve_anthropic_token(model=model)
     if not token:
@@ -498,19 +505,59 @@ def _anthropic_token_or_raise(*, model: str | None = None) -> str:
         # would send them chasing a cooldown that lifts on its own.
         from agent.auxiliary_unavailable import pool_cooldown_message
         if cooldown := pool_cooldown_message("anthropic", rate_limited_only=True):
-            raise AuthError(cooldown, provider="anthropic", code=MODEL_RATE_LIMITED_CODE)
+            raise AuthError(cooldown, provider="anthropic", code=MODEL_RATE_LIMITED_CODE,
+                            retry_after=_anthropic_retry_wait(model, pinned=pinned))
         if model and (unscoped := resolve_anthropic_token()):
             raise AuthError(_anthropic_model_refusal(unscoped, model), provider="anthropic",
-                            code=MODEL_RATE_LIMITED_CODE)
+                            code=MODEL_RATE_LIMITED_CODE,
+                            retry_after=_anthropic_retry_wait(model, pinned=pinned, token=unscoped))
         # Every stored login cooling for this model: the model-less lookup above is refused by the same
         # windows, so it cannot tell a cooldown from an empty store (#128510).
         if model and (reset := _anthropic_model_reset(model)):
             from agent.auxiliary_unavailable import format_local_reset
             raise AuthError(f"Every Anthropic credential is rate-limited for {model} until {format_local_reset(reset)}; "
                             "other Claude models remain available (see `hermes auth list`).",
-                            provider="anthropic", code=MODEL_RATE_LIMITED_CODE)
+                            provider="anthropic", code=MODEL_RATE_LIMITED_CODE,
+                            retry_after=_anthropic_retry_wait(model, pinned=pinned))
         raise AuthError(_NO_ANTHROPIC_CREDENTIALS_MSG, provider="anthropic")
     return token
+
+
+def _anthropic_pinned_token() -> Optional[str]:
+    """The token the explicit Anthropic route would send: env/borrowed/OAuth as resolved, else the
+    first unspent pool OAuth login (even while its bench keeps ``resolve_anthropic_token()`` empty)."""
+    from agent.anthropic_credentials import _anthropic_pool_token_from_entries, resolve_anthropic_token
+    if token := resolve_anthropic_token():
+        return token
+    try:
+        from agent.credential_pool import load_pool
+        entries = load_pool("anthropic").entries()
+    except Exception:
+        logger.debug("Failed to read the Anthropic pool for the pinned token", exc_info=True)
+        return None
+    return _anthropic_pool_token_from_entries(entries, skip_borrowed=True)
+
+
+def _anthropic_retry_wait(model: Optional[str], *, pinned: bool, token: Optional[str] = None) -> Optional[float]:
+    """Seconds a cron job may be held through this Anthropic bench for *model*, or ``None``.
+
+    *pinned*: the wait is the token's latest bench on *model* (the token is *token*, else the
+    route's pinned token). Not pinned: the wait is the earliest moment any usable credential
+    (pool rows and the token) is free for *model*. Only a resettable rate-limit window (stored
+    bench kind other than entitlement) yields a wait; see ``credential_pool_model_cooldowns``.
+    """
+    if not model:
+        return None
+    from agent.credential_pool import load_pool
+    from agent.credential_pool_model_cooldowns import earliest_credential_wait, token_reset_wait
+    try:
+        entries = load_pool("anthropic").entries()
+    except Exception:
+        logger.debug("Failed to read the Anthropic pool for %s bench wait", model, exc_info=True)
+        return None
+    if pinned:
+        return token_reset_wait(token or _anthropic_pinned_token(), model, entries)
+    return earliest_credential_wait(token, model, entries)
 
 
 def _anthropic_model_reset(model: str) -> Optional[float]:
@@ -943,7 +990,7 @@ def _explicit_anthropic(requested_provider, model_cfg, api_key, base_url, target
     if base_url_host_matches(base_url, "azure.com"):  # every alias (claude, claude-code) lands here: never OAuth on Foundry
         if not (api_key := api_key or anthropic_foundry_key(model_cfg, base_url, target_model)):
             raise AuthError(_NO_AZURE_KEY)
-    api_key = api_key or _anthropic_token_or_raise(model=target_model)
+    api_key = api_key or _anthropic_token_or_raise(model=target_model, pinned=True)
     return _runtime("anthropic", "anthropic_messages", base_url, api_key, source="explicit", requested_provider=requested_provider)
 
 
@@ -1199,7 +1246,7 @@ def _anthropic_env_runtime(requested_provider: str, model_cfg: dict[str, Any], t
         if not token:
             raise AuthError(_NO_AZURE_KEY)
     else:
-        token = _anthropic_token_or_raise(model=target_model)
+        token = _anthropic_token_or_raise(model=target_model, pinned=False)
     return _runtime("anthropic", "anthropic_messages", base_url, token, source="env", requested_provider=requested_provider)
 
 
