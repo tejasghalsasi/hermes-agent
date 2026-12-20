@@ -1176,22 +1176,25 @@ async def get_session_timeline(
 async def get_session_messages_around(
     session_id: str, row_id: int = Query(..., ge=1), profile: Optional[str] = None,
     limit: int = Query(120, ge=1, le=120),
+    after: bool = Query(False),
     tool_preview_chars: _ToolPreviewChars = None,
 ):
-    """Bounded display page starting at a timeline prompt; no intervening payloads."""
+    """Bounded display page starting at a timeline prompt; with ``after`` the page starts right after any
+    displayed row (a forward keyset read in the same display order)."""
     owner = _serving_profile(profile)
 
     def _read(store):
         sid, read_sid = _timeline_session_id(store, session_id, owner)
         page = store.messages.read_prompt_page(
-            read_sid, row_id, limit=limit, tool_preview_chars=tool_preview_chars)
+            read_sid, row_id, limit=limit, tool_preview_chars=tool_preview_chars, after=after)
         if page is None:
-            raise HTTPException(status_code=404, detail="Prompt not found")
+            raise HTTPException(status_code=404, detail="Row not found" if after else "Prompt not found")
         return {"session_id": sid, "profile": owner,
                 "messages": [row.as_wire_row() for row in page.messages],
                 "pagination": {"row_id": page.row_id, "limit": page.limit, "returned": page.returned,
                                "order": "oldest", "offset": page.offset, "total": page.total,
-                               "has_older": page.has_older, "has_newer": page.has_newer}}
+                               "has_older": page.has_older, "has_newer": page.has_newer,
+                               "after": after}}
 
     result = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
     result["messages"] = await _on_transcript_pool(

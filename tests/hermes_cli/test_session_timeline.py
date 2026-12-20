@@ -445,6 +445,91 @@ def test_lineage_jump_honors_tool_preview_chars(timeline_store):
     assert "LINEAGE_TAIL" not in preview["content"]
 
 
+def test_rotated_lineage_forward_keyset_read_continues_a_turn_longer_than_the_page(timeline_store):
+    """#163512: on a rotated lineage a single turn longer than 120 display rows cannot continue from its
+    prompt; ``after`` starts right after any displayed row in /around's own display order."""
+    db, client, _ = timeline_store
+    sid = "timeline-root"
+    long_turn = [{"role": "user", "content": "long ask", "timestamp": 20, "message_uid": "ask-long"}]
+    long_turn += [{"role": "assistant", "content": f"step {i}", "timestamp": 20 + i, "message_uid": f"step-{i}"}
+                  for i in range(1, 150)]
+    _append_batch(db, sid, _turn("A", 10))
+    _rotate(db, sid, "timeline-tip", _turn("A", 10))
+    _append_batch(db, "timeline-tip", long_turn)
+
+    timeline = client.get(f"/api/sessions/{sid}/timeline").json()
+    assert timeline["session_id"] == "timeline-tip"
+    assert [entry["preview"] for entry in timeline["entries"]] == ["A", "long ask"]
+    ask_row = timeline["entries"][1]["row_id"]
+    display = client.get(
+        "/api/sessions/timeline-tip/messages?include_compacted=true&order=oldest&limit=500").json()["messages"]
+    display_ids = [row["id"] for row in display]
+    at = display_ids.index(ask_row)
+    assert at == len(display_ids) - 150
+
+    first = client.get(f"/api/sessions/{sid}/messages/around?row_id={ask_row}").json()
+    assert (first["pagination"]["offset"], first["pagination"]["total"]) == (at, len(display_ids))
+    assert first["pagination"]["returned"] == 120 and first["pagination"]["has_newer"] is True
+    assert [row["id"] for row in first["messages"]] == display_ids[at:at + 120]
+
+    # Today the prompt read cannot continue: asking again starts over, and /around
+    # refuses the turn's non-prompt rows, so the rest of the turn is unreachable.
+    again = client.get(f"/api/sessions/{sid}/messages/around?row_id={ask_row}").json()
+    assert [row["id"] for row in again["messages"]] == [row["id"] for row in first["messages"]]
+    boundary = first["messages"][-1]["id"]
+    assert client.get(f"/api/sessions/{sid}/messages/around?row_id={boundary}").status_code == 404
+
+    continuation = client.get(f"/api/sessions/{sid}/messages/around",
+                              params={"row_id": boundary, "after": "true"}).json()
+    assert continuation["pagination"]["after"] is True
+    assert continuation["pagination"]["offset"] == at + 120
+    assert continuation["pagination"]["total"] == len(display_ids)
+    assert continuation["pagination"]["returned"] == 30
+    assert continuation["pagination"]["has_older"] is True and continuation["pagination"]["has_newer"] is False
+    assert [row["id"] for row in continuation["messages"]] == display_ids[at + 120:]
+
+    # A mid-turn, non-prompt row is a valid key just the same.
+    mid = client.get(f"/api/sessions/{sid}/messages/around",
+                     params={"row_id": display_ids[at + 130], "after": "true", "limit": 10}).json()
+    assert [row["id"] for row in mid["messages"]] == display_ids[at + 131:at + 141]
+    assert (mid["pagination"]["offset"], mid["pagination"]["total"]) == (at + 131, len(display_ids))
+    assert client.get(f"/api/sessions/{sid}/messages/around", params={
+        "row_id": 999999, "after": "true"}).status_code == 404
+
+
+def test_forward_keyset_after_read_starts_after_any_display_row(timeline_store):
+    db, client, _ = timeline_store
+    sid = "timeline-root"
+    _append_batch(db, sid, [
+        {"role": "user", "content": "ask", "timestamp": 10},
+        *[{"role": "assistant", "content": f"reply {i}", "timestamp": 10 + i} for i in range(130)],
+    ])
+    rows = client.get(f"/api/sessions/{sid}/messages?include_compacted=true&order=oldest&limit=500").json()["messages"]
+    assert len(rows) == 131
+    prompt = rows[0]["id"]
+    assert client.get(f"/api/sessions/{sid}/messages/around?row_id={rows[5]['id']}").status_code == 404
+
+    page = client.get(f"/api/sessions/{sid}/messages/around", params={
+        "row_id": rows[5]["id"], "after": "true", "limit": 10}).json()
+    assert [row["id"] for row in page["messages"]] == [row["id"] for row in rows[6:16]]
+    assert (page["pagination"]["offset"], page["pagination"]["total"]) == (6, 131)
+    assert page["pagination"]["after"] is True
+    assert page["pagination"]["has_older"] is True and page["pagination"]["has_newer"] is True
+
+    eof = client.get(f"/api/sessions/{sid}/messages/around", params={
+        "row_id": rows[-1]["id"], "after": "true"}).json()
+    assert eof["messages"] == [] and eof["pagination"]["returned"] == 0
+    assert (eof["pagination"]["offset"], eof["pagination"]["total"]) == (131, 131)
+    assert eof["pagination"]["has_older"] is True and eof["pagination"]["has_newer"] is False
+
+    # The old prompt-start behavior is untouched for existing callers.
+    prompt_page = client.get(f"/api/sessions/{sid}/messages/around", params={
+        "row_id": prompt, "limit": 10}).json()
+    assert [row["id"] for row in prompt_page["messages"]] == [row["id"] for row in rows[:10]]
+    assert prompt_page["pagination"]["after"] is False
+    assert client.get(f"/api/sessions/{sid}/messages/around?row_id=999999&after=true").status_code == 404
+
+
 def test_rotated_lineage_lists_the_request_once_and_jumps_like_messages_with_steers_holding_it(timeline_store):
     """Steer rows holding the turn's prompt, their words only in the sidecar (#132165), in a rotated lineage: the
     rail lists the request once, and a jump indexes the same list /messages pages."""

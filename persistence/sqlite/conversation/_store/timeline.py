@@ -163,9 +163,11 @@ def _lineage_read(db, session_id, read):
         return (read(lineage),) if len(lineage) > 1 else None
 
 
-def _lineage_prompt_page(db, lineage, row_id, limit, tool_preview_chars=None, extra_whole_tool_names=frozenset()):
-    """``(rows, offset, total)`` of the lineage display set from prompt *row_id*, else None. Offsets index the
-    same list /messages pages with ``include_compacted``; full payloads are read for the page only.
+def _lineage_prompt_page(db, lineage, row_id, limit, tool_preview_chars=None, extra_whole_tool_names=frozenset(),
+                         after=False):
+    """``(rows, offset, total)`` of the lineage display set from prompt *row_id*, else None; with *after* the
+    page starts right after any displayed *row_id* (a forward keyset read in the same display order). Offsets
+    index the same list /messages pages with ``include_compacted``; full payloads are read for the page only.
 
     The page is good when the payload read finds every row the list selected. A rewrite committing in
     between can remove some: then the list is read again. An append only adds rows, so it never costs a
@@ -177,9 +179,15 @@ def _lineage_prompt_page(db, lineage, row_id, limit, tool_preview_chars=None, ex
     for _ in range(_STABLE_READS):
         shown = [row for row, _ in _lineage_display_rows(db, lineage)]
         at = next((i for i, row in enumerate(shown) if row["id"] == row_id), None)
-        if at is None or shown[at]["role"] != "user" or not _row_preview(db, shown[at]):
+        if at is None:
+            return None
+        if after:
+            at += 1  # exclusive anchor: start at the row whose sort order follows it
+        elif shown[at]["role"] != "user" or not _row_preview(db, shown[at]):
             return None
         ids = [row["id"] for row in shown[at:at + limit]]
+        if not ids:
+            return [], at, len(shown)
         with db._read_ctx() as conn:
             full = {row["id"]: row for row in (conn.execute(
                 f"SELECT * FROM messages WHERE id IN ({_placeholders(ids)})", ids) if tool_preview_chars is None
@@ -208,22 +216,24 @@ def _register_functions(db, conn):
 
 
 def get_session_messages_around(
-    db, session_id, row_id, *, limit=120, tool_preview_chars=None, extra_whole_tool_names=frozenset(),
+    db, session_id, row_id, *, limit=120, after=False, tool_preview_chars=None, extra_whole_tool_names=frozenset(),
 ):
-    """Read at most *limit* display rows starting at an exact human prompt.
+    """Read at most *limit* display rows starting at an exact human prompt, or right after any display row
+    when *after* (a forward keyset read in the same display order).
 
     Existence probes/counts contain ids only. Full payloads are fetched only for
     the selected bounded page, even when the anchor is deep in a transcript.
     """
     found = _lineage_read(db, session_id, lambda lineage: _lineage_prompt_page(
-        db, lineage, row_id, limit, tool_preview_chars, extra_whole_tool_names))
+        db, lineage, row_id, limit, tool_preview_chars, extra_whole_tool_names, after))
     if found is not None:
         (page,) = found
         if page is None:
             return None
         rows, offset, total = page
     else:
-        found = _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extra_whole_tool_names)
+        found = _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extra_whole_tool_names,
+                                     after)
         if found is None:
             return None
         rows, offset, total = found
@@ -236,16 +246,17 @@ def get_session_messages_around(
     }}
 
 
-def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extra_whole_tool_names):
+def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extra_whole_tool_names, after=False):
     with _snapshot(db) as conn:
         _register_functions(db, conn)
-        anchor = conn.execute(
-            "SELECT content, display_kind, _compressed_summary, display_metadata FROM messages "
-            "WHERE session_id = ? AND id = ? AND role = 'user' AND (active = 1 OR compacted = 1)",
-            (session_id, row_id),
-        ).fetchone()
-        if anchor is None or not _prompt_preview(db, *anchor):
-            return None
+        if not after:
+            anchor = conn.execute(
+                "SELECT content, display_kind, _compressed_summary, display_metadata FROM messages "
+                "WHERE session_id = ? AND id = ? AND role = 'user' AND (active = 1 OR compacted = 1)",
+                (session_id, row_id),
+            ).fetchone()
+            if anchor is None or not _prompt_preview(db, *anchor):
+                return None
         sql = _display_rows_sql(conn, session_id)
         params = {"sid": session_id, "row_id": row_id, "limit": limit}
         selected = conn.execute(sql + """
@@ -254,8 +265,9 @@ def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extr
         if selected is None:
             return None
         params["start"] = selected["sort_id"]
-        counts = conn.execute(sql + """
-            SELECT COUNT(*) AS total, COALESCE(SUM(sort_id < :start), 0) AS offset FROM display_rows
+        before = "sort_id <= :start" if after else "sort_id < :start"
+        counts = conn.execute(sql + f"""
+            SELECT COUNT(*) AS total, COALESCE(SUM({before}), 0) AS offset FROM display_rows
         """, params).fetchone()
         if tool_preview_chars is not None:
             cols_sql, preview_params = build_tool_preview_select(
@@ -263,9 +275,10 @@ def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extr
             row_params = {**params, **preview_params}
         else:
             cols_sql, row_params = "m.*", params
+        follow = "sort_id > :start" if after else "sort_id >= :start"
         rows = conn.execute(sql + f"""
             SELECT {cols_sql} FROM (SELECT row_id, sort_id FROM display_rows
-                            WHERE sort_id >= :start ORDER BY sort_id LIMIT :limit) AS page
+                            WHERE {follow} ORDER BY sort_id LIMIT :limit) AS page
             JOIN messages m ON m.id = page.row_id ORDER BY page.sort_id
         """, row_params).fetchall()
         if legacy_copy_filter(conn):

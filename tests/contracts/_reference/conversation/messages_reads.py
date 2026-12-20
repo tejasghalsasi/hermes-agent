@@ -350,19 +350,24 @@ class MessageReadsMixin(MessageBase):
         limit: int = 120,
         tool_preview_chars: Optional[int] = None,
         extra_whole_tool_names: frozenset[str] = frozenset(),
+        after: bool = False,
     ) -> Optional[PromptPage]:
         scope = self._backend.scope
         anchor = self._row_in_session(scope, session_id, row_id)
-        if anchor is None or anchor.message.role != "user" or anchor.visibility is RowVisibility.REWOUND:
+        if anchor is None or anchor.visibility is RowVisibility.REWOUND:
             return None
-        if not policy.prompt_preview(anchor.message.content, anchor.message.display_kind, anchor.message.compressed_summary):
+        if not after and (anchor.message.role != "user"
+                          or not policy.prompt_preview(anchor.message.content, anchor.message.display_kind,
+                                                       anchor.message.compressed_summary)):
             return None
         slots = display_slots(self._pairs(scope, [str(session_id)]))
         start = next((slot for slot, (_sid, row) in slots if row.id == int(row_id)), None)
         if start is None:
             return None
-        offset = sum(1 for slot, _pair in slots if slot < start)
-        page = [pair for slot, pair in slots if slot >= start][:limit]
+        offset = sum(1 for slot, _pair in slots if slot <= start) if after else sum(
+            1 for slot, _pair in slots if slot < start)
+        page = ([pair for slot, pair in slots if slot > start] if after
+                else [pair for slot, pair in slots if slot >= start])[:limit]
         rows = tuple(row.as_transcript_row(sid) for sid, row in page)
         if tool_preview_chars is not None:
             rows = _apply_preview_to_transcript_rows(

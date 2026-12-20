@@ -5,8 +5,7 @@ import { TOOL_OUTPUT_PREVIEW_CHARS } from '@/api/sessions'
 import {
   cachedTimelineIndex,
   previousPromptRowId,
-  timelineIndexKey,
-  windowMarks
+  timelineIndexKey
 } from '@/components/assistant-ui/thread/timeline-index'
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
 import type { SessionMessage, SessionMessagesResponse } from '@/types/hermes'
@@ -18,6 +17,8 @@ export const HISTORY_WINDOW_LIMIT = 120
 /** The around route is intentionally isolated from tail/backfill bookkeeping. */
 export interface HistoryWindowResponse extends SessionMessagesResponse {
   pagination: NonNullable<SessionMessagesResponse['pagination']> & {
+    /** True when the backend answered a forward keyset read (`after=true`). */
+    after?: boolean
     has_older: boolean
     has_newer: boolean
   }
@@ -32,8 +33,8 @@ interface HistoryPage {
   /** Exclusive end display-row offset covered by this window (wire rows, not folded ChatMessages). */
   endOffset: number
   /**
-   * Durable id of this window's last display row. A forward offset read starts
-   * on it to prove it continues this window (see revealNewer).
+   * Durable id of this window's last display row. The forward keyset read
+   * (`after=true`) starts right after it in `/around`'s own display order.
    */
   boundaryRowId?: number
 }
@@ -100,19 +101,21 @@ export async function fetchHistoryWindow(
 }
 
 /**
- * Read forward from a window's last display row (`endOffset - 1`), so the
- * first row returned proves whether the read continues the window. Only the
- * rows after it are returned as `messages`.
+ * Read forward from a window's last display row with `/around`'s own keyset:
+ * `row_id=<last row>&after=true` returns the display rows whose sort order
+ * follows that row, whatever the session's compression lineage. A rotated
+ * lineage no longer shifts the read, and a turn longer than the page limit
+ * continues row by row.
  */
 async function fetchNewerHistoryPage(
   storedId: string,
-  endOffset: number,
+  afterRowId: number,
   scope: ProfileScope,
   signal: AbortSignal
 ): Promise<{
   messages: ChatMessage[]
-  headRowId?: number
-  rawReturned: number
+  offset: number
+  returned: number
   boundaryRowId?: number
   hasMore: boolean
 }> {
@@ -121,10 +124,9 @@ async function fetchNewerHistoryPage(
   const route = historyRoute(storedId, scope)
 
   const query = new URLSearchParams({
-    order: 'oldest',
-    offset: String(endOffset - 1),
+    row_id: String(afterRowId),
+    after: 'true',
     limit: String(HISTORY_WINDOW_LIMIT),
-    include_compacted: 'true',
     tool_preview_chars: String(TOOL_OUTPUT_PREVIEW_CHARS)
   })
 
@@ -132,27 +134,28 @@ async function fetchNewerHistoryPage(
     query.set('profile', route.profile)
   }
 
-  const response = await hermesApi<SessionMessagesResponse>({
+  const response = await hermesApi<HistoryWindowResponse>({
     ...route,
     method: 'GET',
-    path: `/api/sessions/${encodeURIComponent(storedId)}/messages?${query}`
+    path: `/api/sessions/${encodeURIComponent(storedId)}/messages/around?${query}`
   })
 
   signal.throwIfAborted()
 
-  if (!Array.isArray(response.messages) || response.messages.length > HISTORY_WINDOW_LIMIT) {
-    throw new Error('History response exceeds the bounded page size.')
+  if (
+    !Array.isArray(response.messages) ||
+    response.messages.length > HISTORY_WINDOW_LIMIT ||
+    response.pagination?.after !== true
+  ) {
+    throw new Error('History response is not a forward keyset page.')
   }
 
-  const pageLimit = Number(response.pagination?.limit) || HISTORY_WINDOW_LIMIT
-  const newer = response.messages.slice(1)
-
   return {
-    messages: toChatMessages(newer),
-    headRowId: rawRowId(response.messages[0]),
-    rawReturned: newer.length,
-    boundaryRowId: rawRowId(newer.at(-1)),
-    hasMore: response.messages.length >= pageLimit
+    messages: toChatMessages(response.messages),
+    offset: Math.max(0, Number(response.pagination.offset) || 0),
+    returned: Math.max(response.messages.length, Number(response.pagination.returned) || 0),
+    boundaryRowId: rawRowId(response.messages.at(-1)),
+    hasMore: response.pagination.has_newer === true
   }
 }
 
@@ -179,85 +182,6 @@ function mergeOlderHistoryPages(current: HistoryPage, next: HistoryPage): { cont
       boundaryRowId: next.endOffset > current.endOffset ? next.boundaryRowId : current.boundaryRowId
     }
   }
-}
-
-function mergeJumpedNewerHistoryPage(
-  current: HistoryPage,
-  jumped: HistoryPage
-): { changed: boolean; page: HistoryPage } {
-  if (jumped.offset > current.endOffset) {
-    return { changed: true, page: jumped }
-  }
-
-  const merged = mergeNewerTranscriptPage(current.messages, jumped.messages)
-
-  if (merged === current.messages) {
-    return { changed: false, page: { ...current, newerAvailable: jumped.newerAvailable } }
-  }
-
-  return {
-    changed: true,
-    page: {
-      ...current,
-      messages: merged,
-      newerAvailable: jumped.newerAvailable,
-      endOffset: Math.max(current.endOffset, jumped.endOffset),
-      boundaryRowId: jumped.endOffset >= current.endOffset ? jumped.boundaryRowId : current.boundaryRowId
-    }
-  }
-}
-
-/**
- * Replace the held window from `promptRowId` on with a page read from that same
- * prompt. The fresh read hydrates the whole turn at once, so a turn the page
- * limit cut keeps its folds and tool results instead of gaining a second copy.
- */
-function spliceFromPrompt(current: HistoryPage, reread: HistoryPage, promptRowId: number): HistoryPage {
-  const at = current.messages.findIndex(message => message.role === 'user' && message.rowId === promptRowId)
-
-  return {
-    ...current,
-    messages: [...current.messages.slice(0, at), ...reread.messages],
-    newerAvailable: reread.newerAvailable,
-    endOffset: reread.endOffset,
-    boundaryRowId: reread.boundaryRowId
-  }
-}
-
-/**
- * The forward offset read does not continue this window (a rotated lineage
- * counts its ancestors' rows; `/around` counts the resolved session's). Continue on
- * `/around`'s own rows instead: first from the window's last prompt mark, whose
- * turn the 120-row page usually cut, then from the next mark once that turn
- * alone fills a page. A lookup the index could not finish is not EOF.
- */
-async function resolveShiftedNewerPage(
-  storedId: string,
-  scope: ProfileScope,
-  current: HistoryPage,
-  signal: AbortSignal
-): Promise<{ changed: boolean; page: HistoryPage }> {
-  const userRows = current.messages.flatMap(message =>
-    message.role === 'user' && message.rowId !== undefined ? [message.rowId] : []
-  )
-
-  const marks = await windowMarks(storedId, scope, userRows)
-
-  if (marks.last !== null) {
-    const reread = await fetchHistoryWindow(storedId, marks.last, scope, signal)
-
-    if (reread.endOffset > current.endOffset) {
-      return { changed: true, page: spliceFromPrompt(current, reread, marks.last) }
-    }
-  }
-
-  if (marks.next === null) {
-    return { changed: false, page: marks.complete ? { ...current, newerAvailable: false } : current }
-  }
-
-  const jumped = await fetchHistoryWindow(storedId, marks.next, scope, signal)
-
-  return mergeJumpedNewerHistoryPage(current, jumped)
 }
 
 interface HistoryWindowOptions {
@@ -433,16 +357,17 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
   )
 
   /**
-   * Append the next newer display page after this window's end offset so
-   * scrolling back down from a historical jump continues smoothly through
-   * remaining rows (including turns longer than 120 rows) instead of hitting a
-   * hard stop.
+   * Append the next newer display page right after this window's last display
+   * row (`after=true` in `/around`'s own order), so scrolling back down from a
+   * historical jump continues smoothly through remaining rows (including turns
+   * longer than 120 rows on a rotated compression lineage) instead of hitting
+   * a hard stop.
    */
   const revealNewer = useCallback(async (): Promise<boolean> => {
     const captured = latest.current
     const current = captured.page
 
-    if (!current?.newerAvailable || !captured.storedId || !captured.isCurrent()) {
+    if (!current?.newerAvailable || !captured.storedId || !captured.isCurrent() || current.boundaryRowId === undefined) {
       return false
     }
 
@@ -457,31 +382,18 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
       !captured.isCurrent()
 
     try {
-      const next = await fetchNewerHistoryPage(captured.storedId, current.endOffset, captured.scope, controller.signal)
+      const next = await fetchNewerHistoryPage(
+        captured.storedId,
+        current.boundaryRowId,
+        captured.scope,
+        controller.signal
+      )
 
       if (isStale()) {
         return false
       }
 
-      // A rotated compression lineage counts its ancestors' rows in
-      // `/messages?order=oldest`, so the same offset can land anywhere relative
-      // to `/around`'s window, overlapping it by part of a page. Row ids are not
-      // in display order after compaction, so only the row the read starts on
-      // proves it continues this window; otherwise continue on /around's own
-      // rows (resolveShiftedNewerPage).
-      if (current.boundaryRowId !== undefined && next.headRowId !== current.boundaryRowId) {
-        const resolved = await resolveShiftedNewerPage(captured.storedId, captured.scope, current, controller.signal)
-
-        if (isStale()) {
-          return false
-        }
-
-        setSelection({ lifetime: captured.lifetime, page: resolved.page })
-
-        return resolved.changed
-      }
-
-      if (next.rawReturned === 0) {
+      if (next.returned === 0) {
         setSelection({ lifetime: captured.lifetime, page: { ...current, newerAvailable: false } })
 
         return false
@@ -495,7 +407,7 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
           ...current,
           messages: merged,
           newerAvailable: next.hasMore,
-          endOffset: current.endOffset + next.rawReturned,
+          endOffset: next.offset + next.returned,
           boundaryRowId: next.boundaryRowId ?? current.boundaryRowId
         }
       })

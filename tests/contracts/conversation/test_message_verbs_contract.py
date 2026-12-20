@@ -228,9 +228,17 @@ def test_read_prompt_page_starts_at_a_displayed_prompt(backend, scope_a):
     assert [r.id for r in narrow.messages] == ids[:2]
     assert (narrow.offset, narrow.has_older, narrow.has_newer) == (0, False, True)
     assert repo.read_prompt_page(S, ids[1]) is None  # an assistant row is no prompt
+    after = repo.read_prompt_page(S, ids[3], after=True, limit=2)
+    assert [r.id for r in after.messages] == ids[4:6]
+    assert (after.row_id, after.limit, after.returned, after.offset, after.total, after.has_older,
+            after.has_newer) == (ids[3], 2, 2, 4, 6, True, False)
+    eof = repo.read_prompt_page(S, ids[5], after=True)
+    assert (eof.messages, eof.returned, eof.offset, eof.total, eof.has_older, eof.has_newer) == ((), 0, 6, 6, True, False)
     rewind_from(repo, S, ids[4])
     assert repo.read_prompt_page(S, ids[4]) is None  # a rewound prompt is not displayed
+    assert repo.read_prompt_page(S, ids[4], after=True) is None  # nor a key for a forward read
     assert repo.read_prompt_page(OTHER, ids[0]) is None
+    assert repo.read_prompt_page(OTHER, ids[0], after=True) is None
 
 
 def test_resolve_active_row_id_follows_a_compaction_clone(backend, scope_a):
