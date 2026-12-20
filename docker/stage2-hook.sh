@@ -366,14 +366,65 @@ fi
 #                      tears the container down into a restart loop (#159960)
 #   cache/uv           PM's shared uv cache, written by the same root-run builds; left root-owned,
 #                      every later uid-hermes uv build fails "Could not acquire lock"
+#   cache/partials     PM's downloader partials (pm.paths.partials_root()): 0600 download-state
+#                      locks a later uid-hermes download cannot reopen
+#   environments       PM's side-environment store (pm/operations.py _environment_root():
+#                      get_hermes_home()/environments/<name>), built root-owned by a root PM run
 #   platforms/pairing  0600 root-owned approvals leave approved users unauthorized (#10270)
 #   pairing            the legacy pairing location
 # A correctly owned tree costs one read-only walk; rootless containers warn and continue.
-for sub in profiles cron installs cache/uv platforms/pairing pairing; do
+#
+# cache/ itself is repaired ONLY non-recursively: it also holds terminal and document output,
+# nested Hermes homes, and anything a user bind-mounts under it, so a recursive chown would
+# violate the targeted-ownership contract (#19788). Its own owner is all hermes needs to
+# traverse into the PM-owned cache/uv and cache/partials trees. Same for logs/, whose own owner
+# is repaired so a root-owned logs/ parent cannot block logs/update_receipts.
+if [ -d "$HERMES_HOME/cache" ]; then
+    if refuse_symlinked_path "chown" "$HERMES_HOME/cache"; then
+        :
+    else
+        chown hermes:hermes "$HERMES_HOME/cache" 2>/dev/null || true
+    fi
+fi
+if [ -d "$HERMES_HOME/logs" ]; then
+    if refuse_symlinked_path "chown" "$HERMES_HOME/logs"; then
+        :
+    else
+        chown hermes:hermes "$HERMES_HOME/logs" 2>/dev/null || true
+    fi
+fi
+for sub in profiles cron installs cache/uv cache/partials environments platforms/pairing pairing; do
     if [ -d "$HERMES_HOME/$sub" ] && tree_has_non_hermes_owner "$HERMES_HOME/$sub"; then
         chown_hermes_tree "$HERMES_HOME/$sub"
     fi
 done
+
+# tools/ is PM's writable tool store only when the store's parent holds a sealed-payload
+# manifest (pm.paths.writable_store_root(): store_root().parent/"manifest.json" exists =>
+# get_default_hermes_root()/tools). The Docker image bakes /opt/hermes/manifest.json, so the
+# writable store is $HERMES_HOME/tools; without the manifest writable_store_root() is
+# store_root() itself (the immutable install tree), which must never be chowned here.
+if [ -f "$INSTALL_DIR/manifest.json" ] && [ -d "$HERMES_HOME/tools" ] && \
+        tree_has_non_hermes_owner "$HERMES_HOME/tools"; then
+    chown_hermes_tree "$HERMES_HOME/tools"
+fi
+
+# logs/update_receipts holds PM/updater receipts (hermes_cli/update_receipt.py, pm/receipt.py);
+# a root-run command leaves them root-owned and later uid-hermes commands cannot replace them.
+# Non-recursive: the directory's own owner plus its top-level regular files (symlinks are
+# skipped, same targeted-ownership contract as cache/ above).
+if [ -d "$HERMES_HOME/logs/update_receipts" ]; then
+    if refuse_symlinked_path "chown" "$HERMES_HOME/logs/update_receipts"; then
+        :
+    else
+        chown hermes:hermes "$HERMES_HOME/logs/update_receipts" 2>/dev/null || true
+        for _receipt in "$HERMES_HOME/logs/update_receipts"/*; do
+            if [ -f "$_receipt" ] && [ ! -L "$_receipt" ]; then
+                chown hermes:hermes "$_receipt" 2>/dev/null || true
+            fi
+        done
+    fi
+fi
 
 # Always ensure logs/gateways is hermes-owned (#45258). Formerly healed by
 # restartable gateway log/run chown — removed due to symlink TOCTOU

@@ -115,6 +115,139 @@ def test_root_written_uv_cache_repaired_on_boot(
     assert r.returncode == 0, f"hermes cannot write the uv cache after a reboot: {r.stderr}"
 
 
+def test_root_written_cache_parent_repaired_without_touching_contents(
+    built_image: str, container_name: str,
+) -> None:
+    """A root dependency build under umask 077 creates cache/ itself 0700 root-owned. Boot must
+    hand cache/ to hermes (so it can traverse to cache/uv) without recursively chowning the
+    non-PM content below it (#161960, targeted-ownership contract #19788)."""
+    start_container(built_image, container_name)
+    r = docker_exec_sh(container_name, (
+        "cd /opt/data && rm -rf cache && umask 077 && "
+        "mkdir -p cache/uv/wheels-v5 cache/partials cache/documents && "
+        "touch cache/uv/.lock cache/partials/x.lock cache/documents/keep.txt && "
+        "chmod 0700 cache cache/uv cache/partials cache/documents && "
+        "chmod 0600 cache/partials/x.lock && chmod 0644 cache/uv/.lock && "
+        "chown -R root:root cache"
+    ), user="root", timeout=10)
+    assert r.returncode == 0, r.stderr
+
+    restart_container(container_name)
+
+    r = docker_exec_sh(container_name, (
+        "cd /opt/data && stat -c '%U %a' cache && touch cache/.probe && "
+        "stat -c %U cache/documents/keep.txt"
+    ), timeout=10)
+    assert r.returncode == 0, f"hermes cannot use cache/ after a reboot: {r.stderr}"
+    lines = r.stdout.splitlines()
+    assert lines[0] == "hermes 700", f"cache/ itself not repaired to hermes 0700: {lines[0]}"
+    assert lines[-1] == "root", (
+        "cache/ contents must not be chowned recursively (host/non-PM files under cache/ keep "
+        f"their owner): {lines[-1]}"
+    )
+
+
+def test_root_written_cache_partials_repaired_on_boot(
+    built_image: str, container_name: str,
+) -> None:
+    """Root-owned 0600 download-state locks under cache/partials (pm.paths.partials_root())
+    must be writable by hermes after the next boot."""
+    start_container(built_image, container_name)
+    r = docker_exec_sh(container_name, (
+        "cd /opt/data && rm -rf cache && umask 077 && mkdir -p cache/partials && "
+        "touch cache/partials/abc.lock && chmod 0700 cache cache/partials && "
+        "chmod 0600 cache/partials/abc.lock && chown -R root:root cache"
+    ), user="root", timeout=10)
+    assert r.returncode == 0, r.stderr
+
+    restart_container(container_name)
+
+    r = docker_exec_sh(container_name, (
+        "cd /opt/data && stat -c %U cache/partials && : >> cache/partials/abc.lock && "
+        "touch cache/partials/new.lock"
+    ), timeout=10)
+    assert r.returncode == 0, f"hermes cannot write cache/partials after a reboot: {r.stderr}"
+    assert r.stdout.splitlines()[0] == "hermes"
+
+
+def test_root_written_tool_store_repaired_on_boot(
+    built_image: str, container_name: str,
+) -> None:
+    """The image's writable PM tool store is $HERMES_HOME/tools (pm.paths.writable_store_root():
+    /opt/hermes/manifest.json exists). A root-run install there must be writable by hermes
+    after the next boot."""
+    start_container(built_image, container_name)
+    r = docker_exec_sh(container_name, (
+        "test -f /opt/hermes/manifest.json || exit 1; "
+        "rm -rf /opt/data/tools && umask 077 && mkdir -p /opt/data/tools/bin && "
+        "touch /opt/data/tools/bin/tool && chmod 0700 /opt/data/tools /opt/data/tools/bin && "
+        "chmod 0600 /opt/data/tools/bin/tool && chown -R root:root /opt/data/tools"
+    ), user="root", timeout=10)
+    assert r.returncode == 0, r.stderr
+
+    restart_container(container_name)
+
+    r = docker_exec_sh(container_name, (
+        "stat -c %U /opt/data/tools && touch /opt/data/tools/.probe && "
+        ": >> /opt/data/tools/bin/tool && touch /opt/data/tools/bin/new"
+    ), timeout=10)
+    assert r.returncode == 0, f"hermes cannot write /opt/data/tools after a reboot: {r.stderr}"
+    assert r.stdout.splitlines()[0] == "hermes"
+
+
+def test_root_written_logs_and_update_receipts_repaired_on_boot(
+    built_image: str, container_name: str,
+) -> None:
+    """A root-run update leaves logs/ and logs/update_receipts (0600 receipts) root-owned; the
+    next boot must let hermes traverse logs/ and replace its receipts."""
+    start_container(built_image, container_name)
+    r = docker_exec_sh(container_name, (
+        "cd /opt/data && rm -rf logs && umask 077 && mkdir -p logs/update_receipts && "
+        "touch logs/update_receipts/latest.json logs/update_receipts/pm_1.json && "
+        "chmod 0700 logs logs/update_receipts && "
+        "chmod 0600 logs/update_receipts/latest.json logs/update_receipts/pm_1.json && "
+        "chown -R root:root logs"
+    ), user="root", timeout=10)
+    assert r.returncode == 0, r.stderr
+
+    restart_container(container_name)
+
+    r = docker_exec_sh(container_name, (
+        "cd /opt/data && stat -c %U logs && stat -c %U logs/update_receipts && "
+        "touch logs/.probe && : >> logs/update_receipts/latest.json && "
+        "touch logs/update_receipts/pm_2.json"
+    ), timeout=10)
+    assert r.returncode == 0, f"hermes cannot write update receipts after a reboot: {r.stderr}"
+    assert r.stdout.splitlines()[:2] == ["hermes", "hermes"]
+
+
+def test_root_written_pm_environments_repaired_on_boot(
+    built_image: str, container_name: str,
+) -> None:
+    """PM's side-environment store ($HERMES_HOME/environments/<name>) written by a root PM
+    command must be writable by hermes after the next boot."""
+    start_container(built_image, container_name)
+    r = docker_exec_sh(container_name, (
+        "cd /opt/data && rm -rf environments && umask 077 && "
+        "mkdir -p environments/demo/venv/bin && touch environments/demo/venv/bin/python && "
+        "chmod 0700 environments environments/demo environments/demo/venv "
+        "environments/demo/venv/bin && chmod 0600 environments/demo/venv/bin/python && "
+        "chown -R root:root environments"
+    ), user="root", timeout=10)
+    assert r.returncode == 0, r.stderr
+
+    restart_container(container_name)
+
+    r = docker_exec_sh(container_name, (
+        "cd /opt/data && stat -c %U environments && : >> environments/demo/venv/bin/python && "
+        "touch environments/demo/venv/bin/new"
+    ), timeout=10)
+    assert r.returncode == 0, (
+        f"hermes cannot write the PM environments store after a reboot: {r.stderr}"
+    )
+    assert r.stdout.splitlines()[0] == "hermes"
+
+
 def test_non_allowlisted_host_file_not_touched(
     built_image: str, container_name: str,
 ) -> None:
