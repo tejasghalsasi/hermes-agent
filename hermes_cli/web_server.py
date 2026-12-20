@@ -483,6 +483,31 @@ app.add_middleware(PluginApiWebSocketGate)
 
 
 @app.middleware("http")
+async def _ignored_user_config_dashboard_gate(request: Request, call_next):
+    """Refuse dashboard routes that change settings while config.yaml is ignored (--ignore-user-config).
+
+    Registered before the auth middlewares (runs AFTER them): an unauthenticated caller gets auth's
+    401, never this refusal. Every mutating ``/api/`` route is gated here — not only the settings
+    routers — so the gateway's private listener and the Webapp are covered by one gate, and a
+    settings route cannot write ``.env`` or provider-owned files before its config write is refused.
+    Routes the clients call that change no settings are the classified exemptions in
+    :mod:`hermes_cli.web_server_ignored_config`; everything else is refused with the same clear
+    message the CLI prints for ``--ignore-user-config``.
+    """
+    from hermes_cli.config_backend import user_config_ignored
+    from hermes_cli.web_server_ignored_config import refusal_detail, route_is_exempt
+
+    if (
+        user_config_ignored()
+        and request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        and request.url.path.startswith("/api/")
+        and not route_is_exempt(request.method, request.url.path)
+    ):
+        return JSONResponse(status_code=409, content={"detail": refusal_detail()})
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def _dashboard_auth_gate(request: Request, call_next):
     """OAuth gate — active only when start_server flags ``auth_required``; pass-through on loopback.
 
