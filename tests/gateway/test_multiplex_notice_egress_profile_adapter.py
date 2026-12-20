@@ -26,6 +26,7 @@ class _Adapter:
         return SimpleNamespace(success=True, message_id="m", error=None)
 
     async def handle_message(self, event):
+        event._gateway_accepted = True  # the admission receipt admit_internal_event requires
         self.handled.append(event.text)
 
 

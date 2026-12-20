@@ -162,6 +162,7 @@ def test_a_slash_command_ticks_turn_is_not_dropped_by_its_own_completion(home):
     spawned = []
 
     async def handle_message(event):  # the adapter only starts the turn in the background
+        event._gateway_accepted = True
         spawned.append(event)
 
     runner._loop_route_source = lambda _route, _profile: (source, KEY)
@@ -192,6 +193,7 @@ def test_a_slash_command_ticks_turn_never_completes_a_later_ticks_claim(home):
     spawned = []
 
     async def handle_message(event):
+        event._gateway_accepted = True
         spawned.append(event)
 
     runner._loop_route_source = lambda _route, _profile: (source, KEY)

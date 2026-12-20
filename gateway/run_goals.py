@@ -805,6 +805,7 @@ class GatewayGoalsMixin:
         # delivery row, never self-post it as a new role=user prompt.
         # After a restart nothing warmed this chat's Relay egress yet: the reply would be declined.
         self._prime_revived_route(adapter, source)
+        from gateway.wake import WakeNotAccepted, admit_internal_event
         try:
             logger.info(
                 "loop wakeup #%s — injecting for %s chat=%s thread=%s",
@@ -826,11 +827,20 @@ class GatewayGoalsMixin:
                 # A slash tick is completed below while its command's turn is only spawned: its claim is
                 # released by then, so the turn carries the empty one (the guard passes it, and its own
                 # post-turn hook never completes a later tick's claim).
-                await adapter.handle_message(self._loop_tick_event(source, wakeup, "" if slash else claim, sid, quiet))
+                # Admission goes through the wake receipt so a restart drain refuses the tick and the
+                # admitted-before-drain mark protects a tick queued before one starts.
+                await admit_internal_event(
+                    adapter, self._loop_tick_event(source, wakeup, "" if slash else claim, sid, quiet))
             # A slash tick is completed here, at dispatch (caps + scheduling): a pure command never reaches
             # the post-turn completion hook, and a skill's spawned turn reaches it with the empty claim.
             if slash:
                 await self._run_in_executor_with_context(mgr.complete_tick, "")
+        except WakeNotAccepted as exc:
+            # Refused before admission (typically a restart drain): nothing was committed, so roll
+            # the claim back and keep the tick due for the next scan after the restart.
+            logger.info("loop wakeup deferred for %s: %s", sid, exc)
+            with suppress(Exception):
+                mgr.abandon_tick(keep_due=True)
         except Exception as exc:
             logger.warning("loop wakeup injection failed for %s: %s", sid, exc)
             with suppress(Exception):

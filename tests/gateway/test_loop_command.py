@@ -335,6 +335,7 @@ async def test_loop_wakeup_watcher_runs_every_sessiondb_call_off_loop_thread(loo
         handled = []
 
         async def handle_message(self, event):
+            event._gateway_accepted = True  # the admission receipt admit_internal_event requires
             self.handled.append(event.text)
 
     runner.adapters = {Platform.DISCORD: _Adapter()}
