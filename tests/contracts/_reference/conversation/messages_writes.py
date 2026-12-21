@@ -261,11 +261,14 @@ class MessageWritesMixin(MessageBase):
                                      lambda message: (message.display_metadata or {}).get("completion_admission") == admission_id)
 
     def replace_transcript(self, session_id: SessionId, messages: Sequence[NewMessage], mode: ReplaceMode, *,
-                           reject_active_turn_lease: bool = False) -> ReplaceResult:
+                           reject_active_turn_lease: bool = False,
+                           expected_active_ids: Optional[Sequence[int]] = None) -> ReplaceResult:
         scope = self._backend.scope
         with self._write_transaction(scope):
             self._write_guards(scope, session_id, reject_live=("compaction", "turn") if reject_active_turn_lease else (), insert=bool(messages))
             transcript = self._created(scope, session_id)
+            if expected_active_ids is not None and [row.id for row in transcript.active()] != [int(i) for i in expected_active_ids]:
+                raise RuntimeError("active transcript changed before the rewrite could be persisted")
             # Every mode ends with the store's absolute counter SET over the rows left active.
             transcript.recount()
             kept: list[_StoredRow] = []

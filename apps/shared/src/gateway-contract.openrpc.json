@@ -38025,6 +38025,21 @@
             "default": null,
             "title": "Confirm Deep Truncate"
           },
+          "confirm_deep_truncate_row_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Confirm Deep Truncate Row Ids"
+          },
           "rebind_survivor_row_ids": {
             "anyOf": [
               {

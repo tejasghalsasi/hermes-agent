@@ -375,6 +375,7 @@ def _resolve_truncation_ordinal(rid, sid, session, params, history):
     # The durable target was absorbed into a repaired live carrier: the physical
     # prefix carries the true row boundary for the cut (see _resolve_truncate_row_id).
     durable_prefix = None
+    target_durable_row_id = target_row_id
     # Client ordinals count the full displayed lineage; after compression ancestors live in
     # display_history_prefix, so count their user turns once to translate ordinals.
     prefix_user_count = len(_history_user_indices(session.get("display_history_prefix") or []))
@@ -413,6 +414,8 @@ def _resolve_truncation_ordinal(rid, sid, session, params, history):
                 target_repr, sid)
             return _stale()
         ordinal = found_match[0]
+        if target_durable_row_id is None:
+            target_durable_row_id = _message_row_id(history[found_match[1]])
         # A stale client ordinal beside a *resolved* durable id is drift — never guess
         # which the user meant.  Client ordinals count the full displayed lineage, so
         # after compression ``ordinal + prefix_user_count`` is the SAME turn.  The cut is
@@ -451,9 +454,9 @@ def _resolve_truncation_ordinal(rid, sid, session, params, history):
     # BOTH ends: a negative ordinal would index user_indices[-1] and persist the loss.
     if ordinal < 0 or ordinal >= len(user_indices):
         return _stale(resolved_ordinal=ordinal)
-    if durable_prefix is not None:
-        return ordinal, user_indices[ordinal], None, durable_prefix
-    return ordinal, user_indices[ordinal], None
+    if target_durable_row_id is None:
+        target_durable_row_id = _message_row_id(history[user_indices[ordinal]])
+    return ordinal, user_indices[ordinal], None, durable_prefix, target_durable_row_id
 
 
 def _row_ids_of(messages) -> set:
@@ -495,6 +498,30 @@ def _archived_user_turns(session, sid, history, cut_index, survivor_ids) -> int:
     return archived
 
 
+def _durable_drop_set(session, sid, target_row_id):
+    """The active rows a cut at durable *target_row_id* archives, read from the store.
+
+    Returns ``(archived_user_turns, active_row_ids, dropped_row_ids)`` or ``None`` when the
+    durable transcript cannot be read (callers then fall back to the warm-history count)."""
+    if target_row_id is None:
+        return None
+    from session_rules.turns import user_originated_turn_view
+    rows = _load_durable_truncation_history(session, sid, repair_alternation=False)
+    if not rows:
+        return None
+    active = [(rid, row) for row in rows if isinstance((rid := _message_row_id(row)), int)]
+    if not active:
+        return None
+    active_ids = sorted(rid for rid, _ in active)
+    cut_at = next((i for i, (rid, _) in enumerate(active) if rid == target_row_id), None)
+    if cut_at is None:
+        return None
+    dropped = active[cut_at:]
+    dropped_ids = [rid for rid, _ in dropped]
+    archived_user_turns = sum(1 for _, row in dropped if user_originated_turn_view(row) is not None)
+    return archived_user_turns, active_ids, dropped_ids
+
+
 def _truncate_history_for_submit(rid, sid, session, params, requested_rebind_ids):
     """Rewind/regenerate cut under ``history_lock``: ``(err, survivor_fields)``; the fields
     are the client rowId-rebind payload."""
@@ -504,6 +531,7 @@ def _truncate_history_for_submit(rid, sid, session, params, requested_rebind_ids
     if err is not None:
         return err, {}
     durable_prefix = resolved[3] if len(resolved) > 3 else None
+    target_row_id = resolved[4] if len(resolved) > 4 else None
     from session_rules.turns import history_before_user_originated_turn
     if durable_prefix is not None:
         # Durable-boundary cut: the target row is physically present but merged into
@@ -524,11 +552,31 @@ def _truncate_history_for_submit(rid, sid, session, params, requested_rebind_ids
             "truncation would erase the entire session transcript; "
             "resubmit with confirm_empty_truncate=true if this is intended"), {}
     # Depth gate: a valid anchor can still name a stale row; tail regenerate / edit-last
-    # drop exactly one user turn, deeper cuts need confirm_deep_truncate.
-    archived_user_turns = _archived_user_turns(session, sid, history, cut_index, _row_ids_of(truncated))
-    if archived_user_turns > 1 and not is_truthy_value(params.get("confirm_deep_truncate")):
+    # drop exactly one user turn, deeper cuts need confirm_deep_truncate.  Count what the
+    # writer will actually archive (the stored active suffix), not the warm history, and
+    # pin the active set so a row committed after this check refuses the write.
+    warm_archived_user_turns = _archived_user_turns(session, sid, history, cut_index, _row_ids_of(truncated))
+    archived_user_turns = warm_archived_user_turns
+    expected_active_ids = None
+    durable_dropped_ids = None
+    durable = _durable_drop_set(session, sid, target_row_id)
+    if durable is not None:
+        archived_user_turns, expected_active_ids, durable_dropped_ids = durable
+    confirmed_deep = is_truthy_value(params.get("confirm_deep_truncate"))
+    approved_row_ids = params.get("confirm_deep_truncate_row_ids")
+    consent_stale = False
+    if confirmed_deep and durable_dropped_ids is not None:
+        if isinstance(approved_row_ids, list):
+            approved = sorted(i for i in approved_row_ids
+                              if isinstance(i, int) and not isinstance(i, bool))
+            consent_stale = approved != sorted(durable_dropped_ids)
+        else:
+            # A boolean cannot bind consent to a snapshot: if the stored drop set grew
+            # past the warm-history count the user confirmed against, ask again.
+            consent_stale = archived_user_turns != warm_archived_user_turns
+    if (archived_user_turns > 1 and not confirmed_deep) or consent_stale:
         # A durable-carrier cut's ``truncated`` is physical rows: count the live cut instead.
-        archived_messages = len(history) - (
+        archived_messages = len(durable_dropped_ids) if durable_dropped_ids is not None else len(history) - (
             cut_index if durable_prefix is not None else len(truncated))
         logger.warning(
             "prompt.submit: %s unconfirmed deep truncation of session %s (%d messages / %d user "
@@ -536,10 +584,13 @@ def _truncate_history_for_submit(rid, sid, session, params, requested_rebind_ids
             "REFUSED" if DEEP_TRUNCATE_ENFORCED else "ALLOWED (warn-only release)",
             sid, archived_messages, archived_user_turns, ordinal)
         if DEEP_TRUNCATE_ENFORCED:
-            return _err(
-                rid, 4033,
+            message = (
+                "truncation approval no longer matches the stored transcript; "
+                "reload history and confirm again" if consent_stale else
                 "truncation would archive later user turns; resubmit with "
-                "confirm_deep_truncate=true if this is intended",
+                "confirm_deep_truncate=true if this is intended")
+            return _err(
+                rid, 4033, message,
                 data={"archived_messages": archived_messages,
                       "archived_user_turns": archived_user_turns}), {}
     log_fn = logger.warning if not truncated else logger.info
@@ -580,9 +631,12 @@ def _truncate_history_for_submit(rid, sid, session, params, requested_rebind_ids
                 old_survivor_row_ids = [_message_row_id(message) for message in truncated]
                 # Only the live rows: a bare replace would DELETE the compaction archive (active=0
                 # rows) on every edit.  Archived, not deleted: a mis-aimed cut stays recoverable.
+                replace_kwargs = {"reject_active_turn_lease": True}
+                if expected_active_ids is not None:
+                    replace_kwargs["expected_active_ids"] = expected_active_ids
                 replaced = persistence.messages.replace_transcript(
                     truncation_key, [_new_message(message) for message in truncated], ReplaceMode.ARCHIVE_DROPPED,
-                    reject_active_turn_lease=True)
+                    **replace_kwargs)
                 # The row state the write gave each message: a kept row only its id and uid, an inserted row
                 # its stored timestamp, ownership version and tool-call uids as well.
                 for message, row in zip(truncated, replaced.rows):

@@ -139,7 +139,8 @@ def test_prompt_submit_row_id_resolves_via_db_when_memory_lacks_stamps(monkeypat
     ]
 
     class _FakeDB:
-        def replace_transcript(self, key, messages, mode, reject_active_turn_lease=False):
+        def replace_transcript(self, key, messages, mode, reject_active_turn_lease=False,
+                               expected_active_ids=None):
             replaced.append((key, list(messages)))
             return ReplaceResult(rows=())
 

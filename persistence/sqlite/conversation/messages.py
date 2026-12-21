@@ -407,7 +407,8 @@ class SQLiteMessageRepository:
                                                        dict(metadata)))
 
     def replace_transcript(self, session_id: SessionId, messages: Sequence[NewMessage], mode: ReplaceMode, *,
-                           reject_active_turn_lease: bool = False) -> ReplaceResult:
+                           reject_active_turn_lease: bool = False,
+                           expected_active_ids: Optional[Sequence[int]] = None) -> ReplaceResult:
         holder = self._store.holder()
         dicts = [_message_dict(m) for m in messages]
         for msg in dicts:  # a replace stamps no ownership version on a row it keeps
@@ -416,7 +417,8 @@ class SQLiteMessageRepository:
             replace_messages(holder,
                 session_id, dicts, active_only=mode is ReplaceMode.PRESERVE_EXISTING_ARCHIVE,
                 archive_dropped=mode is ReplaceMode.ARCHIVE_DROPPED,
-                reject_active_turn_lease=reject_active_turn_lease)
+                reject_active_turn_lease=reject_active_turn_lease,
+                expected_active_ids=None if expected_active_ids is None else [int(i) for i in expected_active_ids])
             kept = any(m.get("timestamp") is None or not m.get("message_uid") for m in dicts)
             stored = {int(r["id"]): r for r in get_messages(holder, session_id)} if kept else {}
         return ReplaceResult(rows=tuple(_stamp(m, stored) for m in dicts))

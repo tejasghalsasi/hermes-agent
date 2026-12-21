@@ -634,7 +634,8 @@ def _drop_shadowed_checkpoint_rows(holder: StoreHolder, conn, session_id: str, c
 
 
 def replace_messages(holder: StoreHolder, session_id: str, messages: list[dict[str, Any]], active_only: bool = False,
-    archive_dropped: bool = False, reject_active_turn_lease: bool = False) -> None:
+    archive_dropped: bool = False, reject_active_turn_lease: bool = False,
+    expected_active_ids: Optional[list[int]] = None) -> None:
     """Atomically replace a session's messages (/retry, /undo, /compress). DESTRUCTIVE by default (rows
     DELETEd, leave FTS). ``active_only`` spares soft-archived rows (needed with in-place compaction).
     ``archive_dropped`` SOFT-archives live rows rewind-style: what rewind/edit/regenerate must use, since
@@ -656,7 +657,7 @@ def replace_messages(holder: StoreHolder, session_id: str, messages: list[dict[s
     def _do(conn):
         replace_messages_in_transaction(holder,
             conn, session_id, messages, active_only=active_only, archive_dropped=archive_dropped,
-            reject_active_turn_lease=reject_active_turn_lease)
+            reject_active_turn_lease=reject_active_turn_lease, expected_active_ids=expected_active_ids)
     _execute_transcript_write(holder, _do, messages)
 
 

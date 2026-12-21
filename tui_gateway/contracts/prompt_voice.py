@@ -51,6 +51,7 @@ class PromptSubmitParams(SessionParams):
     confirm_truncate: bool | None = None
     confirm_empty_truncate: bool | None = None
     confirm_deep_truncate: bool | None = None  # send when the cut archives >1 user turn (enforced next release)
+    confirm_deep_truncate_row_ids: list[int] | None = None  # active row ids the deep-cut approval covered; stale ids refuse 4033
     rebind_survivor_row_ids: list[int] | None = None
     # In-process only: injected by the hosted-room / bot-relay handlers, never accepted from a
     # client (a client dict for ``_turn_author`` answers 4124). Excluded from the rendered wire.

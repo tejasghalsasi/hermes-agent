@@ -6,7 +6,9 @@ import contextlib
 import threading
 import types
 
-from persistence.conversation.messages import ConversationMessage, ReplaceResult
+from persistence.conversation.messages import ConversationMessage, ReplaceResult, TranscriptRead, TranscriptView
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+from tests.fixtures.storage_seed import seed_messages, seed_session
 from tui_gateway import server
 
 _NO_LEDGER_WORK = types.SimpleNamespace(pending_ledger_status=lambda _key: None)  # no ledger holds work
@@ -240,4 +242,74 @@ def test_unconfirmed_deep_truncation_is_warn_only_this_release(monkeypatch, capl
         assert "ALLOWED (warn-only release) unconfirmed deep truncation" in caplog.text
     finally:
         server._sessions.pop("warn-only-sid", None)
+
+
+def _real_db_session(tmp_path, monkeypatch, sid, turns):
+    """Register a prompt.submit session over a real SQLite store; return (home, db, key, ids, session)."""
+    home = tmp_path / f"home-{sid}"
+    home.mkdir()
+    db = storage_handle(home)
+    monkeypatch.setattr(server, "_db", db)
+    monkeypatch.setattr(server, "DEEP_TRUNCATE_ENFORCED", True)
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda *a, **k: True)
+    monkeypatch.setattr(server, "_submit_prompt_to_compute_host",
+                        lambda rid, _sid, _session, _text, **kw: server._ok(rid, {"status": "streaming"}))
+    key = f"key-{sid}"
+    seed_session(db, key, "tui")
+    msgs = []
+    for turn in range(turns):
+        msgs += [{"role": "user", "content": f"u{turn}"},
+                 {"role": "assistant", "content": f"a{turn}"}]
+    ids = [int(i) for i in seed_messages(db, key, *msgs)]
+    history = []
+    for turn in range(turns):
+        history += [{"_row_id": ids[2 * turn], "role": "user", "content": f"u{turn}"},
+                    {"_row_id": ids[2 * turn + 1], "role": "assistant", "content": f"a{turn}"}]
+    sess = _session(history=history, session_key=key, active_session_lease=types.SimpleNamespace(
+        release=lambda: None, released=False, enabled=False, track_liveness=False))
+    server._sessions[sid] = sess
+    return home, db, key, ids, sess
+
+
+def _active_by_content(db, key):
+    return {str(r.content): r.as_wire_row()["active"]
+            for r in db.messages.read_transcript(key, TranscriptRead(view=TranscriptView.ALL))}
+
+
+def test_prompt_submit_deep_gate_counts_durable_suffix_not_warm_history(tmp_path, monkeypatch):
+    """#145917: the gate must count the stored active suffix the writer archives, not the warm history."""
+    sid = "durable-gate-sid"
+    home, db, key, ids, _sess = _real_db_session(tmp_path, monkeypatch, sid, 2)
+    # another handle on the same state.db appends u2,a2 after the warm history was read
+    db2 = storage_handle(home)
+    seed_messages(db2, key, {"role": "user", "content": "u2"},
+                  {"role": "assistant", "content": "a2"})
+    try:
+        resp = server.handle_request({"id": "1", "method": "prompt.submit", "params": {
+            "session_id": sid, "text": "rewound", "truncate_before_row_id": ids[2],
+            "confirm_truncate": True}})
+        assert resp["error"]["code"] == 4033
+        assert resp["error"]["data"]["archived_user_turns"] == 2
+        assert _active_by_content(db, key) == {
+            "u0": 1, "a0": 1, "u1": 1, "a1": 1, "u2": 1, "a2": 1}
+    finally:
+        server._sessions.pop(sid, None)
+
+
+def test_prompt_submit_boolean_deep_confirm_cannot_cover_an_unseen_turn(tmp_path, monkeypatch):
+    """#145917 part 2: a confirm that covered 2 turns must not archive a 3rd that arrived after it."""
+    sid = "stale-consent-sid"
+    home, db, key, ids, _sess = _real_db_session(tmp_path, monkeypatch, sid, 3)
+    db2 = storage_handle(home)
+    seed_messages(db2, key, {"role": "user", "content": "u3"},
+                  {"role": "assistant", "content": "a3"})
+    try:
+        resp = server.handle_request({"id": "1", "method": "prompt.submit", "params": {
+            "session_id": sid, "text": "rewound", "truncate_before_row_id": ids[2],
+            "confirm_truncate": True, "confirm_deep_truncate": True}})
+        assert resp["error"]["code"] == 4033
+        assert resp["error"]["data"]["archived_user_turns"] == 3
+        assert all(v == 1 for v in _active_by_content(db, key).values())
+    finally:
+        server._sessions.pop(sid, None)
 
