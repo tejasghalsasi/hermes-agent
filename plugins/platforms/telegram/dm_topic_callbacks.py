@@ -1,7 +1,7 @@
 """Button taps that arrive without their message (private-chat Topics), kept out of the adapter facade.
 
 In a private chat with Topics enabled Telegram can deliver a ``CallbackQuery`` with ``message`` unset
-(and no ``inline_message_id``), so every handler that reads the card's chat, binds the tap to the sent
+(with or without ``inline_message_id``), so every handler that reads the card's chat, binds the tap to the sent
 message, or edits the card fails: clarify rejects the tap, pickers never answer, resolved prompts keep
 their buttons (#162919, #163068). Every control prompt sent into a private chat is indexed by
 ``(chat id, callback_data, message id)``; a message-less tap is handed that indexed message back when
@@ -71,11 +71,16 @@ class DmPromptIndex:
 
         A tap carrying one of our DM cards edits it natively; a message-less tap gets its card restored
         when the tapper's own DM holds exactly one live card with this callback_data. Anything else
-        (inline-mode taps, other chats, ambiguous or unknown cards) is returned unchanged."""
+        (other chats, ambiguous or unknown cards) is returned unchanged."""
         if query.message is not None:
             return TrackedCallbackQuery(query, query.message, self, None) if self._indexed(query.message) else query
-        if query.inline_message_id is not None or bot is None:
+        if bot is None:
             return query
+        # A DM-Topic tap can arrive with inline_message_id set and message unset (the remaining
+        # variant of the #162919 family the passthrough used to skip). Hermes never sends callback
+        # buttons in inline mode, so such a tap can only be one of our DM cards: restore it by the
+        # same callback_data lookup, still restricted to the tapper's own private chat and exactly
+        # one live card.
         caller = _private_chat_key(getattr(query.from_user, "id", None))
         data = query.data or ""
         cards = [m for (chat, d, _), m in self._messages.items() if chat == caller and d == data] if caller else []

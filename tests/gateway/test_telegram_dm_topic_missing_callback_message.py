@@ -39,9 +39,9 @@ def adapter(monkeypatch):
     return a
 
 
-def _tap(data, user=USER):
+def _tap(data, user=USER, inline_message_id=None):
     """A real-shaped message-less tap: answer() works, the query itself cannot edit anything."""
-    query = AsyncMock(data=data, message=None, inline_message_id=None,
+    query = AsyncMock(data=data, message=None, inline_message_id=inline_message_id,
                       from_user=SimpleNamespace(id=user, first_name="Ana"))
     query.edit_message_text.side_effect = TypeError("no message to edit")
     query.edit_message_reply_markup.side_effect = TypeError("no message to edit")
@@ -68,6 +68,44 @@ async def test_message_less_taps_drive_the_dm_card_through_every_step(adapter):
     await adapter._handle_callback_query(_tap("cl:cid-dm:1"), MagicMock())
     assert entry.response == "green"
     assert adapter._bot.edit_message_text.await_args.kwargs["reply_markup"] is None
+
+
+@pytest.mark.asyncio
+async def test_inline_message_id_taps_restore_the_indexed_dm_card(adapter):
+    """DM-Topic taps may carry inline_message_id with message unset (#173829): restore the card."""
+    cm.clear_session("sk-i")
+    entry = cm.register("cid-i", "sk-i", "Pick?", ["red", "green"])
+    await adapter.send_clarify(str(USER), "Pick?", ["red", "green"], "cid-i", "sk-i", metadata={"thread_id": "486133"})
+    tap = _tap("cl:cid-i:1", inline_message_id="AQAA-inline")
+    await adapter._handle_callback_query(tap, MagicMock())
+    assert entry.response == "green"
+    tap.callback_query.answer.assert_awaited_once()
+    tap.callback_query.edit_message_text.assert_not_awaited()  # restored tap edits via bot + card coords
+    assert adapter._bot.edit_message_text.await_args.kwargs["reply_markup"] is None
+    cm.clear_session("sk-i")
+
+
+@pytest.mark.asyncio
+async def test_inline_message_id_taps_from_another_user_or_ambiguous_cards_fail_closed(adapter):
+    """The inline_message_id variant keeps the same caller/ambiguity restrictions as a bare tap."""
+    cm.clear_session("sk-x")
+    mine = cm.register("cid-x", "sk-x", "Mine?", ["a", "b"])
+    await adapter.send_clarify(str(USER), "Mine?", ["a", "b"], "cid-x", "sk-x")
+    other = _tap("cl:cid-x:0", user=55555, inline_message_id="AQAA-other")
+    await adapter._handle_callback_query(other, MagicMock())
+    other.callback_query.answer.assert_awaited()
+    assert mine.response is None
+
+    chosen = AsyncMock(return_value="Set")
+    for thread in ("111", "222"):
+        await adapter.send_choice_picker(str(USER), "Reasoning", [{"value": "high", "label": "High"}], "sk-r", chosen,
+                                         metadata={"thread_id": thread})
+    ambiguous = _tap("cp:0", inline_message_id="AQAA-amb")
+    await adapter._handle_callback_query(ambiguous, MagicMock())
+    ambiguous.callback_query.answer.assert_awaited()
+    chosen.assert_not_awaited()
+    adapter._bot.edit_message_text.assert_not_awaited()
+    cm.clear_session("sk-x")
 
 
 @pytest.mark.asyncio
