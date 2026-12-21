@@ -551,6 +551,50 @@ class TestWhisperHallucinationFilter:
         assert is_whisper_hallucination("Thank you for your help with the project.") is False
         assert is_whisper_hallucination("Can you explain this code?") is False
 
+    def test_extra_word_filler_hallucinations(self):
+        # #165406: one filler word around the phrase list got through as a turn.
+        from speech.voice_mode_transcript import is_whisper_hallucination
+
+        assert is_whisper_hallucination("All right, thank you so much. Bye. Bye.") is True
+        assert is_whisper_hallucination("Thanks for watching, everyone!") is True
+        assert is_whisper_hallucination("Thank you, bye bye now.") is True
+
+    def test_url_and_attribution_hallucinations(self):
+        # #165406: URL/caption-shaped silence hallucinations are not in the phrase list.
+        from speech.voice_mode_transcript import is_whisper_hallucination
+
+        assert is_whisper_hallucination("www.microsoft.com") is True
+        assert is_whisper_hallucination("https://www.youtube.com/watch?v=abc123") is True
+        assert is_whisper_hallucination("Subs by www.zeoranger.co.uk") is True
+        assert is_whisper_hallucination("Subtitles by the Amara.org community") is True
+
+    def test_real_speech_with_thanks_url_or_domain_not_filtered(self):
+        from speech.voice_mode_transcript import is_whisper_hallucination
+
+        assert is_whisper_hallucination("Thanks, that fixed it") is False
+        assert is_whisper_hallucination("Bye, see you at the meeting tomorrow.") is False
+        assert is_whisper_hallucination("Please subscribe to my newsletter for weekly updates") is False
+        assert is_whisper_hallucination("Go to example.com to see the docs") is False
+        assert is_whisper_hallucination("Check node.js version") is False
+
+
+class TestSttHallucinationFilterContract:
+    def test_contract_ships_filler_url_and_attribution_patterns(self):
+        import re
+
+        from speech.voice.client_config import stt_hallucination_filter
+
+        contract = stt_hallucination_filter()
+        assert contract["phrases"]
+        assert contract["repeat_regex"]
+        for field, sample in (
+            ("filler_regex", "all right, thank you so much. bye. bye."),
+            ("url_regex", "www.microsoft.com"),
+            ("attribution_regex", "subs by www.zeoranger.co.uk"),
+        ):
+            assert contract[field]
+            assert re.match(contract[field], sample, re.IGNORECASE), field
+
 
 # ============================================================================
 # play_audio_file

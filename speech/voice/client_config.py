@@ -77,13 +77,23 @@ def stt_hallucination_filter() -> dict[str, Any]:
     (``transcribe_recording`` → ``is_whisper_hallucination``), shipped to the
     client so a client-direct transcription agrees with a relayed one instead
     of submitting "thank you" on silence as a real turn."""
-    from speech.voice_mode_transcript import WHISPER_HALLUCINATIONS
+    from speech.voice_mode_transcript import (
+        HALLUCINATION_ATTRIBUTION_RE_SOURCE,
+        HALLUCINATION_FILLER_RE_SOURCE,
+        HALLUCINATION_URL_RE_SOURCE,
+        WHISPER_HALLUCINATIONS,
+    )
 
     return {
         "phrases": sorted(WHISPER_HALLUCINATIONS),
         # Python's _HALLUCINATION_REPEAT_RE (IGNORECASE) for repetitive filler
         # like "OK. OK. OK." — a JS regex source, so a single backslash.
         "repeat_regex": "^(?:thank you|thanks|bye|you|ok|okay|the end|[.,!\\s])+$",
+        # Extra-word filler phrases, bare URLs/domains and caption attributions
+        # (#165406); optional on older clients, compiled with the same flags.
+        "filler_regex": HALLUCINATION_FILLER_RE_SOURCE,
+        "url_regex": HALLUCINATION_URL_RE_SOURCE,
+        "attribution_regex": HALLUCINATION_ATTRIBUTION_RE_SOURCE,
     }
 
 

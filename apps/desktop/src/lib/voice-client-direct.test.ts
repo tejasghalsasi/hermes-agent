@@ -256,6 +256,22 @@ describe('transcribeAudioClientDirect', () => {
     expect(isSttSilenceHallucination('Thank you.', null)).toBe(false)
   })
 
+  it('filters extra-word filler, URL and attribution hallucinations from the relay contract (#165406)', () => {
+    const filter = {
+      phrases: ['thank you', 'bye'],
+      repeat_regex: '^(?:thank you|thanks|bye|you|ok|okay|the end|[.,!\\s])+$',
+      filler_regex: String.raw`^(?=.*\b(?:thank|thanks|bye|subscribe|subscribing|watching)\b)(?:[\s.,!?;:'"-]*(?:all|right|so|much|very|thank|thanks|you|for|watching|subscribe|subscribing|please|bye|the|end|and|like|everyone|guys|goodnight|good|night|see|next|time|now|again|to|my|channel|video|share|comment|bell|notification|notifications)\b)*[\s.,!?;:'"-]*$`,
+      url_regex: String.raw`^(?:(?:www\.|https?://)[^\s]+|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|ai|co|uk|ca|de|fr|ru|cn|jp|au|info|biz|dev|app)(?::\d+)?(?:/[^\s]*)?)$`,
+      attribution_regex: String.raw`^(?:(?:subs?|subtitles?|captions?|captioned|transcribed|transcription)\s+by\b.*|.*\bamara\.org\b.*)$`
+    }
+
+    expect(isSttSilenceHallucination('All right, thank you so much. Bye. Bye.', filter)).toBe(true)
+    expect(isSttSilenceHallucination('www.microsoft.com', filter)).toBe(true)
+    expect(isSttSilenceHallucination('Subs by www.zeoranger.co.uk', filter)).toBe(true)
+    expect(isSttSilenceHallucination('Thank you for your help with the project.', filter)).toBe(false)
+    expect(isSttSilenceHallucination('Go to example.com to see the docs', filter)).toBe(false)
+  })
+
   it('strips only trailing .! like the relay rstrip — internal punctuation is a real turn', () => {
     const filter = {
       phrases: ['thank you', 'bye', 'you', 'the end'],

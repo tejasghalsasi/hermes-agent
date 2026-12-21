@@ -32,12 +32,53 @@ WHISPER_HALLUCINATIONS = {
 _HALLUCINATION_REPEAT_RE = re.compile(r'^(?:thank you|thanks|bye|you|ok|okay|the end|\.|\s|,|!)+$',
                                       flags=re.IGNORECASE)
 
+# Whisper also wraps a silence phrase in extra filler words ("All right, thank
+# you so much. Bye. Bye.") and emits URL/attribution hallucinations
+# ("www.microsoft.com", "Subs by www.zeoranger.co.uk") that the exact phrase
+# list misses (#165406). The filler rule only matches a transcript whose every
+# word is in the filler vocabulary /and/ carries one of the trigger words, so
+# real speech ("Thank you for your help with the project.") still passes.
+HALLUCINATION_FILLER_WORDS = (
+    "all", "right", "so", "much", "very", "thank", "thanks", "you", "for",
+    "watching", "subscribe", "subscribing", "please", "bye", "the", "end",
+    "and", "like", "everyone", "guys", "goodnight", "good", "night", "see",
+    "next", "time", "now", "again", "to", "my", "channel", "video", "share",
+    "comment", "bell", "notification", "notifications",
+)
+HALLUCINATION_TRIGGER_WORDS = ("thank", "thanks", "bye", "subscribe", "subscribing", "watching")
+HALLUCINATION_URL_TLDS = ("com", "org", "net", "edu", "gov", "io", "ai", "co", "uk",
+                          "ca", "de", "fr", "ru", "cn", "jp", "au", "info", "biz", "dev", "app")
+
+# Regex sources shipped to client-direct STT (speech/voice/client_config.py) so
+# the relay and Desktop paths apply the same hallucination contract.
+HALLUCINATION_FILLER_RE_SOURCE = (
+    r"^(?=.*\b(?:" + "|".join(HALLUCINATION_TRIGGER_WORDS) + r")\b)"
+    r"(?:[\s.,!?;:'\"-]*(?:" + "|".join(HALLUCINATION_FILLER_WORDS) + r")\b)*[\s.,!?;:'\"-]*$"
+)
+HALLUCINATION_URL_RE_SOURCE = (
+    r"^(?:(?:www\.|https?://)[^\s]+|"
+    r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+"
+    r"(?:" + "|".join(HALLUCINATION_URL_TLDS) + r")(?::\d+)?(?:/[^\s]*)?)$"
+)
+HALLUCINATION_ATTRIBUTION_RE_SOURCE = (
+    r"^(?:(?:subs?|subtitles?|captions?|captioned|transcribed|transcription)\s+by\b.*"
+    r"|.*\bamara\.org\b.*)$"
+)
+_HALLUCINATION_FILLER_RE = re.compile(HALLUCINATION_FILLER_RE_SOURCE, flags=re.IGNORECASE)
+_HALLUCINATION_URL_RE = re.compile(HALLUCINATION_URL_RE_SOURCE, flags=re.IGNORECASE)
+_HALLUCINATION_ATTRIBUTION_RE = re.compile(HALLUCINATION_ATTRIBUTION_RE_SOURCE, flags=re.IGNORECASE)
+
 
 def is_whisper_hallucination(transcript: str) -> bool:
     """Check if a transcript is a known Whisper hallucination on silence."""
     cleaned = transcript.strip().lower()
-    return (not cleaned or cleaned.rstrip('.!') in WHISPER_HALLUCINATIONS
-            or bool(_HALLUCINATION_REPEAT_RE.match(cleaned)))
+    if not cleaned:
+        return True
+    return (cleaned.rstrip('.!') in WHISPER_HALLUCINATIONS
+            or bool(_HALLUCINATION_REPEAT_RE.match(cleaned))
+            or bool(_HALLUCINATION_FILLER_RE.match(cleaned))
+            or bool(_HALLUCINATION_URL_RE.match(cleaned))
+            or bool(_HALLUCINATION_ATTRIBUTION_RE.match(cleaned)))
 
 
 DEFAULT_VOICE_STOP_PHRASES = ("stop",)

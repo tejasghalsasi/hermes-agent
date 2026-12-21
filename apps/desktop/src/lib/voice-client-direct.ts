@@ -31,7 +31,15 @@ export interface DirectSttConfig {
   timeout_s?: null | number
   /** Silence-hallucination contract the relay path applies (`is_whisper_hallucination`);
    *  absent on older backends — a matching transcript is still returned as-is then. */
-  hallucination_filter?: null | { phrases: string[]; repeat_regex: string }
+  hallucination_filter?: null | {
+    phrases: string[]
+    repeat_regex: string
+    /** Optional extra patterns from newer backends (#165406): extra-word filler,
+     *  bare URL/domain and caption-attribution hallucinations. */
+    filler_regex?: string
+    url_regex?: string
+    attribution_regex?: string
+  }
   /** The provider's display name for errors, the same one the relay path uses; absent on older backends. */
   label?: string
 }
@@ -276,10 +284,12 @@ export function sttTimeoutSeconds(stt: Pick<DirectSttConfig, 'timeout_s'>): numb
 /**
  * The relay path's Whisper-silence filter (`is_whisper_hallucination`,
  * speech/voice_mode_transcript.py): empty, an exact known hallucination
- * (lowercased, trailing `.!` stripped), or repetitive filler like
- * "Thank you. Thank you." A client-direct transcript must agree with a
- * relayed one instead of submitting "thank you" on silence as a real turn.
- * No filter on the config (older backend) → the transcript passes through.
+ * (lowercased, trailing `.!` stripped), repetitive filler like
+ * "Thank you. Thank you.", or (newer backends, #165406) an extra-word filler
+ * phrase, a bare URL/domain, or a caption attribution. A client-direct
+ * transcript must agree with a relayed one instead of submitting "thank you"
+ * on silence as a real turn. No filter on the config (older backend) → the
+ * transcript passes through.
  */
 export function isSttSilenceHallucination(
   transcript: string,
@@ -303,10 +313,27 @@ export function isSttSilenceHallucination(
   }
 
   try {
-    return new RegExp(filter.repeat_regex, 'i').test(cleaned)
+    if (new RegExp(filter.repeat_regex, 'i').test(cleaned)) {
+      return true
+    }
   } catch {
-    return false
+    // A malformed repeat pattern must not disable the optional patterns below.
   }
+
+  for (const pattern of [filter.filler_regex, filter.url_regex, filter.attribution_regex]) {
+    if (!pattern) {
+      continue
+    }
+    try {
+      if (new RegExp(pattern, 'i').test(cleaned)) {
+        return true
+      }
+    } catch {
+      // One malformed optional pattern must not break the rest of the contract.
+    }
+  }
+
+  return false
 }
 
 /**
