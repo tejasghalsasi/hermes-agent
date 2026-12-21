@@ -8,9 +8,49 @@ surface may drift on keys or precedence.
 
 from __future__ import annotations
 
+import ast
 import os
+import re
 import sys
+from pathlib import Path
 from unittest.mock import patch
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_CANONICAL_MODULE = "hermes_cli/terminal_env.py"
+_SKIP_DIRS = {
+    ".git", ".venv", "venv", "node_modules", "__pycache__", "tests", "evals", "docs",
+    "dist", "build", "vendor",
+}
+_TERMINAL_ENV_NAME = re.compile(r"^TERMINAL_[A-Z0-9_]+$")
+
+
+def _repo_python_files():
+    for dirpath, dirnames, filenames in os.walk(_REPO_ROOT):
+        dirnames[:] = [name for name in dirnames if name not in _SKIP_DIRS]
+        for name in filenames:
+            if name.endswith(".py"):
+                yield Path(dirpath) / name
+
+
+def _hardcoded_terminal_bridge_dicts(source: str) -> list[tuple[int, dict[str, str]]]:
+    """Return dict literals mapping terminal config keys to ``TERMINAL_*`` env names."""
+    found: list[tuple[int, dict[str, str]]] = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Dict):
+            continue
+        pairs = {
+            key.value: value.value
+            for key, value in zip(node.keys, node.values)
+            if isinstance(key, ast.Constant)
+            and isinstance(key.value, str)
+            and not key.value.startswith(("TERMINAL_", "terminal."))
+            and isinstance(value, ast.Constant)
+            and isinstance(value.value, str)
+            and _TERMINAL_ENV_NAME.match(value.value)
+        }
+        if pairs:
+            found.append((node.lineno, pairs))
+    return sorted(found)
 
 
 def _probe_surface(bridge_fn, keys: set[str]) -> dict[str, str]:
@@ -78,3 +118,31 @@ def test_cli_gateway_scope_and_config_set_share_canonical_terminal_map():
         assert terminal_env.terminal_config_env_var_for_key(f"terminal.{key}") == expected_var
     assert terminal_env.terminal_config_env_var_for_key("terminal.env_type") is None
     assert terminal_env.terminal_config_env_var_for_key("terminal.sudo_password") is None
+
+
+def test_ast_ratchet_blocks_second_hardcoded_terminal_env_bridge_dict():
+    """No production module may add a second terminal.* -> TERMINAL_* bridge dict."""
+    offenders: list[str] = []
+    for path in _repo_python_files():
+        relative = path.relative_to(_REPO_ROOT).as_posix()
+        if relative == _CANONICAL_MODULE:
+            continue
+        source = path.read_text(encoding="utf-8", errors="replace")
+        if "TERMINAL_" not in source:
+            continue
+        for lineno, pairs in _hardcoded_terminal_bridge_dicts(source):
+            offenders.append(f"{relative}:{lineno}: {pairs}")
+    assert offenders == [], (
+        "Hardcoded terminal.* -> TERMINAL_* bridge dict(s) found; use "
+        "hermes_cli.terminal_env.TERMINAL_CONFIG_ENV_MAP / resolve_terminal_env instead:\n"
+        + "\n".join(offenders)
+    )
+
+
+def test_ast_ratchet_flags_bridge_dicts_and_ignores_other_tables():
+    flagged = _hardcoded_terminal_bridge_dicts('MAPPING = {"timeout": "TERMINAL_TIMEOUT"}\n')
+    assert flagged == [(1, {"timeout": "TERMINAL_TIMEOUT"})]
+    assert _hardcoded_terminal_bridge_dicts(
+        'LEGACY = {"terminal.singularity_image": "TERMINAL_SINGULARITY_IMAGE"}\n'
+    ) == []
+    assert _hardcoded_terminal_bridge_dicts('ENV = {"TERMINAL_TIMEOUT": "60"}\n') == []

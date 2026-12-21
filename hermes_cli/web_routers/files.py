@@ -447,13 +447,11 @@ def resolve_ssh_terminal_config(profile: Optional[str] = None) -> tuple[str, dic
         profile_env = load_env()
         # The adapter dials outside this scope; map the profile's own Hermes dirs while its home is bound.
         terminal["cwd"] = coerce_ssh_remote_cwd(terminal.get("cwd"), "ssh")
-    for key, env_name in {
-        "ssh_host": "TERMINAL_SSH_HOST",
-        "ssh_user": "TERMINAL_SSH_USER",
-        "ssh_port": "TERMINAL_SSH_PORT",
-        "ssh_key": "TERMINAL_SSH_KEY",
-    }.items():
-        if not terminal.get(key) and profile_env.get(env_name):
+    from hermes_cli.terminal_env import TERMINAL_CONFIG_ENV_MAP
+
+    for key in ("ssh_host", "ssh_user", "ssh_port", "ssh_key"):
+        env_name = TERMINAL_CONFIG_ENV_MAP.get(key)
+        if env_name and not terminal.get(key) and profile_env.get(env_name):
             terminal[key] = profile_env[env_name]
     profile_key = (profile or "current").strip().lower() or "current"
     return profile_key, terminal

@@ -217,6 +217,7 @@ def test_fs_backend_resolves_ssh_connection_from_profile_env(monkeypatch):
             "TERMINAL_SSH_HOST": "ssh.example",
             "TERMINAL_SSH_USER": "dev",
             "TERMINAL_SSH_PORT": "2222",
+            "TERMINAL_SSH_KEY": "/keys/id_ed25519",
         },
     )
 
@@ -235,8 +236,48 @@ def test_fs_backend_resolves_ssh_connection_from_profile_env(monkeypatch):
             "ssh_host": "ssh.example",
             "ssh_user": "dev",
             "ssh_port": "2222",
+            "ssh_key": "/keys/id_ed25519",
         },
     }
+
+
+def test_fs_backend_ssh_profile_env_does_not_override_explicit_config(monkeypatch):
+    captured = {}
+    expected = object()
+    monkeypatch.setattr(file_routes, "_profile_scope", lambda _profile: nullcontext())
+    monkeypatch.setattr(file_routes, "_fs_profile_home", lambda _profile: None)
+    monkeypatch.setattr(
+        file_routes,
+        "load_config",
+        lambda: {
+            "terminal": {
+                "backend": "ssh",
+                "cwd": "/srv/repos",
+                "ssh_host": "config.example",
+                "ssh_port": 2200,
+            }
+        },
+    )
+    monkeypatch.setattr(
+        file_routes,
+        "load_env",
+        lambda: {
+            "TERMINAL_SSH_HOST": "env.example",
+            "TERMINAL_SSH_USER": "dev",
+            "TERMINAL_SSH_PORT": "2222",
+        },
+    )
+
+    def fake_factory(profile_key, terminal):
+        captured.update(profile_key=profile_key, terminal=terminal)
+        return expected
+
+    monkeypatch.setattr(ssh_workspace_fs, "get_ssh_workspace_fs", fake_factory)
+
+    assert file_routes._fs_backend("Remote-Dev") is expected
+    assert captured["terminal"]["ssh_host"] == "config.example"
+    assert captured["terminal"]["ssh_port"] == 2200
+    assert captured["terminal"]["ssh_user"] == "dev"
 
 
 def test_fs_download_rejects_sensitive_resolved_ssh_path_before_streaming(client, monkeypatch):
