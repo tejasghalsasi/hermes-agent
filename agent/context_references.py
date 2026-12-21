@@ -1,4 +1,4 @@
-"""@-reference expansion (``@file:``, ``@folder:``, ``@diff``, ``@git:``, ``@url:`` + plugin prefixes)."""
+"""@-reference expansion (``@file:``, ``@folder:``, ``@ref:``, ``@diff``, ``@git:``, ``@url:`` + plugin prefixes)."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ from hermes_platform.resolver.git import inspect_git
 
 # --------------------------------------------------------------------------- Plugin context-reference
 # provider API (Issue #26193) ---------------------------------------------------------------------------
-BUILTIN_PREFIXES = frozenset({"diff", "staged", "file", "folder", "git", "url"})
+BUILTIN_PREFIXES = frozenset({"diff", "staged", "file", "folder", "git", "url", "ref"})
 
 _context_reference_providers: dict[str, ContextReferenceProvider] = {}
 _context_reference_owners: dict[str, object] = {}  # prefix -> owner given at registration (None: none given)
@@ -108,7 +108,7 @@ def get_context_reference_providers() -> dict[str, ContextReferenceProvider]:
 
 _QUOTED_REFERENCE_VALUE = r'(?:`[^`\n]+`|"[^"\n]+"|\'[^\'\n]+\')'
 REFERENCE_PATTERN = re.compile(
-    rf"(?<![\w/])@(?:(?P<simple>diff|staged)\b|(?P<kind>file|folder|git|url):(?P<value>{_QUOTED_REFERENCE_VALUE}(?::\d+(?:-\d+)?)?|\S+))"
+    rf"(?<![\w/])@(?:(?P<simple>diff|staged)\b|(?P<kind>file|folder|git|url|ref):(?P<value>{_QUOTED_REFERENCE_VALUE}(?::\d+(?:-\d+)?)?|\S+))"
 )
 # Plugin fallback: any @<word>:<value> the built-in regex did not claim.
 _PLUGIN_REFERENCE_PATTERN = re.compile(
@@ -381,6 +381,8 @@ async def _expand_reference(
         if ref.kind in ("file", "folder"):
             return _expand_path_reference(ref, cwd, allowed_root=allowed_root, max_inline_tokens=max_inline_tokens,
                                           own_home=own_home)
+        if ref.kind == "ref":
+            return await _expand_named_reference(ref, cwd, own_home=own_home)
         if ref.kind in _GIT_REFERENCE_ARGS:
             git_args = _GIT_REFERENCE_ARGS[ref.kind](ref)
             return _expand_git_reference(ref, cwd, git_args, "git " + " ".join(git_args), own_home=own_home)
@@ -400,6 +402,36 @@ async def _expand_reference(
         except Exception as exc:
             return f"{ref.raw}: plugin expansion error: {exc}", None
     return f"{ref.raw}: unsupported reference type", None
+
+
+async def _expand_named_reference(ref: ContextReference, cwd: Path, *, own_home: str | Path | None = None) -> Expansion:
+    """``@ref:<alias>``: resolve a configured named reference (local dir or cached git checkout) and list it."""
+    from hermes_cli.references import (
+        ReferenceConfigError, ReferenceSyncError, get_reference, resolve_reference)
+
+    try:
+        spec = get_reference(ref.target)
+    except ReferenceConfigError as exc:
+        return f"{ref.raw}: {exc}", None
+    try:
+        path = (await asyncio.to_thread(resolve_reference, spec)) if spec.kind == "git" else spec.path
+    except (ReferenceSyncError, OSError, subprocess.TimeoutExpired) as exc:
+        return f"{ref.raw}: {exc}", None
+    if path is None:
+        return f"{ref.raw}: reference has no path", None
+    _ensure_reference_path_allowed(path)
+    if own_home is not None:
+        _ensure_own_profile_path(path, Path(own_home))
+    if not path.exists():
+        return f"{ref.raw}: reference path not found: {path}", None
+    if not path.is_dir():
+        return f"{ref.raw}: reference path is not a directory: {path}", None
+    listing = _build_folder_listing(path, cwd, display_base=path.parent)
+    header_lines = [f"🔎 @ref:{spec.alias} ({estimate_tokens_rough(listing)} tokens)"]
+    if spec.description:
+        header_lines.append(spec.description)
+    header_lines.append(f"Path: {path}")
+    return None, "\n".join(header_lines) + "\n" + listing
 
 
 def _expand_path_reference(ref: ContextReference, cwd: Path, *, allowed_root: Path | None = None,

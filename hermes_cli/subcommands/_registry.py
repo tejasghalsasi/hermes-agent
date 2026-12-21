@@ -52,6 +52,7 @@ class CliHandlers:
     cmd_plugins: Callable
     cmd_profile: Callable
     cmd_project: Callable
+    cmd_references: Callable
     cmd_prompt_size: Callable
     cmd_proxy: Callable
     cmd_security: Callable
@@ -243,6 +244,12 @@ def _reg_project(sp, _p, h: CliHandlers) -> None:
     from hermes_cli.projects_cmd import build_parser
 
     build_parser(sp).set_defaults(func=h.cmd_project)
+
+
+def _reg_references(sp, _p, h: CliHandlers) -> None:
+    from hermes_cli.subcommands.references import build_references_parser
+
+    build_references_parser(sp, cmd_references=h.cmd_references)
 
 
 def _reg_hooks(sp, _p, h: CliHandlers) -> None:
@@ -532,6 +539,7 @@ SUBCOMMAND_ENTRIES: tuple[SubcommandEntry, ...] = (
     SubcommandEntry(("portal",), _reg_portal),
     SubcommandEntry(("kanban",), _reg_kanban),
     SubcommandEntry(("project",), _reg_project),
+    SubcommandEntry(("references",), _reg_references),
     SubcommandEntry(("hooks",), _reg_hooks),
     SubcommandEntry(("doctor",), _reg_doctor),
     SubcommandEntry(("verify",), _reg_verify),

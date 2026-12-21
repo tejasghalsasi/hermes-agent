@@ -12,6 +12,7 @@
     "../honcho",
     "../context-files",
     "../context-references",
+    "../references",
     "../mixture-of-agents",
     "../personality",
     "../skins",

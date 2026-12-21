@@ -294,7 +294,7 @@ def _strip_one_wrapper(text: str) -> str:
     return text
 
 
-# Matches an ``@file:``/``@folder:`` context reference the way the canonical
+# Matches an ``@file:``/``@folder:``/``@ref:`` context reference the way the canonical
 # ``agent.context_references`` reference pattern does: an unquoted ``\S+``
 # value, or a backtick/double/single-quoted value (a space-bearing path is
 # written backtick-quoted). Kept local so the titler doesn't import the
@@ -305,7 +305,7 @@ _QUOTED = r"(?:`[^`\n]+`|\"[^\"\n]+\"|'[^'\n]+')"
 # (space-bearing) path may carry a ``:start[-end]`` line-range suffix, and a
 # bare path swallows its own range via ``\S+``.
 _CONTEXT_REFERENCE_TOKEN_RE = re.compile(
-    rf"(?<![\w/])@(?:file|folder):(?:{_QUOTED}(?::\d+(?:-\d+)?)?|\S+)"
+    rf"(?<![\w/])@(?:file|folder|ref):(?:{_QUOTED}(?::\d+(?:-\d+)?)?|\S+)"
 )
 
 

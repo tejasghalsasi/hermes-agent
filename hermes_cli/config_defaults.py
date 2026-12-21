@@ -1385,6 +1385,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
             }
         },
     },
+    # Named references — aliases for external directories and cached remote git repositories,
+    # attachable with `@ref:<alias>` (or managed with `hermes references`). Paths in config are
+    # relative to the config file's directory; remote checkouts live under
+    # `<HERMES_HOME>/references/repos/<host>/<path>[@<branch>]`.
+    "references": {},
     # Skills — external skill directories shared across tools/agents. Paths are expanded (~, ${VAR})
     # and resolved; read-only — creation goes to ~/.hermes/skills/ unless create_dir redirects it.
     "skills": {

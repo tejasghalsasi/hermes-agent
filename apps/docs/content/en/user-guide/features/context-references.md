@@ -20,6 +20,7 @@ Type `@` followed by a reference to inject content directly into your message. H
 | `@staged` | Inject `git diff --staged` (staged changes) |
 | `@git:5` | Inject last N commits with patches (max 10) |
 | `@url:https://example.com` | Fetch and inject web page content |
+| `@ref:docs` | Attach a [named reference](./references) (local directory or cached git checkout) |
 
 ## Usage Examples
 
@@ -42,6 +43,10 @@ Check @file:main.py, and also @file:test.py.
 ```
 
 Trailing punctuation (`,`, `.`, `;`, `!`, `?`) is automatically stripped from reference values.
+
+## Named references (`@ref:`)
+
+`@ref:<alias>` attaches a directory listed by a named reference configured under `references:` in `config.yaml` — a local directory outside the workspace or a cached remote Git checkout. Expansion resolves the alias, clones a missing remote checkout on first use, and appends a bounded listing plus the resolved path (and description, when set) under `--- Attached Context ---`. See [Named References](./references) for configuration, caching, and the `hermes references` CLI.
 
 ## CLI Tab Completion
 

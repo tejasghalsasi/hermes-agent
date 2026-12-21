@@ -26,6 +26,7 @@ const sections = [
       'user-guide/features/overview', 'user-guide/features/tools', 'user-guide/features/skills',
       'user-guide/features/curator', 'user-guide/features/memory', 'user-guide/features/memory-providers',
       'user-guide/features/context-files', 'user-guide/features/context-references',
+      'user-guide/features/references',
       'user-guide/features/personality', 'user-guide/features/plugins',
       'user-guide/features/built-in-plugins',
     ],
