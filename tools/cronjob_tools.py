@@ -566,11 +566,16 @@ def _manual_run_completion(
     calls come from the run's own session; without one they are omitted, never guessed."""
     duration = round(time.time() - started_at, 2)
     refreshed = get_job(job_id) or {}
+    # A silent tick ([SILENT], monitor no_change, an empty/gated script) has no result to report.
+    # It must stay out of the invoking chat's transcript; the run is still reachable from the
+    # routine's run history / Inbox. Mark it so the async completion is recorded, never delivered.
+    silent = bool(res.get("success")) and refreshed.get("last_run_silent") is True
     lines = [
         f"Cron job '{job_name}' ({job_id}) finished its manual run.",
         f"Result: {'ok' if res.get('success') else 'FAILED'}"
         + (f" — {res.get('error')}" if res.get("error") else ""),
-        f"Delivery target: {deliver}" + _manual_run_delivery_note(deliver, refreshed),
+        f"Delivery target: {deliver}"
+        + (" (silent run — nothing to deliver)" if silent else _manual_run_delivery_note(deliver, refreshed)),
     ]
     if refreshed.get("next_run_at"):
         lines.append(f"Next scheduled run: {refreshed['next_run_at']}")
@@ -580,9 +585,9 @@ def _manual_run_completion(
     # failed on EVERY target (a partial failure already posted the output somewhere).
     # A queued run can finish before the drain replaces the previous run's verification.
     excerpt = None
-    if not deliver or deliver == "local":
+    if not silent and (not deliver or deliver == "local"):
         excerpt = _latest_job_output_excerpt(job_id)
-    elif (execution_id and refreshed.get("last_delivery_reached_none")
+    elif (not silent and execution_id and refreshed.get("last_delivery_reached_none")
           and refreshed.get("last_delivery_reached_none_execution_id") == execution_id):
         excerpt = _latest_job_output_excerpt(job_id, execution_id=execution_id)
     if excerpt:
@@ -590,6 +595,7 @@ def _manual_run_completion(
     return {
         "status": "completed" if res.get("success") else "error", "summary": "\n".join(lines),
         "error": res.get("error"), "duration_seconds": duration, **_run_session_usage(job_id, execution_id),
+        **({"silent_result": True} if silent else {}),
     }
 
 

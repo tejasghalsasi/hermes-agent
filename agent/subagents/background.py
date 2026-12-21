@@ -1190,7 +1190,8 @@ def _finalize(delegation_id: str, result: Any, status: str) -> None:
 
 def completion_event(record: dict[str, Any], result: dict[str, Any], status: str) -> tuple[dict, dict, bool]:
     """``(event, result, silent)`` for a finished unit: the type='async_delegation' event, the result it carries,
-    and whether every child waits on a promised automatic resume (the parent then hears nothing)."""
+    and whether the parent hears nothing (every child waits on a promised automatic resume, or the runner
+    marked a silent result)."""
     result = redact_child_result(result, force=False)
     if record.get("_stall_stopped") and "stall_grace_seconds" not in result:
         # Its runner unwound on the stall monitor's stop inside the grace window: the children read as
@@ -1199,7 +1200,11 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
     is_batch = bool(record.get("is_batch"))
     children = result.get("results") or ([] if is_batch else [result])
     waiting = [r for r in children if waiting_on_resume(r)]
-    silent = bool(children) and len(waiting) == len(children)  # every child will resume: the parent hears nothing
+    # A runner may mark a finished unit as having nothing to report (a silent cron tick, an
+    # intentional-silence result): record it as delivered without putting a notice in the chat.
+    silent = bool(result.get("silent_result")) or (
+        bool(children) and len(waiting) == len(children)  # every child will resume: the parent hears nothing
+    )
     dispatched_at = record.get("dispatched_at") or time.time()
     completed_at = record.get("completed_at") or time.time()
     if is_batch:
@@ -1263,7 +1268,7 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
         logger.error(f"Async delegation{label} %s: durable completion write failed; delivering in-memory "
                      "only (a restart may report this unit as unknown): %s", record.get("delegation_id"), exc)
     if silent:
-        logger.info("Async delegation %s: every child waits on an automatic resume; no completion delivered",
+        logger.info("Async delegation %s: silent result (nothing to report); no completion delivered",
                     record.get("delegation_id"))
         return
     _mark_result_published(record.get("delegation_id"))  # before the put: a consumer must never see it owed
