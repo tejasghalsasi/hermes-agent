@@ -28,6 +28,7 @@ from agent.anthropic_endpoints import (
 )
 from agent.anthropic_message_convert import (
     convert_messages_to_anthropic, convert_tools_to_anthropic, normalize_model_name,
+    tools_binding_fingerprint,
 )
 from agent.errors import EmptyStreamError, RedirectRefusedError
 from agent.tool_history_as_text import tool_history_for_request
@@ -705,6 +706,17 @@ _OAUTH_SYSTEM_REPLACEMENTS = (
 _OAUTH_SLUG_PATTERN = re.compile(r"""(?<![\w./:@'"`-])hermes-agent(?![\w/@-]|\.\w)""")
 
 
+def _apply_oauth_tool_wire_names(anthropic_tools, to_wire) -> None:
+    """Rename tools (and their prose) to the OAuth wire names, in place."""
+    for tool in anthropic_tools or []:
+        if not isinstance(tool, dict):
+            continue
+        if "name" in tool:
+            tool["name"] = to_wire(tool["name"])
+        if isinstance(tool.get("description"), str):
+            tool["description"] = _apply_oauth_prose_aliases(tool["description"])  # prose-safe aliases only
+
+
 def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_wire):
     """OAuth transforms: Claude Code system prefix, product-name sanitizing (avoids server-side
     content filters), tool/description aliasing, and the same tool renames on replayed tool_use
@@ -721,11 +733,7 @@ def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_
                 text = text.replace(old, new)
             text = _OAUTH_SLUG_PATTERN.sub("claude-code", text)
             block["text"] = _apply_oauth_prose_aliases(text)
-    for tool in anthropic_tools or []:
-        if "name" in tool:
-            tool["name"] = to_wire(tool["name"])
-        if isinstance(tool.get("description"), str):
-            tool["description"] = _apply_oauth_prose_aliases(tool["description"])  # prose-safe aliases only
+    _apply_oauth_tool_wire_names(anthropic_tools, to_wire)
     for msg in anthropic_messages:
         for block in msg.get("content") if isinstance(msg.get("content"), list) else []:
             if isinstance(block, dict) and block.get("type") == "tool_use" and "name" in block:
@@ -782,8 +790,17 @@ def build_anthropic_kwargs(
     ``fast_mode`` adds ``extra_body.speed="fast"`` plus the fast-mode beta on native Anthropic only."""
     # tool_use/tool_result blocks without ``tools`` are a hard 400: a tools-free request sends that history as text.
     messages = tool_history_for_request(messages, tools, tool_choice)
-    system, anthropic_messages = convert_messages_to_anthropic(messages, base_url=base_url, model=model)
     anthropic_tools = convert_tools_to_anthropic(tools) if tools else []
+    # OAuth wire names are part of the tools list Anthropic sees, so apply them before the
+    # thinking/replay conversion compares tools fingerprints.
+    to_wire = _oauth_wire_namer(anthropic_tools) if is_oauth else None
+    if to_wire:
+        _apply_oauth_tool_wire_names(anthropic_tools, to_wire)
+    wire_tools = [] if tool_choice == "none" else anthropic_tools
+    tools_fingerprint = tools_binding_fingerprint(wire_tools)
+    system, anthropic_messages = convert_messages_to_anthropic(
+        messages, base_url=base_url, model=model, tools_fingerprint=tools_fingerprint
+    )
     # Nous Portal routes on its own catalog ids (``anthropic/claude-opus-4.8``); normalizing would
     # make the model unresolvable there (prefix AND dots kept).
     if not _is_nous_portal_endpoint(base_url):
@@ -792,7 +809,6 @@ def build_anthropic_kwargs(
     effective_max_tokens = _resolve_anthropic_messages_max_tokens(max_tokens, model, context_length=context_length)
     if context_length and effective_max_tokens > context_length:
         effective_max_tokens = max(context_length - 1, 1)
-    to_wire = _oauth_wire_namer(anthropic_tools) if is_oauth else None
     if to_wire:
         system = _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_wire)
     kwargs: dict[str, Any] = {"model": model, "messages": anthropic_messages, "max_tokens": effective_max_tokens}

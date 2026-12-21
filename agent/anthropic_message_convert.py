@@ -5,13 +5,16 @@ scrubbing). Endpoint predicates come from ``agent/anthropic_endpoints.py`` so th
 imports the adapter (no cycle)."""
 
 import copy
+import hashlib
 import json
 import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.image_eviction_policy import images_all_within_many_image_limit, outbound_image_retire_count
-from agent.anthropic_thinking_policy import anthropic_thinking_route, route_replays_prior_thinking
+from agent.anthropic_thinking_policy import (
+    SIGNED_REPLAY_ROUTES, anthropic_thinking_route, route_replays_prior_thinking,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +23,14 @@ _CACHEABLE_TYPES = frozenset(("text", "tool_use"))
 _EMPTY_TEXT_PLACEHOLDER = "(empty)"
 _EMPTY_SCHEMA = {"type": "object", "properties": {}}
 _BEDROCK_REGION_PREFIXES = ("global.", "us.", "eu.", "apac.", "ap.", "au.", "jp.", "ca.", "sa.", "me.", "af.")
+# Stored on signed thinking blocks (in the ``reasoning_details`` JSON sidecar, so it survives
+# persistence) to remember the tools list the block was signed against. Anthropic binds a thinking
+# block's signature to the conversation prefix, tools list included: replaying it after an MCP
+# server connects/drops or a toolset switch 400s ("The block is bound to a different conversation").
+# Never sent on the wire — the replay sanitizers whitelist fields and _manage_thinking_signatures
+# pops it from every surviving thinking block.
+_TOOLS_BINDING_FP_KEY = "_anthropic_tools_binding_fp"
+_CARRIER_KEYS = ("reasoning_details", "anthropic_content_blocks", "_anthropic_content_blocks")
 
 
 def _block_type(b: Any) -> Any:
@@ -68,6 +79,130 @@ def _strip_thinking(blocks: list[Any]) -> list[Any]:
 
 def _block_ids(blocks: list[Any], btype: str, key: str) -> set:
     return {b.get(key) for b in blocks if _block_type(b) == btype}
+
+
+def tools_binding_fingerprint(tools: Any) -> str:
+    """Stable fingerprint of the provider-visible tools list a request is sent with.
+
+    Anthropic binds signed thinking blocks to the full request prefix, tools included: the same
+    stored reasoning stops verifying once an MCP server connects/drops or a skill/toolset switch
+    changes the tools list. Accepts Anthropic-format tools (``name``/``description``/``input_schema``)
+    or OpenAI-format tool definitions (``function``), ignores transport-only knobs such as
+    ``cache_control`` / ``eager_input_streaming``, and is order- and schema-sensitive.
+    """
+    canonical: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for tool in tools if isinstance(tools, list) else ():
+        if not isinstance(tool, dict):
+            continue
+        fn = tool.get("function") if isinstance(tool.get("function"), dict) else None
+        source = fn if fn is not None else tool
+        name = source.get("name")
+        if not isinstance(name, str) or not name or name in seen:
+            continue
+        seen.add(name)
+        description = source.get("description", "")
+        schema = source.get("parameters") if fn is not None else source.get("input_schema")
+        canonical.append({
+            "name": name,
+            "description": description if isinstance(description, str) else "",
+            "input_schema": schema if isinstance(schema, dict) else {},
+        })
+    blob = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def stamp_thinking_tools_fingerprint(message: Any, fingerprint: Any) -> int:
+    """Stamp each signed thinking block of ``message`` with the tools fingerprint it was minted under."""
+    if not isinstance(message, dict) or not isinstance(fingerprint, str) or not fingerprint:
+        return 0
+    stamped = 0
+    for key in _CARRIER_KEYS:
+        blocks = message.get(key)
+        if not isinstance(blocks, list):
+            continue
+        for block in blocks:
+            if (
+                isinstance(block, dict)
+                and block.get("type") in _THINKING_TYPES
+                and (block.get("signature") or block.get("data"))
+            ):
+                block[_TOOLS_BINDING_FP_KEY] = fingerprint
+                stamped += 1
+    return stamped
+
+
+def _tools_mismatch_blocks(blocks: Any, tools_fingerprint: str) -> bool:
+    for block in blocks if isinstance(blocks, list) else ():
+        if (
+            isinstance(block, dict)
+            and block.get("type") in _THINKING_TYPES
+            and (block.get("signature") or block.get("data"))
+        ):
+            stored = block.get(_TOOLS_BINDING_FP_KEY)
+            if isinstance(stored, str) and stored and stored != tools_fingerprint:
+                return True
+    return False
+
+
+def _mirrored_thinking_text(message: dict[str, Any]) -> Optional[str]:
+    _, carrier = assistant_replay_carrier(message)
+    readable = [
+        block["thinking"] for block in carrier
+        if block.get("type") == "thinking" and isinstance(block.get("thinking"), str) and block["thinking"]
+    ]
+    return "\n\n".join(readable) if readable else None
+
+
+def _drop_stale_tools_thinking(message: dict[str, Any], tools_fingerprint: str) -> int:
+    """Drop signed thinking blocks whose recorded tools fingerprint differs from the current list.
+
+    Runs on a private clone of one assistant row; the canonical history keeps its blocks and
+    metadata so switching back to the original toolset restores the exact replayable prefix.
+    """
+    mirror = _mirrored_thinking_text(message)
+    removed = 0
+    for key in _CARRIER_KEYS:
+        blocks = message.get(key)
+        if not isinstance(blocks, list):
+            continue
+        kept: list[Any] = []
+        for block in blocks:
+            if isinstance(block, dict):
+                stored = block.get(_TOOLS_BINDING_FP_KEY)
+                if (
+                    block.get("type") in _THINKING_TYPES
+                    and (block.get("signature") or block.get("data"))
+                    and isinstance(stored, str) and stored and stored != tools_fingerprint
+                ):
+                    removed += 1
+                    continue
+                if _TOOLS_BINDING_FP_KEY in block:
+                    block = {k: v for k, v in block.items() if k != _TOOLS_BINDING_FP_KEY}
+            kept.append(block)
+        if kept:
+            message[key] = kept
+        else:
+            message.pop(key, None)
+    if removed and mirror is not None:
+        from agent.redact import redact_sensitive_text
+
+        mirrors = (mirror, redact_sensitive_text(mirror), redact_sensitive_text(mirror, force=True))
+        for key in ("reasoning", "reasoning_content"):
+            if message.get(key) in mirrors:
+                message.pop(key, None)
+    return removed
+
+
+def _prepare_message_for_conversion(message: Any, tools_fingerprint: Optional[str]) -> Any:
+    """Clone an assistant row and drop its stale-tools thinking when its fingerprint no longer matches."""
+    if tools_fingerprint is None or not isinstance(message, dict):
+        return message
+    if not any(_tools_mismatch_blocks(message.get(key), tools_fingerprint) for key in _CARRIER_KEYS):
+        return message
+    clone = copy.deepcopy(message)
+    _drop_stale_tools_thinking(clone, tools_fingerprint)
+    return clone
 
 
 def _assistant_block_lists(result: list[dict[str, Any]]):
@@ -625,6 +760,7 @@ def _manage_thinking_signatures(result: list[dict[str, Any]], base_url: str | No
         for b in m["content"]:
             if _block_type(b) in _THINKING_TYPES:
                 b.pop("cache_control", None)
+                b.pop(_TOOLS_BINDING_FP_KEY, None)
         m.pop("_thinking_signature_invalidated", None)  # internal flag, never on the wire
 
 
@@ -759,21 +895,27 @@ def _convert_system_content(content: Any) -> Any:
 
 
 def convert_messages_to_anthropic(
-    messages: list[dict], base_url: str | None = None, model: str | None = None
+    messages: list[dict], base_url: str | None = None, model: str | None = None,
+    tools_fingerprint: str | None = None,
 ) -> tuple[Optional[Any], list[dict]]:
     """Convert OpenAI-format messages to Anthropic format -> ``(system, messages)``. System is
     extracted into its own param (a string, or a block list when cache_control is present).
     ``base_url``/``model`` drive thinking-signature policy — unknown third-party relays strip
     signatures (they cannot verify them); Kimi-family endpoints/models keep unsigned
-    reasoning_content-derived blocks, which Kimi requires even when empty."""
+    reasoning_content-derived blocks, which Kimi requires even when empty.
+    ``tools_fingerprint`` identifies the tools list this request sends: signed thinking blocks
+    stamped with a different fingerprint were minted under another tools list and are left out
+    (Anthropic binds signatures to the request prefix, tools included)."""
     system = None
     result: list[dict[str, Any]] = []
+    if tools_fingerprint is not None and anthropic_thinking_route(base_url, model) not in SIGNED_REPLAY_ROUTES:
+        tools_fingerprint = None
     for m in messages:
         role = m.get("role", "user")
         if role == "system":
             system = _convert_system_content(m.get("content", ""))
         elif role == "assistant":
-            result.append(_convert_assistant_message(m))
+            result.append(_convert_assistant_message(_prepare_message_for_conversion(m, tools_fingerprint)))
         elif role == "tool":
             _convert_tool_message_to_result(result, m)
         else:

@@ -166,10 +166,18 @@ class ReasoningParamsMixin:
         (``withhold_held_row``) until ``finish_text_response`` publishes it as the final. The row is
         stamped with the response's reasoning count: the replay price of its (encrypted) reasoning."""
         from agent.chat_completion_helpers import build_assistant_message
+        from agent.anthropic_message_convert import stamp_thinking_tools_fingerprint
         from agent.message_metadata import stamp_reasoning_tokens
         from agent.stream_delivery import withhold_held_row
 
         msg = build_assistant_message(self, assistant_message, finish_reason)
+        if getattr(self, "api_mode", None) == "anthropic_messages":
+            # The signed thinking blocks in this reply were minted under the tools list this
+            # request sent; replaying them under another tools list is rejected by Anthropic
+            # (block bound to a different conversation). See issue #173962.
+            stamp_thinking_tools_fingerprint(
+                msg, getattr(self, "_anthropic_tools_binding_fp", None)
+            )
         stamp_reasoning_tokens(msg, getattr(self, "_last_response_reasoning_tokens", 0))
         return withhold_held_row(self, msg)
 

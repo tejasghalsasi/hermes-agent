@@ -440,6 +440,13 @@ _PARAM_REJECTION_WORDS = ("not supported", "unsupported", "unknown", "unrecogniz
 
 # Anthropic thinking-block 400 wordings (see _provider_special_cases).
 _THINKING_MUTATION_WORDS = ("signature", "cannot be modified", "must remain as they were")
+# The block-binding variant: the signature is intact but was minted against a different request
+# prefix (tools list changed, reasoning effort pinned differently, compaction rewrote history).
+# Retrying the identical request can never clear it; the one-shot recovery drops the stale blocks
+# and retries once on the same provider, so the verdict is not retryable on its own.
+_THINKING_BINDING_MARKERS = (
+    "bound to a different conversation", "prefix_mismatch_behavior", "thinking-binding-controls",
+)
 
 
 def _is_anthropic_thinking_rejection(msg: str) -> bool:
@@ -448,6 +455,11 @@ def _is_anthropic_thinking_rejection(msg: str) -> bool:
     fallback: ``Invalid `data` in `redacted_thinking` block``). Both heal by stripping the replayed blocks."""
     return "thinking" in msg and (
         any(p in msg for p in _THINKING_MUTATION_WORDS) or ("redacted_thinking" in msg and "invalid" in msg))
+
+
+def _is_anthropic_thinking_block_binding_rejection(msg: str) -> bool:
+    """The signature is valid but bound to another conversation prefix (e.g. the tools list changed)."""
+    return "thinking" in msg and any(p in msg for p in _THINKING_BINDING_MARKERS)
 
 
 # Local MoA streaming adapter-shape bugs (see _moa_special_cases).
@@ -968,7 +980,6 @@ CONTEXT_PRESSURE_REASON_VALUES = frozenset(r.value for r in CONTEXT_PRESSURE_REA
 # ``should_fallback``: the cascade for these runs after the backoff budget, not immediately.
 RETRYABLE_CLIENT_REASONS = CONTEXT_PRESSURE_REASONS | {
     FailoverReason.rate_limit, FailoverReason.upstream_rate_limit, FailoverReason.overloaded,
-    FailoverReason.thinking_signature,
 }
 
 
@@ -1085,6 +1096,11 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     # Anthropic thinking-block 400s (signature mismatch after transcript mutation, or a sealed blob
     # the upstream cannot open). Not gated on provider — OpenRouter proxies Anthropic errors.
     if status == 400 and _is_anthropic_thinking_rejection(msg):
+        if _is_anthropic_thinking_block_binding_rejection(msg):
+            # Retrying the same request cannot fix a prefix-bound signature. The recovery drops the
+            # stale thinking blocks once; if that does not heal it, fall back instead of burning retries.
+            return _v(_R.thinking_signature, retryable=False, should_fallback=True,
+                      error_context={"thinking_block_binding": True})
         return _v(_R.thinking_signature)
     # Anthropic long-context tier gate (429 "extra usage" + "long context").
     if status == 429 and "extra usage" in msg and "long context" in msg:

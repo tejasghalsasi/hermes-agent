@@ -443,6 +443,7 @@ def _recover_format_errors(
         _retry.thinking_sig_retry_attempted = True
         from agent.anthropic_thinking_replay import remember_rejected_thinking, tracks_rejected_thinking
 
+        binding = bool((getattr(classified, "error_context", None) or {}).get("thinking_block_binding"))
         if tracks_rejected_thinking(agent):
             removed = remember_rejected_thinking(agent, api_messages)
             detail = "suppressed rejected Anthropic replay blocks"
@@ -453,6 +454,15 @@ def _recover_format_errors(
                     message.pop("reasoning_details", None)
                     removed += 1
             detail = "stripped reasoning_details"
+        if binding and not removed:
+            # A prefix-bound signature cannot be healed by resending the identical request:
+            # nothing to drop means no same-provider retry, straight to the fallback chain.
+            logger.warning(
+                "%sThinking block bound to a different conversation but no stored thinking was "
+                "found to drop; falling back instead of retrying the same request",
+                agent.log_prefix,
+            )
+            return False
         _vlines(agent, f"⚠️  Thinking block signature invalid, {detail} and retrying...")
         logger.warning(
             "%sThinking block signature recovery: %s from %d carrier/message(s) "
