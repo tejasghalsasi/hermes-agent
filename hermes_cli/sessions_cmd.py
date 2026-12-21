@@ -1419,6 +1419,24 @@ def _cmd_refresh_prompts(args, *, persistence=None):
     return 0
 
 
+def _cmd_trace(args, *, persistence=None):
+    from hermes_cli.session_trace import (
+        build_session_trace, render_session_trace_json, render_session_trace_jsonl,
+    )
+    session_id = getattr(args, "session_id", None)
+    if not session_id:
+        print("Usage: hermes sessions trace <session_id>")
+        return 1
+    trace = build_session_trace(persistence, session_id)
+    if trace is None:
+        return _not_found(session_id)
+    if getattr(args, "json", False):
+        print(render_session_trace_json(trace))
+    else:
+        sys.stdout.write(render_session_trace_jsonl(trace))
+    return 0
+
+
 def _cmd_stats(args, *, persistence=None):
     from persistence_assembly import store_location
     reader = _surface_reader(persistence)
@@ -1460,9 +1478,10 @@ _PRE_DB_HANDLERS = {
     "discard": _cmd_discard,  # a gateway control (prompt.resolve_unknown), never a direct store write
     "adopt": _cmd_adopt,  # native resumes on the owner; reads its own store read-only
 }
-_OBSERVATIONAL_DB_ACTIONS = frozenset({"list", "stats", "pinned"})
+_OBSERVATIONAL_DB_ACTIONS = frozenset({"list", "stats", "pinned", "trace"})
 _DB_HANDLERS = {
     "list": _cmd_list, "export": _cmd_export, "delete": _cmd_delete, "rename": _cmd_rename, "pinned": _cmd_pinned,
+    "trace": _cmd_trace,
     "prune": partial(_cmd_prune_or_archive, action="prune"), "pin": partial(_cmd_pin, pinning=True),
     "archive": partial(_cmd_prune_or_archive, action="archive"), "unpin": partial(_cmd_pin, pinning=False),
     "retitle-skills": _cmd_retitle_skills, "browse": _cmd_browse, "optimize": _cmd_optimize,

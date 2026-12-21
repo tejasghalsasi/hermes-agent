@@ -143,6 +143,16 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
         help="md/qmd only: after verified single-session export, delete that session (needs --yes)")
     _flag(sessions_export, "--force", help="md/qmd only: overwrite an existing export file")
 
+    sessions_trace = sessions_subparsers.add_parser(
+        "trace", help="Show one session's ordered event timeline (read-only)",
+        description="Read-only event-level trace of a session: human and assistant turns, "
+            "tool calls and results, delegate_task subagent spawns, compression summaries and "
+            "continuation boundaries, and errors. Derived from the existing session store; "
+            "writes nothing. Output is JSON Lines (a session header line, then one event per "
+            "line); --json prints one JSON document instead.")
+    sessions_trace.add_argument("session_id", help="Session ID or unique prefix")
+    add_json_flag(sessions_trace, "Print one JSON document instead of JSON Lines")
+
     sessions_delete = sessions_subparsers.add_parser("delete", help="Delete a specific session")
     sessions_delete.add_argument("session_id", help="Session ID to delete")
     add_yes_flag(sessions_delete, "Skip confirmation")
