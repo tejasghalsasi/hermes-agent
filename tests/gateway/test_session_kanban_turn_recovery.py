@@ -68,6 +68,31 @@ def test_failed_turn_retries_in_place_from_frame_carrier(tmp_path, monkeypatch):
     assert agent.authors == [{"id": "kanban:dispatcher", "name": "Kanban dispatcher", "is_bot": True}] * 2
 
 
+def test_goal_mode_turn_author_is_dispatcher_and_run_not_blocked(tmp_path, monkeypatch):
+    """A live claimed goal-mode run: the goal-mode turn is the dispatcher's too (pinned beside the
+    first and recovery turns), and the run finishes unblocked."""
+    path, context, frame = _claimed_frame(tmp_path, monkeypatch, goal_mode=True)
+    goal_turns = []
+
+    def goal_loop(*, run_turn, task_status_fn, first_response, **kw):
+        assert task_status_fn() == "running"  # the live bound claim still owns the task
+        goal_turns.append((first_response, run_turn("continue the goal")))
+
+    monkeypatch.setattr("hermes_cli.goals.run_kanban_goal_loop", goal_loop)
+    agent = _Agent([{"completed": True, "final_response": "first"},
+                    {"completed": True, "final_response": "goal done"}])
+
+    result = session_kanban.run_worker_turns(agent, frame, [])
+
+    assert goal_turns == [("first", "goal done")] and len(agent.calls) == 2
+    assert result["final_response"] == "goal done"
+    assert agent.authors == [session_kanban.KANBAN_TURN_AUTHOR] * 2
+    assert session_kanban.worker_exit_code(path, context) == 0
+    with connect_closing(path) as conn:
+        task = kb.get_task(conn, context["task_id"])
+    assert task is not None and task.status == "running"
+
+
 def test_unprovable_claim_denies_retry_and_goal_continuation(tmp_path, monkeypatch):
     path, context, frame = _claimed_frame(tmp_path, monkeypatch, expired=True, goal_mode=True)
     goal_calls = []
