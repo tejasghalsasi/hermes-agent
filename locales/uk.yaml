@@ -2984,6 +2984,8 @@ cli:
       preserved: "Збережено дерев із реальною роботою: {count}:"
       list_failed: "Не вдалося отримати список робочих дерев."
       enter_failed: "⚠ Робоче дерево створено, але не вдалося в нього перейти: {error}"
+      not_found: "Немає worktree з назвою або за шляхом '{name}'. Дивіться /worktree list."
+      switch_failed: "⚠ Не вдалося перейти до worktree {path}: {error}"
       ready: "✅ Робоче дерево готове: {path}"
       tools_in_worktree: "Термінал і файлові інструменти тепер працюють у робочому дереві."
     personality:

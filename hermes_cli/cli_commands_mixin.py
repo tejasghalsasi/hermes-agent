@@ -118,7 +118,9 @@ _BG_PROVIDER_KWARGS = {
 _WORKTREE_SUBCOMMANDS = {
     **dict.fromkeys(("prune", "gc", "clean"), "_worktree_prune"),
     **dict.fromkeys(("list", "ls"), "_worktree_list"),
-    **dict.fromkeys(("new", "add", "create"), "_worktree_new")}
+    **dict.fromkeys(("new", "add", "create"), "_worktree_new"),
+    **dict.fromkeys(("switch", "enter", "use"), "_worktree_switch"),
+    **dict.fromkeys(("back", "exit", "leave"), "_worktree_back")}
 
 # Message fields copied verbatim onto a /branch row (plus role / tool_name / api_content).
 _BRANCH_COPY_KEYS = ("content", "tool_calls", "tool_call_id", "reasoning", "reasoning_content", "reasoning_details",
@@ -811,9 +813,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
 
     # ---- /worktree ------------------------------------------------------------------------
     def _handle_worktree_command(self, cmd_original: str) -> None:
-        """Handle /worktree [new [name]|list|prune [--dry-run]] — isolated git worktrees.
+        """Handle /worktree [new [name]|switch <name>|back|list|prune [--dry-run]] — isolated git worktrees.
         ``new`` moves this session into the tree (as ``hermes -w``: kept on exit only with
-        unpushed commits); ``prune`` never deletes tracked changes, unique commits, or in-use trees."""
+        unpushed commits); ``switch`` re-enters an existing worktree (or ``main``) without
+        recreating it and ``back`` returns to the main checkout; ``prune`` never deletes tracked
+        changes, unique commits, or in-use trees."""
         import cli as _cli
         parts = cmd_original.split(None, 2)
         sub = parts[1].lower() if len(parts) > 1 else ""
@@ -899,6 +903,30 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         _cli._active_worktree = wt_info
         _pr(f"  {_t('worktree.ready', path=wt_info['path'])}",
             f"  {_t('worktree.branch', branch=wt_info['branch'])}", f"  {_t('worktree.tools_in_worktree')}")
+
+    def _worktree_switch(self, repo_root: str, rest: str) -> None:
+        import cli as _cli
+        from hermes_cli.cli_commands_worktree import resolve_worktree_target, switch_worktree, worktree_info
+        query = rest.strip()
+        if not query:
+            self._worktree_list(repo_root, "")
+            print(f"  {_t('worktree.usage')}")
+            return
+        entry = resolve_worktree_target(repo_root, query)
+        if entry is None:
+            print(f"  {_t('worktree.not_found', name=query)}")
+            return
+        wt_info = worktree_info(entry)
+        record = bool(entry.get("managed") and entry.get("branch"))
+        if not switch_worktree(self, wt_info, record=record):
+            return
+        _cli._active_worktree = None if entry.get("main") else wt_info
+        _pr(f"  {_t('worktree.ready', path=wt_info['path'])}",
+            f"  {_t('worktree.branch', branch=wt_info['branch'])}", f"  {_t('worktree.tools_in_worktree')}")
+
+    def _worktree_back(self, repo_root: str, rest: str) -> None:
+        """`/worktree back` — leave a linked tree for the repo's main checkout (reuses /worktree switch)."""
+        self._worktree_switch(repo_root, "main")
 
     # ---- /personality, /pet, /hatch -------------------------------------------------------
     def _handle_personality_command(self, cmd: str):

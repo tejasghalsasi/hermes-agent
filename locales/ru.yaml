@@ -2984,6 +2984,8 @@ cli:
       preserved: "Сохранено деревьев с реальной работой: {count}:"
       list_failed: "Не удалось получить список worktree."
       enter_failed: "⚠ Worktree создан, но войти в него не удалось: {error}"
+      not_found: "Нет worktree с именем или по пути '{name}'. Смотрите /worktree list."
+      switch_failed: "⚠ Не удалось переключиться на worktree {path}: {error}"
       ready: "✅ Worktree готов: {path}"
       tools_in_worktree: "Терминал и файловые инструменты теперь работают в worktree."
     personality:

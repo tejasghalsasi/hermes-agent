@@ -2984,6 +2984,8 @@ cli:
       preserved: "已保留 {count} 個含有實際工作的工作樹："
       list_failed: "無法列出工作樹。"
       enter_failed: "⚠ 已建立工作樹，但無法進入：{error}"
+      not_found: "沒有名為或位於 '{name}' 的 worktree。請見 /worktree list。"
+      switch_failed: "⚠ 無法切換至 worktree {path}：{error}"
       ready: "✅ 工作樹已就緒：{path}"
       tools_in_worktree: "終端機與檔案工具現在會在工作樹中運作。"
     personality:

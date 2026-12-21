@@ -2984,6 +2984,8 @@ cli:
       preserved: "تم الحفاظ على {count} شجرة تحمل عملًا حقيقيًا:"
       list_failed: "تعذّر سرد الـ worktrees."
       enter_failed: "⚠ أُنشئ الـ worktree لكن تعذّر الدخول إليه: {error}"
+      not_found: "لا يوجد worktree باسم أو في '{name}'. راجع /worktree list."
+      switch_failed: "⚠ تعذّر التبديل إلى الـ worktree {path}: {error}"
       ready: "✅ الـ worktree جاهز: {path}"
       tools_in_worktree: "تعمل أدوات الطرفية والملفات الآن داخل الـ worktree."
     personality:

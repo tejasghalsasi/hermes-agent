@@ -2984,6 +2984,8 @@ cli:
       preserved: "실제 작업이 있는 트리 {count}개를 보존했어요:"
       list_failed: "워크트리 목록을 가져올 수 없어요."
       enter_failed: "⚠ 워크트리를 만들었지만 들어갈 수 없어요: {error}"
+      not_found: "'{name}' 이름이나 위치의 worktree가 없습니다. /worktree list를 참고하세요."
+      switch_failed: "⚠ worktree {path}(으)로 전환하지 못했습니다: {error}"
       ready: "✅ 워크트리 준비 완료: {path}"
       tools_in_worktree: "이제 터미널과 파일 도구가 워크트리 안에서 동작해요."
     personality:

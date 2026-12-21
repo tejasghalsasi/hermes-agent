@@ -2984,6 +2984,8 @@ cli:
       preserved: "{count} Tree(s) mit echter Arbeit beibehalten:"
       list_failed: "Worktrees konnten nicht aufgelistet werden."
       enter_failed: "⚠ Worktree erstellt, konnte aber nicht hineinwechseln: {error}"
+      not_found: "Kein Worktree namens oder unter '{name}'. Siehe /worktree list."
+      switch_failed: "⚠ Konnte nicht zum Worktree {path} wechseln: {error}"
       ready: "✅ Worktree bereit: {path}"
       tools_in_worktree: "Terminal- und Datei-Tools arbeiten jetzt im Worktree."
     personality:

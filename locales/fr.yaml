@@ -3257,6 +3257,8 @@ cli:
       preserved: "{count} arbre(s) contenant du vrai travail conservé(s) :"
       list_failed: "Impossible de lister les worktrees."
       enter_failed: "⚠ Worktree créé mais impossible d'y entrer : {error}"
+      not_found: "Aucun worktree nommé ou situé à '{name}'. Voir /worktree list."
+      switch_failed: "⚠ Impossible de passer au worktree {path} : {error}"
       ready: "✅ Worktree prêt : {path}"
       tools_in_worktree: "Les outils terminal et fichiers opèrent maintenant dans le worktree."
     personality:

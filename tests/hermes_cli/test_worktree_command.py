@@ -219,3 +219,165 @@ def test_a_moved_session_gets_its_clean_tree_back_on_resume(repo):
     cli_mod._cleanup_worktree(cli_mod._active_worktree)  # quit: the tree is clean, so it goes
     assert not wt.exists()
     assert recreate_tui_worktree(str(wt), "local-s") == str(wt) and wt.is_dir()
+
+
+def _add_existing_worktree(repo, name="feature", branch=None):
+    """Register a pre-existing linked worktree under ``.worktrees/`` without /worktree new."""
+    wt = repo / ".worktrees" / name
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "worktree", "add", "-b", branch or f"hermes/{name}", str(wt))
+    return wt
+
+
+@requires_git
+def test_switch_moves_into_existing_worktree(repo):
+    wt = _add_existing_worktree(repo, "feature")
+    marker = wt / "marker.txt"
+    marker.write_text("keep\n")
+    out = _run(_Stub(), "/worktree switch feature")
+    assert os.path.realpath(os.getcwd()) == os.path.realpath(str(wt))
+    assert os.path.realpath(os.environ["TERMINAL_CWD"]) == os.path.realpath(str(wt))
+    assert cli_mod._active_worktree is not None
+    assert cli_mod._active_worktree["path"] == str(wt)
+    assert cli_mod._active_worktree["branch"] == "hermes/feature"
+    assert t("cli.commands.worktree.ready", path=wt) in out
+    assert t("cli.commands.worktree.branch", branch="hermes/feature") in out
+    assert t("cli.commands.worktree.tools_in_worktree") in out
+    assert marker.read_text() == "keep\n"
+
+
+@requires_git
+@pytest.mark.parametrize("query", ["feature", "hermes/feature", "PATH"])
+def test_switch_resolves_name_branch_and_path(repo, query):
+    wt = _add_existing_worktree(repo, "feature")
+    out = _run(_Stub(), "/worktree switch " + (str(wt) if query == "PATH" else query))
+    assert os.path.realpath(os.getcwd()) == os.path.realpath(str(wt))
+    assert t("cli.commands.worktree.ready", path=wt) in out
+    assert cli_mod._active_worktree is not None
+    assert cli_mod._active_worktree["path"] == str(wt)
+
+
+@requires_git
+def test_switch_back_returns_to_main_checkout(repo):
+    wt = _add_existing_worktree(repo, "feature")
+    _run(_Stub(), "/worktree switch feature")
+    assert os.path.realpath(os.getcwd()) == os.path.realpath(str(wt))
+    out = _run(_Stub(), "/worktree back")
+    assert os.path.realpath(os.getcwd()) == os.path.realpath(str(repo))
+    assert os.path.realpath(os.environ["TERMINAL_CWD"]) == os.path.realpath(str(repo))
+    assert cli_mod._active_worktree is None
+    assert t("cli.commands.worktree.ready", path=repo) in out
+    assert wt.is_dir()  # leaving keeps the tree for re-entry
+
+
+@requires_git
+def test_switch_unknown_name_reports_not_found(repo):
+    out = _run(_Stub(), "/worktree switch nope")
+    assert t("cli.commands.worktree.not_found", name="nope") in out
+    assert os.path.realpath(os.getcwd()) == os.path.realpath(str(repo))
+    assert cli_mod._active_worktree is None
+
+
+def test_switch_outside_repo(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli_mod, "_active_worktree", None)
+    out = _run(_Stub(), "/worktree switch x")
+    assert t("cli.commands.worktree.not_in_repo") in out
+
+
+@requires_git
+def test_switch_reentry_reuses_existing_worktree(repo):
+    wt = _add_existing_worktree(repo, "feature")
+    before = subprocess.run(
+        ["git", "worktree", "list", "--porcelain"], cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout
+    _run(_Stub(), "/worktree switch feature")
+    (wt / "kept.txt").write_text("still here\n")
+    _run(_Stub(), "/worktree back")
+    out = _run(_Stub(), "/worktree switch feature")
+    assert os.path.realpath(os.getcwd()) == os.path.realpath(str(wt))
+    assert (wt / "kept.txt").read_text() == "still here\n"
+    after = subprocess.run(
+        ["git", "worktree", "list", "--porcelain"], cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout
+    assert before == after
+    assert cli_mod._active_worktree is not None
+    assert cli_mod._active_worktree["branch"] == "hermes/feature"
+    assert t("cli.commands.worktree.ready", path=wt) in out
+
+
+@requires_git
+def test_switch_reenters_a_tree_created_by_new(repo):
+    _run(_Stub(), "/worktree new first")
+    wt = repo / ".worktrees" / "first"
+    assert wt.is_dir()
+    _run(_Stub(), "/worktree back")
+    assert os.path.realpath(os.getcwd()) == os.path.realpath(str(repo))
+    out = _run(_Stub(), "/worktree switch first")
+    assert os.path.realpath(os.getcwd()) == os.path.realpath(str(wt))
+    assert cli_mod._active_worktree is not None
+    assert cli_mod._active_worktree["path"] == str(wt)
+    assert cli_mod._active_worktree["branch"] == "hermes/first"
+    assert t("cli.commands.worktree.ready", path=wt) in out
+
+
+@requires_git
+def test_switch_moves_the_gateway_sessions_workspace(repo):
+    from unittest.mock import patch as _patch
+    wt = _add_existing_worktree(repo, "feature")
+    stub, client, conn = _gateway_stub()
+    try:
+        with _patch("hermes_cli.tui_worktree_resume.record_tui_worktree") as recorded:
+            out = _run(stub, "/worktree switch feature")
+    finally:
+        conn.close()
+    assert recorded.called  # a Hermes .worktrees/ tree is recorded for resume recreation
+    (params,) = [p for method, p in client.calls if method == "session.mutate"]
+    assert (params["operation"], params["payload"], params["session_id"]) == ("workspace", {"cwd": str(wt)}, "local-s")
+    assert t("cli.commands.worktree.tools_in_worktree") in out
+    assert cli_mod._active_worktree is not None
+    assert cli_mod._active_worktree["path"] == str(wt)
+
+
+@requires_git
+def test_back_moves_the_gateway_sessions_workspace_without_recording_a_tree(repo):
+    from unittest.mock import patch as _patch
+    wt = _add_existing_worktree(repo, "feature")
+    stub, client, conn = _gateway_stub()
+    try:
+        _run(stub, "/worktree switch feature")
+        client.calls.clear()
+        with _patch("hermes_cli.tui_worktree_resume.record_tui_worktree") as recorded:
+            out = _run(stub, "/worktree back")
+    finally:
+        conn.close()
+    assert not recorded.called
+    (params,) = [p for method, p in client.calls if method == "session.mutate"]
+    assert params["operation"] == "workspace"
+    assert os.path.realpath(params["payload"]["cwd"]) == os.path.realpath(str(repo))
+    assert cli_mod._active_worktree is None
+    assert t("cli.commands.worktree.ready", path=repo) in out
+    assert wt.is_dir()
+
+
+@requires_git
+def test_switch_refused_by_the_gateway_keeps_workspace_and_active_tree(repo):
+    from hermes_cli.gateway_client import GatewayRPCError
+    from tests.hermes_cli.test_gateway_session_store import snapshot
+    _add_existing_worktree(repo, "feature")
+
+    async def refuse(self, method, *, _timeout=None, **params):
+        self.calls.append((method, params))
+        if method == "session.mutate":
+            raise GatewayRPCError("session_busy")
+        return snapshot("local-s")
+    stub, _client, conn = _gateway_stub(refuse)
+    try:
+        out = _run(stub, "/worktree switch feature")
+    finally:
+        conn.close()
+    assert t("cli.commands.shared.agent_busy", command="/worktree switch") in out and "session_busy" not in out
+    assert t("cli.commands.worktree.tools_in_worktree") not in out
+    assert os.path.realpath(os.getcwd()) == os.path.realpath(str(repo))
+    assert "TERMINAL_CWD" not in os.environ and cli_mod._active_worktree is None
+    assert (repo / ".worktrees" / "feature").is_dir()

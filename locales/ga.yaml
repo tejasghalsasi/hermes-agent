@@ -2984,6 +2984,8 @@ cli:
       preserved: "Caomhnaíodh {count} crann le fíorobair:"
       list_failed: "Níorbh fhéidir na worktrees a liostáil."
       enter_failed: "⚠ Cruthaíodh an worktree ach níorbh fhéidir dul isteach ann: {error}"
+      not_found: "Níl aon worktree darb ainm ná ag '{name}'. Féach /worktree list."
+      switch_failed: "⚠ Níorbh fhéidir aistriú go dtí an worktree {path}: {error}"
       ready: "✅ Worktree réidh: {path}"
       tools_in_worktree: "Oibríonn uirlisí teirminéil agus comhad sa worktree anois."
     personality:

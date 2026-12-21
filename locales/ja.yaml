@@ -2984,6 +2984,8 @@ cli:
       preserved: "実際の作業が含まれる {count} 件のワークツリーを保持しました:"
       list_failed: "ワークツリーの一覧を取得できませんでした。"
       enter_failed: "⚠ ワークツリーを作成しましたが、移動できませんでした: {error}"
+      not_found: "'{name}' という名前または場所の worktree はありません。/worktree list を参照してください。"
+      switch_failed: "⚠ worktree {path} に切り替えられませんでした: {error}"
       ready: "✅ ワークツリーの準備ができました: {path}"
       tools_in_worktree: "ターミナルとファイルのツールは、以降ワークツリー内で動作します。"
     personality:

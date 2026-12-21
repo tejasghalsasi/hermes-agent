@@ -2984,6 +2984,8 @@ cli:
       preserved: "Gerçek iş içeren {count} ağaç korundu:"
       list_failed: "Worktree'ler listelenemedi."
       enter_failed: "⚠ Worktree oluşturuldu ancak içine girilemedi: {error}"
+      not_found: "'{name}' adında veya konumunda bir worktree yok. /worktree list komutuna bakın."
+      switch_failed: "⚠ {path} worktree'sine geçilemedi: {error}"
       ready: "✅ Worktree hazır: {path}"
       tools_in_worktree: "Terminal ve dosya araçları artık worktree içinde çalışıyor."
     personality:

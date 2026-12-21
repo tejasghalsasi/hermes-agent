@@ -1651,7 +1651,7 @@ slash:
   branch:
     description: "Branch the current session (new thread on Discord/Telegram/Slack/Matrix; --here stays here)"
   worktree:
-    description: "Show, list, create, or prune isolated git worktrees"
+    description: "Show, list, create, switch, or prune isolated git worktrees"
   compress:
     description: "Compress conversation context (add 'here [N]' to keep recent N turns; --preview shows what would happen)"
   rollback:
@@ -3071,7 +3071,7 @@ cli:
       hint_prune: "/worktree prune      — reclaim stale trees and merged branches"
       not_in_repo_note: "(not inside a git repository)"
       unknown_subcommand: "Unknown /worktree subcommand: {subcommand}"
-      usage: "Usage: /worktree [new [name] | list]"
+      usage: "Usage: /worktree [new [name] | switch <name> | back | list | prune]"
       new_requires_repo: "❌ /worktree new requires being inside a git repository."
       not_in_repo: "Not inside a git repository."
       actions_planned: "{count} action(s) planned."
@@ -3080,6 +3080,8 @@ cli:
       preserved: "Preserved {count} tree(s) with real work:"
       list_failed: "Could not list worktrees."
       enter_failed: "⚠ Created worktree but could not enter it: {error}"
+      not_found: "No worktree named or at '{name}'. See /worktree list."
+      switch_failed: "⚠ Could not switch to worktree {path}: {error}"
       ready: "✅ Worktree ready: {path}"
       tools_in_worktree: "Terminal and file tools now operate in the worktree."
     personality:

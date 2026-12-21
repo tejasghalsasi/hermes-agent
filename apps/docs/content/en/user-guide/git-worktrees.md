@@ -51,7 +51,18 @@ Hermes creates `.worktrees/my-experiment/` inside the repo (branch
 `worktree_sync: false`), and retargets the session's terminal and file tools
 into it — no restart needed. Omit the name to get a random `hermes-<id>`
 tree. `/worktree` alone shows the active tree; `/worktree list` lists all of
-them. On exit a clean, pushed tree is removed; a tree with uncommitted changes
+them.
+
+To move an existing session between checkouts, use `/worktree switch <name>`
+(a directory name under `.worktrees/`, a branch such as `hermes/my-experiment`,
+an absolute or relative path, or `main`). `/worktree switch` reuses the
+registered tree as-is — uncommitted files stay where they are and nothing is
+recreated or removed — and `/worktree back` returns to the repo's main
+checkout. Switching away from a tree created by `/worktree new` does not remove
+it; re-entering it later reuses the same checkout and branch (its usual exit
+cleanup still applies).
+
+On exit a clean, pushed tree is removed; a tree with uncommitted changes
 or unpushed commits triggers the same keep / archive / remove question as
 `hermes -w`. On a nearly full disk it refuses instead (see
 [When the disk is nearly full](#when-the-disk-is-nearly-full)); `/worktree new --anyway [name]` creates the tree regardless.
