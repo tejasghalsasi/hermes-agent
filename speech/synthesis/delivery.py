@@ -106,6 +106,15 @@ _OPUS_VOICE_ARGS = [
     "-acodec", "libopus", "-ac", "1", "-b:a", "48k", "-vbr", "on",
     "-application", "voip", "-compression_level", "10"]
 
+# Ogg-family containers used for native voice bubbles. Their consumers require Opus inside; ffmpeg's
+# default encoder for .ogg/.oga varies by build (Vorbis on 6.x, FLAC-in-Ogg on newer), and both fail.
+_OPUS_VOICE_SUFFIXES = (".ogg", ".oga")
+
+
+def _opus_args_for(output_path: str) -> list[str]:
+    """Explicit Opus encoder args for voice-bubble container targets, else ``[]`` (ffmpeg default)."""
+    return list(_OPUS_VOICE_ARGS) if output_path.lower().endswith(_OPUS_VOICE_SUFFIXES) else []
+
 
 # --- Text chunking and delivery profiles ---
 @dataclass(frozen=True)
@@ -231,16 +240,27 @@ def _wav_sidecar_path(output_path: str) -> str:
 
 def _finalize_wav_output(wav_path: str, output_path: str) -> str:
     """Move a WAV-native engine's output into the requested container: ffmpeg-convert when
-    available, else rename so the tool stays usable (misleading extension, audio plays)."""
+    available, else rename so the tool stays usable (misleading extension, audio plays).
+    Voice-bubble containers (``.ogg`` / ``.oga``) are forced to Opus; if ffmpeg can't encode
+    Opus (e.g. a build without libopus) the WAV is kept under the requested name so the
+    central container repair can deliver it honestly instead of a silent non-Opus ``.ogg``."""
     if wav_path == output_path:
         return output_path
     ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        os.rename(wav_path, output_path)
-        return output_path
-    _ffmpeg_run(ffmpeg, ["-i", wav_path, "-y", "-loglevel", "error", output_path],
-                check=True, capture=False)
-    _remove_quietly(wav_path)
+    if ffmpeg:
+        opus_args = _opus_args_for(output_path)
+        result = _ffmpeg_run(
+            ffmpeg, ["-i", wav_path, *opus_args, "-y", "-loglevel", "error", output_path],
+            capture=True)
+        if result.returncode == 0:
+            _remove_quietly(wav_path)
+            return output_path
+        stderr = (result.stderr or b"").decode("utf-8", errors="ignore")[:300]
+        if not opus_args:
+            raise RuntimeError(f"ffmpeg conversion failed: {stderr}")
+        logger.warning("ffmpeg Opus conversion to %s failed (ffmpeg build may lack libopus): %s",
+                       output_path, stderr)
+    os.rename(wav_path, output_path)
     return output_path
 
 
@@ -258,10 +278,10 @@ def _wrap_pcm_as_wav(
 
 
 def _write_wav_bytes_as(wav_bytes: bytes, output_path: str) -> str:
-    """Write in-memory WAV to *output_path*, ffmpeg-converting to its container. ``.ogg`` is forced
-    to Opus (ffmpeg's .ogg default is Vorbis, which voice bubbles reject). A failed conversion
-    raises RuntimeError; without ffmpeg the raw WAV is written under the requested name
-    (misleading extension, but the audio still plays)."""
+    """Write in-memory WAV to *output_path*, ffmpeg-converting to its container. ``.ogg`` / ``.oga``
+    are forced to Opus (ffmpeg's default Ogg encoder varies by build and voice bubbles reject
+    non-Opus). A failed conversion raises RuntimeError; without ffmpeg the raw WAV is written under
+    the requested name (misleading extension, but the audio still plays)."""
     if output_path.lower().endswith(".wav"):
         with open(output_path, "wb") as f:
             f.write(wav_bytes)
@@ -272,7 +292,7 @@ def _write_wav_bytes_as(wav_bytes: bytes, output_path: str) -> str:
     try:
         ffmpeg = shutil.which("ffmpeg")
         if ffmpeg:
-            opus = _OPUS_VOICE_ARGS if output_path.lower().endswith(".ogg") else []
+            opus = _opus_args_for(output_path)
             result = _ffmpeg_run(
                 ffmpeg, ["-i", wav_path, *opus, "-y", "-loglevel", "error", output_path])
             if result.returncode != 0:
