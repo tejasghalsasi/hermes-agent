@@ -597,3 +597,110 @@ def test_reentrant_reacquire_and_zero_window_release_does_not_resignal_stale_own
         tts_tool_lifecycle.release_tts_lease("lease-b")
     assert events == ["A:warm", ("B:warm", "old"), "A:release", ("B:warm", "new"), ("B:release", "new")]
     assert tts_tool_lifecycle._tts_owners == {}
+
+
+def test_superseded_in_flight_warm_does_not_restore_old_owner(homes, monkeypatch, timers):
+    """#157808: B/old's in-flight ``warm()`` drops both holders; the zero-window unload's A
+    release hook acquires and releases B/new under new secrets; A then acquires later still
+    inside B/old's warm.  When B/old's warm returns it was superseded by that newer B context,
+    so the later release cycle must signal only ``a:release`` and never ``b:release:old``."""
+    from agent import secret_scope as ss
+
+    _dirs, as_profile = homes
+    events: list = []
+    nested_ran = False
+
+    class PluginA:
+        def warm(self):
+            events.append("a:warm")
+
+        def release(self):
+            nonlocal nested_ran
+            events.append("a:release")
+            if not nested_ran:
+                nested_ran = True
+                with as_profile("b"):
+                    tok = ss.set_secret_scope({"B_VER": "new"})
+                    try:
+                        tts_tool_lifecycle.acquire_tts_lease("lease-b-new")
+                        tts_tool_lifecycle.release_tts_lease("lease-b-new")
+                    finally:
+                        ss.reset_secret_scope(tok)
+
+    class PluginB:
+        def __init__(self):
+            self.warm_calls = 0
+
+        def warm(self):
+            self.warm_calls += 1
+            events.append(("b:warm", ss.get_secret("B_VER")))
+            if self.warm_calls == 1:  # B/old's in-flight warm
+                tts_tool_lifecycle.release_tts_lease("lease-a")
+                tts_tool_lifecycle.release_tts_lease("lease-b")
+                with as_profile("a"):
+                    tts_tool_lifecycle.acquire_tts_lease("lease-a-later")
+
+        def release(self):
+            events.append(("b:release", ss.get_secret("B_VER")))
+
+    plugins = {"pa": PluginA(), "pb": PluginB()}
+    monkeypatch.setattr(tts_tool_lifecycle, "_lookup_plugin_provider", lambda name: plugins[name])
+    monkeypatch.setattr(
+        tts_tool, "_load_tts_config",
+        lambda: {"provider": "pa" if get_hermes_home().name == "a" else "pb", "keep_warm_seconds": 0},
+    )
+    with as_profile("a"):
+        tts_tool_lifecycle.acquire_tts_lease("lease-a")
+    with as_profile("b"):
+        tok = ss.set_secret_scope({"B_VER": "old"})
+        try:
+            tts_tool_lifecycle.acquire_tts_lease("lease-b")
+        finally:
+            ss.reset_secret_scope(tok)
+    with as_profile("a"):
+        tts_tool_lifecycle.release_tts_lease("lease-a-later")
+    assert events == [
+        "a:warm",
+        ("b:warm", "old"),
+        "a:release",
+        ("b:warm", "new"),
+        ("b:release", "new"),
+        "a:warm",
+        "a:release",
+    ]
+    assert tts_tool_lifecycle._tts_owners == {}
+
+
+def test_unsuperseded_in_flight_warm_gets_one_release_after_it_completes(monkeypatch, timers):
+    """#157808 acceptance: no newer acquisition for the home supersedes this warm; releasing the
+    last lease while it is in flight runs an unload, and when the warm finishes (on another
+    thread) it rewarmed the backend, so it is restored and released exactly once more."""
+    calls: list = []
+    warm_started, finish_warm = threading.Event(), threading.Event()
+
+    class Provider:
+        def warm(self):
+            calls.append("warm-start")
+            warm_started.set()
+            assert finish_warm.wait(5)
+            calls.append("warm-end")
+
+        def release(self):
+            calls.append("release")
+
+    monkeypatch.setattr(tts_tool_lifecycle, "_lookup_plugin_provider", lambda name: Provider())
+    monkeypatch.setattr(tts_tool, "_load_tts_config",
+                        lambda: {"provider": "custom", "keep_warm_seconds": 0})
+    worker = threading.Thread(target=tts_tool_lifecycle.acquire_tts_lease, args=("tui:voice-tts",))
+    worker.start()
+    try:
+        assert warm_started.wait(5)
+        assert tts_tool_lifecycle.release_tts_lease("tui:voice-tts") == {"leases": 0, "released": 0}
+        assert calls == ["warm-start", "release"]
+    finally:
+        finish_warm.set()
+        worker.join(5)
+    assert not worker.is_alive()
+    assert calls == ["warm-start", "release", "warm-end", "release"]
+    assert calls[calls.index("warm-end") + 1:] == ["release"]
+    assert tts_tool_lifecycle._tts_owners == {}

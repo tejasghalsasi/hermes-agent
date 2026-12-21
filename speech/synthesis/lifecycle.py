@@ -42,6 +42,11 @@ _tts_owners: dict[str, Context] = {}
 # Monotonic generation per profile home, kept past claim so an outer unload skips a home superseded
 # even by a nested acquire+zero-window release that already cleared its new ``_tts_owners`` entry.
 _tts_owner_generations: dict[str, int] = {}
+# Per-home token of the latest acquisition, also kept past claim. A warm restores its owner only
+# while it still holds its home's token: a newer acquisition (even one already consumed by a
+# nested unload) replaces the token and supersedes the older context, while a plain release of the
+# same acquisition leaves the token current so its slow warm still gets one post-completion release.
+_tts_owner_tokens: dict[str, object] = {}
 # Held across an unload's release hooks instead of the lease lock, so another thread's acquire warms
 # only once those hooks are done. Taken before the lease lock. Re-entrant: a release() hook may
 # acquire or release a lease on the same thread (warming at once); the unload then skips owners that
@@ -259,18 +264,23 @@ def acquire_tts_lease(lease: str, tts_config: Optional[dict[str, Any]] = None) -
     acquire inside the keep-warm window cancels the pending unload. The calling profile owns what
     this warms until the unload after the last release."""
     home, owner = hermes_home_key(), copy_context()
+    token = object()
     with _tts_lease_lock:
         _cancel_keep_warm_locked()
         _tts_leases.add(lease)
         _tts_owners[home] = owner
         _tts_owner_generations[home] = _keep_warm_generation
+        _tts_owner_tokens[home] = token
         holders = len(_tts_leases)
     with _tts_teardown_lock:  # another thread's running unload finishes before this warm
         pass
     result = warm_tts_provider(tts_config)
     with _tts_lease_lock:
         # An unload during the load claimed this owner, but the load left the resource up again.
-        if home not in _tts_owners:
+        # Do not put the old context back if a newer acquisition replaced this home's token (it may
+        # already have been released by a nested unload); a release of this same acquisition keeps
+        # the token and still restores so the warming work is released once when it completes.
+        if home not in _tts_owners and _tts_owner_tokens.get(home) is token:
             _tts_owners[home] = owner
             _tts_owner_generations[home] = _keep_warm_generation
         # Every holder released while the load ran: the window starts now that the model is resident.
@@ -306,3 +316,4 @@ def _reset_tts_leases_for_tests() -> None:
         _tts_leases.clear()
         _tts_owners.clear()
         _tts_owner_generations.clear()
+        _tts_owner_tokens.clear()
