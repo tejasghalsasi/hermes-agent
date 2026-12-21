@@ -250,3 +250,188 @@ def test_decompose_returns_false_when_task_not_triage(kanban_home):
     assert outcome.ok is False
 
 
+def test_decompose_duplicate_run_is_idempotent_success(kanban_home, monkeypatch):
+    """A replayed/racing duplicate `kanban decompose` on an already-decomposed
+    root must return the winner's child ids with no second aux LLM call."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="ship a feature", triage=True)
+
+    llm_payload = jsonlib.dumps({
+        "fanout": True,
+        "rationale": "test split",
+        "tasks": [{"title": "only child", "body": "do it", "assignee": "researcher", "parents": []}],
+    })
+    patches = _patch_list_profiles(["orchestrator", "researcher"])
+    for p in patches:
+        p.start()
+    try:
+        with _patch_aux_client(llm_payload):
+            first = decomp.decompose_task(tid, author="me")
+        assert first.ok, first.reason
+        assert first.child_ids
+
+        monkeypatch.setattr(
+            decomp, "_call_aux",
+            MagicMock(side_effect=AssertionError("duplicate run must not call the aux model")),
+        )
+        second = decomp.decompose_task(tid, author="me")
+    finally:
+        for p in patches:
+            p.stop()
+
+    assert second.ok is True
+    assert second.fanout is True
+    assert second.child_ids == first.child_ids
+    assert "already decomposed" in second.reason
+
+
+def test_decompose_duplicate_short_circuits_before_aux_when_re_triaged(kanban_home, monkeypatch):
+    """A decomposed root that is back in triage still carries the durable
+    event; a duplicate must not pay for an aux call just to hit the DB refusal."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="re-triaged root", triage=True)
+
+    llm_payload = jsonlib.dumps({
+        "fanout": True,
+        "rationale": "test split",
+        "tasks": [{"title": "child", "body": "do it", "assignee": "researcher", "parents": []}],
+    })
+    patches = _patch_list_profiles(["orchestrator", "researcher"])
+    for p in patches:
+        p.start()
+    try:
+        with _patch_aux_client(llm_payload):
+            first = decomp.decompose_task(tid, author="me")
+        assert first.ok, first.reason
+        with kbc.connect() as conn, kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status = 'triage' WHERE id = ?", (tid,))
+        monkeypatch.setattr(
+            decomp, "_call_aux",
+            MagicMock(side_effect=AssertionError("duplicate run must not call the aux model")),
+        )
+        second = decomp.decompose_task(tid, author="me")
+    finally:
+        for p in patches:
+            p.stop()
+
+    assert second.ok is True
+    assert second.child_ids == first.child_ids
+    assert "already decomposed" in second.reason
+
+
+def test_decompose_loser_race_maps_to_winner_child_ids(kanban_home):
+    """The losing decompose that reaches the write txn after a concurrent
+    winner committed must return the winner's ids, not a failure."""
+    from hermes_cli.kanban_db_graph import decompose_triage_task
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="raced root", triage=True)
+
+    winner_ids: list[str] = []
+
+    def fake_call_llm(**_kwargs):
+        # Commit the winner's graph while the loser is inside its aux call.
+        with kbc.connect() as wconn:
+            ids = decompose_triage_task(
+                wconn, tid, root_assignee="orchestrator",
+                children=[{
+                    "title": "winner child", "body": "from winner",
+                    "assignee": "researcher", "parents": [],
+                }],
+                author="winner",
+            )
+        assert ids
+        winner_ids.extend(ids)
+        return _fake_aux_response(jsonlib.dumps({
+            "fanout": True,
+            "rationale": "loser reply",
+            "tasks": [{
+                "title": "loser child", "body": "must not be created",
+                "assignee": "researcher", "parents": [],
+            }],
+        }))
+
+    patches = _patch_list_profiles(["orchestrator", "researcher"])
+    for p in patches:
+        p.start()
+    try:
+        with patch("agent.auxiliary_client.call_llm", side_effect=fake_call_llm), patch(
+            "hermes_cli.config.load_config_readonly", return_value={},
+        ):
+            loser = decomp.decompose_task(tid, author="loser")
+    finally:
+        for p in patches:
+            p.stop()
+
+    assert winner_ids
+    assert loser.ok is True, loser.reason
+    assert loser.child_ids == winner_ids
+    assert "already decomposed" in loser.reason
+    with kbc.connect() as conn:
+        root = kb.get_task(conn, tid)
+        tasks = kb.list_tasks(conn)
+    assert root is not None
+    assert root.status == "todo"
+    assert all(t.title != "loser child" for t in tasks)
+
+
+def test_decomposed_child_ids_reads_latest_event(kanban_home):
+    """The DB-layer helper behind the idempotent outcome: the 'decomposed'
+    event carries the committed child list (fan-out + event land atomically)."""
+    from hermes_cli.kanban_db_graph import decomposed_child_ids, decompose_triage_task
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="root", triage=True)
+        assert decomposed_child_ids(conn, tid) is None
+        child_ids = decompose_triage_task(
+            conn, tid, root_assignee="orch",
+            children=[{"title": "a", "assignee": "r"}, {"title": "b", "assignee": "r"}],
+            author="alice",
+        )
+        assert child_ids is not None
+        assert decomposed_child_ids(conn, tid) == child_ids
+
+
+def test_decompose_cli_duplicate_exits_zero_with_winner_child_ids(kanban_home, capsys):
+    """`hermes kanban decompose <id>` replay must exit 0 with ok=true and the
+    winner's child ids, not exit 1 with 'task is not in triage'."""
+    from argparse import Namespace
+    from hermes_cli import kanban as kanban_cli
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="cli duplicate", triage=True)
+
+    llm_payload = jsonlib.dumps({
+        "fanout": True,
+        "rationale": "test split",
+        "tasks": [{"title": "only child", "body": "do it", "assignee": "researcher", "parents": []}],
+    })
+    patches = _patch_list_profiles(["orchestrator", "researcher"])
+    for p in patches:
+        p.start()
+    try:
+        with _patch_aux_client(llm_payload):
+            first = decomp.decompose_task(tid, author="me")
+        assert first.ok, first.reason
+        assert first.child_ids
+        with patch.object(
+            decomp, "_call_aux",
+            side_effect=AssertionError("duplicate run must not call the aux model"),
+        ):
+            rc = kanban_cli._cmd_decompose(Namespace(
+                task_id=tid, all_triage=False, author="me", json=True, tenant=None,
+            ))
+        captured = capsys.readouterr()
+    finally:
+        for p in patches:
+            p.stop()
+
+    assert rc == 0
+    payload = jsonlib.loads(captured.out.strip().splitlines()[-1])
+    assert payload["ok"] is True
+    assert payload["child_ids"] == first.child_ids
+    assert "already decomposed" in payload["reason"]
+    assert captured.err == ""
+
+
+
