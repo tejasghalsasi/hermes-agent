@@ -1,7 +1,7 @@
 import { atom } from 'nanostores'
 
-import { persistStore } from '@/lib/persist-store'
-import { chosenBoolean, persistBoolean } from '@/lib/storage'
+import { persistentAtom } from '@/lib/persisted'
+import { provisionalPreferenceKeys } from '@/lib/storage'
 import { modeBound } from '@/store/interface-mode'
 import type { HermesConfig } from '@/types/hermes'
 
@@ -11,13 +11,13 @@ const REASONING_COLLAPSED_BY_DEFAULT_STORAGE_KEY = 'hermes.desktop.reasoning.col
  *  Simple mode rests reasoning collapsed without touching this preference. On by default: a live
  *  thought is one line in the work log ("Thinking" plus its newest line), like every tool call beside it.
  *  A client that only ever stored the old default (off) follows the new one; a user's own pick stays. */
-const $reasoningCollapsedByDefaultPref = atom(chosenBoolean(REASONING_COLLAPSED_BY_DEFAULT_STORAGE_KEY, true))
-
-persistStore(
-  $reasoningCollapsedByDefaultPref,
-  (value, options) => persistBoolean(REASONING_COLLAPSED_BY_DEFAULT_STORAGE_KEY, value, options),
-  true
-)
+// `persistentAtom`: the key is a shared preference, so a toggle in one window adopts
+// live in every other open window. `decode` keeps the `chosenBoolean` rule above: a
+// value this origin only ever wrote as its default follows the current default.
+const $reasoningCollapsedByDefaultPref = persistentAtom<boolean>(REASONING_COLLAPSED_BY_DEFAULT_STORAGE_KEY, true, {
+  decode: raw => (provisionalPreferenceKeys().has(REASONING_COLLAPSED_BY_DEFAULT_STORAGE_KEY) ? true : raw === 'true'),
+  encode: value => String(value)
+})
 
 export const $reasoningCollapsedByDefault = modeBound(
   'reasoningCollapsedByDefault',

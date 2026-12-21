@@ -92,6 +92,29 @@ export const $composerPopout = atom<ComposerPopoutState>({
 })
 export const $composerPopoutGesturesEnabled = atom(gesturesEnabledAtLoad)
 
+// The lock is a shared preference: a toggle in one window's Settings applies in
+// every other open window too. Adopt the sibling's value without writing it back
+// (the explicit setter below owns persistence).
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', event => {
+    if (event.key !== POPOUT_GESTURES_ENABLED_STORAGE_KEY) {
+      return
+    }
+
+    const next = storedBoolean(POPOUT_GESTURES_ENABLED_STORAGE_KEY, saved.poppedOut)
+
+    if (next !== $composerPopoutGesturesEnabled.get()) {
+      $composerPopoutGesturesEnabled.set(next)
+
+      // Disabling docks here too, as the local toggle does; re-enabling
+      // leaves this window's composer where it is.
+      if (!next) {
+        setComposerPoppedOut(false)
+      }
+    }
+  })
+}
+
 const persist = () => persistString(POPOUT_STORAGE_KEY, JSON.stringify($composerPopout.get()))
 
 export function setComposerPoppedOut(poppedOut: boolean) {

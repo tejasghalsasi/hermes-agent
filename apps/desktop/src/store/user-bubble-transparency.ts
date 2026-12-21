@@ -10,15 +10,18 @@
  */
 
 import { clampIntensity, TRANSLUCENCY_MAX, TRANSLUCENCY_MIN } from '@hermes/shared/translucency'
-import { atom } from 'nanostores'
 
-import { persistString, storedString } from '@/lib/storage'
+import { persistentAtom } from '@/lib/persisted'
 
 const KEY = 'hermes.desktop.user-bubble-transparency.v1'
 
-export const $userBubbleTransparency = atom<number>(
-  typeof window === 'undefined' ? TRANSLUCENCY_MIN : clampIntensity(storedString(KEY))
-)
+// `persistentAtom`, not a bare atom: the key is a shared preference, and only
+// this form adopts another window's edit live (`storage` event) — dragging the
+// lever in one window repaints every open chat, not just the writer.
+export const $userBubbleTransparency = persistentAtom<number>(KEY, TRANSLUCENCY_MIN, {
+  decode: raw => clampIntensity(raw),
+  encode: value => (value === TRANSLUCENCY_MIN ? null : String(value))
+})
 
 export function setUserBubbleTransparency(value: number): void {
   $userBubbleTransparency.set(clampIntensity(value))
@@ -32,10 +35,8 @@ if (typeof window !== 'undefined') {
     // user who never touched the lever gets byte-identical CSS to before.
     if (value === TRANSLUCENCY_MIN) {
       root.style.removeProperty('--user-bubble-keep')
-      persistString(KEY, null)
     } else {
       root.style.setProperty('--user-bubble-keep', `${TRANSLUCENCY_MAX - value}%`)
-      persistString(KEY, String(value))
     }
   })
 }

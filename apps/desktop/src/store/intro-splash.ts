@@ -1,15 +1,12 @@
-import { atom } from 'nanostores'
-
-import { persistBoolean, storedBoolean } from '@/lib/storage'
+import { Codecs, persistentAtom } from '@/lib/persisted'
 
 import { recordFeatureToggle } from './desktop-metrics'
 
 const KEY = 'hermes.desktop.intro-splash.v1'
 
 /** Whether the wordmark + tagline splash renders on an empty chat. */
-export const $introSplash = atom(storedBoolean(KEY, true))
-
-$introSplash.subscribe(on => persistBoolean(KEY, on))
+// `persistentAtom`: shared preference — a toggle in one window adopts live in every other open window.
+export const $introSplash = persistentAtom(KEY, true, Codecs.bool)
 
 export function setIntroSplash(on: boolean) {
   recordFeatureToggle('intro_splash', $introSplash.get(), on)

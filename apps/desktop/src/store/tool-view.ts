@@ -1,7 +1,6 @@
 import { atom, computed, onStop, type ReadableAtom } from 'nanostores'
 
-import { persistStore } from '@/lib/persist-store'
-import { persistBoolean, storedBoolean } from '@/lib/storage'
+import { Codecs, persistentAtom } from '@/lib/persisted'
 import { modeBound } from '@/store/interface-mode'
 
 export type ToolViewMode = 'product' | 'technical'
@@ -52,12 +51,14 @@ export function toolDrawerMessageId(id: string): string | null {
 }
 
 // Simple mode rests on product summaries, diffs folded, without touching either
-// preference.
-const $toolViewModePref = atom<ToolViewMode>(
-  storedBoolean(TOOL_VIEW_TECHNICAL_STORAGE_KEY, false) ? 'technical' : 'product'
-)
+// preference. Both keys are shared preferences, so a choice made in one
+// window's Settings adopts live in every other open window (`persistentAtom`).
+const $toolViewModePref = persistentAtom<ToolViewMode>(TOOL_VIEW_TECHNICAL_STORAGE_KEY, 'product', {
+  decode: raw => (raw === 'true' ? 'technical' : 'product'),
+  encode: mode => (mode === 'technical' ? 'true' : 'false')
+})
 
-const $hideCodeDiffsPref = atom(storedBoolean(HIDE_CODE_DIFFS_STORAGE_KEY, false))
+const $hideCodeDiffsPref = persistentAtom(HIDE_CODE_DIFFS_STORAGE_KEY, false, Codecs.bool)
 
 export const $toolViewMode = modeBound('toolViewMode', $toolViewModePref, mode => $toolViewModePref.set(mode))
 export const $hideCodeDiffs = modeBound('hideCodeDiffs', $hideCodeDiffsPref, hidden => $hideCodeDiffsPref.set(hidden))
@@ -65,16 +66,6 @@ export const $toolDisclosureStates = atom<ToolDisclosureStates>(loadToolDisclosu
 const disclosureOpenCache = new Map<string, ReadableAtom<boolean | undefined>>()
 const anyDisclosureOpenCache = new Map<string, ReadableAtom<boolean>>()
 
-persistStore(
-  $toolViewModePref,
-  (mode, options) => persistBoolean(TOOL_VIEW_TECHNICAL_STORAGE_KEY, mode === 'technical', options),
-  'product'
-)
-persistStore(
-  $hideCodeDiffsPref,
-  (hidden, options) => persistBoolean(HIDE_CODE_DIFFS_STORAGE_KEY, hidden, options),
-  false
-)
 $toolDisclosureStates.subscribe(persistToolDisclosureStates)
 
 export function setToolViewMode(mode: ToolViewMode) {
