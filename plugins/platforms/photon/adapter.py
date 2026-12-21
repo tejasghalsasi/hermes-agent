@@ -1188,8 +1188,8 @@ class PhotonAdapter(BasePlatformAdapter):
         for pid in stale:
             logger.warning("[photon] reaping orphaned sidecar (pid %d) on port %d", pid, self._sidecar_port)
             _kill(pid, signal.SIGTERM)
-        deadline = time.time() + 3.0
-        while time.time() < deadline and any(self._pid_alive(p) for p in stale):
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and any(self._pid_alive(p) for p in stale):
             await asyncio.sleep(0.1)
         for pid in stale:
             if self._pid_alive(pid):
@@ -1266,10 +1266,10 @@ class PhotonAdapter(BasePlatformAdapter):
         # Pump sidecar stderr/stdout into our logger so users see crashes.
         loop = asyncio.get_event_loop()
         self._sidecar_supervisor_task = loop.create_task(self._supervise_sidecar(self._sidecar_proc))
-        deadline = time.time() + 15.0  # wait for /healthz — up to 15s on cold start
+        deadline = time.monotonic() + 15.0  # wait for /healthz — up to 15s on cold start
         last_err: Optional[Exception] = None
         async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
-            while time.time() < deadline:
+            while time.monotonic() < deadline:
                 if self._sidecar_proc.poll() is not None:
                     _delete_runtime_record()
                     raise RuntimeError(

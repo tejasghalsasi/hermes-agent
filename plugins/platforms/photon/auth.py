@@ -321,7 +321,7 @@ def poll_for_token(
     ``access_denied``/``expired_token`` abort)."""
     _require_httpx(" device login")
     url = f"{_dashboard_host()}/api/auth/device/token"
-    deadline = time.time() + (timeout or code.expires_in or DEFAULT_POLL_TIMEOUT)
+    deadline = time.monotonic() + (timeout or code.expires_in or DEFAULT_POLL_TIMEOUT)
     sleep = interval if interval is not None else (code.interval or DEFAULT_POLL_INTERVAL)
     grant = {"grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": code.device_code,
              "client_id": client_id}
@@ -329,7 +329,7 @@ def poll_for_token(
     def _pending() -> None:
         if on_pending:
             _safe(on_pending)
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         time.sleep(sleep)
         try:
             resp = httpx.post(url, json=grant, timeout=30.0)

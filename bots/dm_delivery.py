@@ -849,10 +849,10 @@ def _wait_reply_main(reply_path: str, label: str, budget_seconds: str) -> int:
     delivery error or when the budget runs out. Stdlib only: this runs as a background process
     from any bot turn, and the sender's completion notification is exactly its stdout."""
     try:
-        deadline = time.time() + float(budget_seconds)
+        deadline = time.monotonic() + float(budget_seconds)
     except ValueError:
         return 2
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         if os.path.exists(reply_path):
             with open(reply_path, encoding="utf-8-sig") as fh:
                 d = json.load(fh)

@@ -445,8 +445,8 @@ def start(
                 "reuse_saved": True, "origin": "agent",  # only the connectors tool starts here
                 **({"env": env, "on_commit": on_commit} if env or on_commit else {})},
         daemon=True, name=f"mcp-oauth-{server_name}").start()
-    deadline = time.time() + url_timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + url_timeout
+    while time.monotonic() < deadline:
         snapshot = flow.snapshot()
         if snapshot.get("status") == "approved":
             return OAuthAttempt(auth_url="", flow=flow)  # the saved authorization still works

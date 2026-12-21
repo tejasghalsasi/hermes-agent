@@ -91,8 +91,8 @@ def start_flow(
         daemon=True, name=f"mcp-oauth-{server_name}").start()
     try:
         auth_url = None
-        deadline = time.time() + url_timeout
-        while time.time() < deadline:
+        deadline = time.monotonic() + url_timeout
+        while time.monotonic() < deadline:
             snap = flow.snapshot()
             if auth_url := snap.get("authorization_url"):
                 break

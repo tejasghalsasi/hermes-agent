@@ -182,9 +182,9 @@ class _Runner:
                                     name=f"mcp-prepare-{target.name}") for target in operation.targets]
         for thread in threads:
             thread.start()
-        deadline = time.time() + PREPARE_WAIT_SECONDS
+        deadline = time.monotonic() + PREPARE_WAIT_SECONDS
         for thread in threads:
-            thread.join(max(0.0, deadline - time.time()))
+            thread.join(max(0.0, deadline - time.monotonic()))
 
     def observe(self, operation: ConnectionOperation) -> None:
         for target in operation.targets:
@@ -323,11 +323,11 @@ def _registered_tool_names(name: str, wait_seconds: float = 30.0) -> list[str]:
     from tools.mcp.runtime import get_live_mcp_server_if_idle, reconnect_mcp_server  # health: allow PLC0415 -- avoid connectors<->mcp startup import
     from tools.registry import registry
 
-    deadline = time.time() + wait_seconds
+    deadline = time.monotonic() + wait_seconds
     woken = False
     while True:
         names = registry.get_tool_names_for_toolset(f"mcp-{name}")
-        if names or time.time() >= deadline:
+        if names or time.monotonic() >= deadline:
             return names
         connecting, server = get_live_mcp_server_if_idle(name)
         if not connecting:
