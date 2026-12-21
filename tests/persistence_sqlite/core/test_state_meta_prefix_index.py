@@ -2,10 +2,13 @@
 
 import itertools
 import random
+import sqlite3
 
 import pytest
 
-from persistence.sqlite._state.common import escape_like as _escape_like
+from persistence.sqlite._state.common import (
+    escape_like as _escape_like, key_prefix_ranges_casefold,
+)
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
 
@@ -55,3 +58,87 @@ def test_prefix_seek_returns_exactly_what_the_escaped_like_scan_did(tmp_path):
         mismatched = [p for p in prefixes if holder.list_meta_prefix(p) != like_scan(p)]
         assert mismatched == []
         assert len(holder.list_meta_prefix("a")) > 100  # many rows, several leading variants
+
+
+_GATEWAY_FAMILIES = (
+    "gateway.admission.result.v1.",
+    "gateway.terminal_identity.v1.",
+    "gateway.terminal_admission.v1.",
+    "gateway.local_policy.v1:",
+)
+
+
+def _gateway_prompt_keys():
+    prefix = "gateway.prompts.v1."
+    exact = [prefix + f"session-{i}" for i in range(20)]
+    mixed = ["Gateway.prompts.v1.session-x", "gAteway.Prompts.v1.session-y", "GATEWAY.PROMPTS.V1.session-z"]
+    return prefix, exact, mixed
+
+
+def test_gateway_prompts_prefix_ranges_cover_only_prompt_rows_in_memory():
+    prefix, exact, mixed = _gateway_prompt_keys()
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE state_meta (key TEXT PRIMARY KEY, value TEXT)")
+    family_keys = [f"{family}{i:032x}" for family in _GATEWAY_FAMILIES for i in range(250)]
+    conn.executemany(
+        "INSERT INTO state_meta(key, value) VALUES (?, ?)",
+        [(key, "x" * 40) for key in family_keys + exact + mixed],
+    )
+
+    ranges = key_prefix_ranges_casefold(prefix)
+    assert (prefix, prefix[:-1] + "/") in ranges
+    assert ("gate", "gatf") not in ranges
+    assert len(ranges) <= 16
+
+    bound_sql = " OR ".join("(key >= ? AND key < ?)" for _ in ranges)
+    bound_params = tuple(bound for pair in ranges for bound in pair)
+    inside = {row[0] for row in conn.execute("SELECT key FROM state_meta WHERE " + bound_sql, bound_params)}
+    assert inside == set(exact + mixed)
+
+    matched = [
+        row[0] for row in conn.execute(
+            f"SELECT key FROM state_meta WHERE key LIKE ? ESCAPE '\\' AND ({bound_sql})",
+            (_escape_like(prefix) + "%", *bound_params),
+        )
+    ]
+    assert sorted(matched) == sorted(exact + mixed)
+
+
+def test_gateway_prompts_list_meta_prefix_reads_only_its_rows(tmp_path, monkeypatch):
+    prefix, exact, mixed = _gateway_prompt_keys()
+    family_keys = [f"{family}{i:032x}" for family in _GATEWAY_FAMILIES for i in range(60)]
+    stored = family_keys + exact + mixed
+    values = {key: str(index) for index, key in enumerate(stored)}
+
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        holder = raw_holder(store)
+        holder._execute_write(lambda conn: conn.executemany(
+            "INSERT INTO state_meta(key, value) VALUES (?, ?)", [(key, values[key]) for key in stored]))
+        actual_read_all = holder._read_all
+        captured = []
+
+        def capture(sql, params=()):
+            captured.append((sql, params))
+            return actual_read_all(sql, params)
+
+        monkeypatch.setattr(holder, "_read_all", capture)
+        assert holder.list_meta_prefix(prefix) == [(key, values[key]) for key in exact + mixed]
+        (sql, params), = captured
+
+        assert params[0] == _escape_like(prefix) + "%"
+        bounds = params[1:]
+        ranges = list(zip(bounds[0::2], bounds[1::2]))
+        assert (prefix, prefix[:-1] + "/") in ranges
+        assert ("gate", "gatf") not in ranges
+        assert len(ranges) <= 16
+
+        bound_sql = " OR ".join("(key >= ? AND key < ?)" for _ in ranges)
+        bound_params = tuple(bound for pair in ranges for bound in pair)
+        with holder._read_ctx() as conn:
+            plan = "\n".join(row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + sql, params))
+            assert "SEARCH state_meta USING INDEX" in plan
+            assert "SCAN state_meta" not in plan
+            inside = {
+                row[0] for row in conn.execute("SELECT key FROM state_meta WHERE " + bound_sql, bound_params)
+            }
+        assert inside == set(exact + mixed)

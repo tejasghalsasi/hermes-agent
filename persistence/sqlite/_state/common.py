@@ -48,24 +48,49 @@ def key_prefix_range(prefix: str) -> tuple[str, str]:
 
 
 def key_prefix_ranges_casefold(prefix: str, limit: int = 16) -> list[tuple[str, str]]:
-    """Bound a leading segment's ASCII-case variants, a superset of LIKE matches.
+    """Bound a prefix's ASCII-case variants with tight BINARY ranges, a superset of LIKE matches.
 
-    Inspect at most 64 characters and stop before exceeding ``limit``; no boundable
-    segment means plain LIKE (``[]``). Shorter bounds remain a superset of matches.
+    The exact-case range of the whole inspected prefix is returned with one range per ASCII
+    letter whose case is swapped there and whose earlier characters match exactly: any case
+    variant either equals the prefix or first differs at one of those letters. This bounds
+    the whole prefix (not just its first four letters) within ``limit`` ranges; past the
+    budget a range anchored before the first uncovered letter absorbs the remaining variants.
+    Inspect at most 64 characters, stop before NUL and U+FFFD..U+FFFF (LIKE stops/folds
+    those), trim a trailing U+10FFFF (no successor bound) and return ``[]`` when no
+    boundable segment exists.
     """
-    variants = [""]
-    bounded = []
+    if limit < 1:
+        return []
+    inspected = ""
     for char in prefix[:64]:
         # LIKE stops at NUL and folds U+FFFE/U+FFFF to U+FFFD in its UTF-8 reader.
         if char == "\0" or "\ufffd" <= char <= "\uffff":
             break
-        choices = (char.lower(), char.upper()) if char.isascii() and char.isalpha() else (char,)
-        if len(variants) * len(choices) > limit:
-            break
-        variants = [variant + choice for variant in variants for choice in choices]
-        if char != "\U0010ffff":
-            bounded = variants
-    return [key_prefix_range(variant) for variant in bounded]
+        inspected += char
+    # A trailing U+10FFFF has no successor bound; bound the shorter prefix instead.
+    while inspected and inspected[-1] == "\U0010ffff":
+        inspected = inspected[:-1]
+    if not inspected:
+        return []
+    alpha_positions = [index for index, char in enumerate(inspected) if char.isascii() and char.isalpha()]
+    if not alpha_positions:
+        return [key_prefix_range(inspected)]
+    covered = min(len(alpha_positions), limit - 1)
+    ranges: list[tuple[str, str]] = []
+    if covered == len(alpha_positions):
+        ranges.append(key_prefix_range(inspected))
+    for position in alpha_positions[:covered]:
+        char = inspected[position]
+        swapped = char.upper() if char.islower() else char.lower()
+        ranges.append(key_prefix_range(inspected[:position] + swapped))
+    if covered < len(alpha_positions):
+        anchor = inspected[:alpha_positions[covered]]
+        while anchor and anchor[-1] == "\U0010ffff":
+            anchor = anchor[:-1]
+        if not anchor:
+            return []
+        ranges.append(key_prefix_range(anchor))
+    return ranges
 
 
 def _shape_preview(raw: Any) -> str:
