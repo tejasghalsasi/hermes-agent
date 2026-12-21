@@ -44,21 +44,27 @@ def _snapshot_compression_effect_input(messages: list, verbatim_tail: list | Non
 
 def _record_committed_attempt_effect(
     agent: Any, messages_before: list | None, messages_after: list, verbatim_tail: list | None, split_status: str,
-) -> None:
-    """Finalize effect fields from the transcript shape that crossed the commit boundary."""
+) -> tuple[int, int] | None:
+    """Finalize effect fields from the transcript shape that crossed the commit boundary.
+
+    Returns ``(messages_before, messages_after)`` counts for the committed attempt even when the context
+    engine has no effect recorder of its own (plugin engines do not write attempt telemetry)."""
     if messages_before is None:
-        return
+        return None
+    counts: tuple[int, int] | None = None
     try:
         if verbatim_tail and split_status == "not_applicable":
             from hermes_cli.partial_compress import rejoin_compressed_head_and_tail
 
             # Without a SessionDB, the manual-compression caller performs this rejoin after compress_context returns.
             messages_after = rejoin_compressed_head_and_tail(messages_after, verbatim_tail)
+        counts = (len(messages_before), len(messages_after))
         recorder = getattr(agent.context_compressor, "_record_committed_compression_effect", None)
         if callable(recorder):
             recorder(messages_before, messages_after)
     except Exception:
         logger.debug("failed to record committed compression effect", exc_info=True)
+    return counts
 
 
 def _attempt_seed(
@@ -91,6 +97,7 @@ def _emit_compression_attempt_telemetry(
     agent: Any, *, started_at: float, commit_status: str, split_status: str, failure_class: str | None = None,
     commit_started_at: float | None = None, include_last_telemetry: bool = True,
     attempt_seed: dict[str, Any] | None = None, history_rewritten: bool | None = None,
+    committed_counts: tuple[int, int] | None = None,
 ) -> None:
     """Emit one content-free JSON log line for a compression attempt.
 
@@ -98,7 +105,10 @@ def _emit_compression_attempt_telemetry(
     (pool-saturation refusals): they must not hydrate from the previous attempt's numbers.
     ``attempt_seed`` is the emitting attempt's own seed (see ``_attempt_seed``).
     ``history_rewritten`` (commit path only) says whether the returned transcript replaced the input, which
-    a split that failed after publishing the compacted history still did."""
+    a split that failed after publishing the compacted history still did.
+    ``committed_counts`` is the commit boundary's own ``(messages_before, messages_after)`` measurement.
+    It fills those two fields only when the engine wrote no telemetry for this attempt: engine-owned
+    measurements are never overwritten, and aborted attempts carry no effect counts."""
     try:
         compressor = agent.context_compressor
         telemetry = getattr(compressor, "_last_compression_telemetry", None) if include_last_telemetry else None
@@ -109,6 +119,8 @@ def _emit_compression_attempt_telemetry(
             # it back, and a newer attempt may have seeded its own: describe THIS attempt from its seed, never
             # another's numbers.
             telemetry = {**seed, "method": "none"}
+            if committed_counts is not None and commit_status == "committed":
+                telemetry["messages_before"], telemetry["messages_after"] = committed_counts
         payload = dict(telemetry)
         payload.setdefault("event", "compression_attempt")
         payload.setdefault("route", "hermes")
