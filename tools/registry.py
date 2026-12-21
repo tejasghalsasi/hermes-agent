@@ -90,6 +90,7 @@ _TOOL_MODULES: tuple[str, ...] = (
     "tools.browser_dialog_tool",
     "tools.browser_use_cli",
     "tools.browser_vault_tool",
+    "tools.change_host_tool",
     "tools.clarify_tool",
     "tools.close_terminal_tool",
     "tools.code_execution_tool",

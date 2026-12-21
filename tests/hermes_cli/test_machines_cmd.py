@@ -96,6 +96,41 @@ def test_machines_rejects_reserved_device_id_and_local_removal(monkeypatch, tmp_
     assert "cannot be removed" in json.loads(out)["error"]
 
 
+def test_machines_use_and_current_roundtrip(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _run_cli(["add", "Devbox", "ssh://alice@devbox.lan", "--no-test", "--json"], capsys)
+    _run_cli(["add", "Readonly", "ssh://ro.lan", "--no-agent", "--no-test", "--json"], capsys)
+
+    rc, out, _ = _run_cli(["use", "Devbox", "--json"], capsys)
+    assert rc == 0
+    payload = json.loads(out)
+    assert payload["default_host"] == "devbox"
+    assert payload["host"]["id"] == "devbox"
+
+    rc, out, _ = _run_cli(["current", "--json"], capsys)
+    assert rc == 0
+    payload = json.loads(out)
+    assert payload["default_host"] == "devbox"
+    assert [row["id"] for row in payload["hosts"]] == ["agent", "devbox"]
+
+    rc, out, _ = _run_cli(["list", "--json"], capsys)
+    assert rc == 0
+    payload = json.loads(out)
+    assert payload["default_host"] == "devbox"
+    by_id = {row["id"]: row for row in payload["machines"]}
+    assert by_id["devbox"]["default_host"] is True
+    assert by_id["readonly"]["default_host"] is False
+
+    rc, out, _ = _run_cli(["use", "Readonly", "--json"], capsys)
+    assert rc == 1
+    assert "agent access is off" in json.loads(out)["error"].lower()
+
+    rc, out, _ = _run_cli(["use", "agent", "--json"], capsys)
+    assert rc == 0
+    assert json.loads(out)["default_host"] == "agent"
+    assert json.loads(_run_cli(["current", "--json"], capsys)[1])["default_host"] == "agent"
+
+
 def test_probe_ssh_machine_classifies_success_and_auth_failure(monkeypatch):
     entry = {"id": "devbox", "label": "Devbox", "kind": "ssh", "host": "devbox.lan", "user": "alice"}
     monkeypatch.setattr("hermes_cli.machines_cmd.resolve_ssh_binary", lambda **_kw: "/usr/bin/ssh")

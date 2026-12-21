@@ -64,6 +64,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes login` / `logout` | **Deprecated** — use `hermes auth` instead. |
 | `hermes send` | Send a one-shot message to a configured messaging platform (Telegram, Discord, Slack, Signal, SMS, …). Useful from shell scripts, cron jobs, CI hooks, and monitoring daemons — no agent loop, no LLM. |
 | `hermes peer` | Register peer Hermes gateways on other machines and DM their agents' canonical Bot Chats (`hermes peer dm <peer>[/<agent>] "…"`). The transport behind cross-machine agent-to-agent messaging. |
+| `hermes machines` | Manage saved SSH machines (shared with Desktop and Webapp). `hermes machines use <name>` sets the default execution host for new sessions (`agent` returns to this machine); `current` shows it beside the hosts the agent can switch to with `change_host`. |
 | `hermes secrets` | Manage external secret sources (currently Bitwarden Secrets Manager) for pulling API keys at process startup instead of from `~/.hermes/.env`. |
 | `hermes migrate` | Move over from another agent (`migrate grok-bot`, `migrate claude-code`, ... or bare to detect), or rewrite `config.yaml` for retired models and deprecated settings (`migrate xai`). |
 | `hermes codex-runtime` | Noninteractive counterpart of `/model --runtime`: `migrate [--dry-run] [--json]` regenerates the Hermes-managed block in `~/.codex/config.toml` for the selected agent. See [Codex app-server runtime](../user-guide/features/codex-app-server-runtime.md#running-the-migration-from-a-script). |
@@ -609,6 +610,34 @@ cross-machine teammates without SOUL edits. See
 [Agents](../user-guide/bot-mode.md).
 
 Exit codes: `0` on success, `1` on delivery/peer failure, `2` on usage errors.
+
+## `hermes machines`
+
+```bash
+hermes machines list
+hermes machines add <name> ssh://[user@]host[:port] [--key ~/.ssh/id_ed25519] [--no-agent]
+hermes machines allow <name>    # let the agent run tools there
+hermes machines use <name>      # default execution host for new sessions
+hermes machines current         # default host + hosts the agent can switch to
+hermes machines test [name]
+hermes machines remove <name>
+```
+
+Saved machines live in the shared gateway-connections registry (`gateway-connections.json`), so an
+SSH machine added here also appears in Desktop and Webapp. With agent access enabled, the agent can
+name the machine in a tool call (`device="<id>"`) or switch to it for the rest of a session with the
+`change_host` tool. `hermes machines use <name>` persists the profile default for new sessions;
+`hermes machines use agent` returns them to this machine. `--json` is accepted by every subcommand.
+
+| Subcommand | Description |
+|--------|-------------|
+| `list` | List saved machines and the default execution host. |
+| `add <name> <target>` | Save an SSH machine (probes reachability unless `--no-test`). |
+| `allow <name>` / `deny <name>` | Enable or disable agent tool access on an SSH machine. |
+| `use <name>` | Set the default execution host (`agent` for this machine). |
+| `current` | Show the default host and every host the agent can switch to. |
+| `test [name]` | Probe one or all SSH machines. |
+| `remove <name>` | Remove a saved machine. |
 
 ## `hermes secrets`
 

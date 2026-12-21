@@ -53,6 +53,7 @@ _HERMES_CORE_TOOLS = [
     "kanban_unblock",
     "kanban_attach", "kanban_attach_url", "kanban_attachments",
     "computer_use",
+    "change_host",
     # Service-gated connector account status and authorization links.
     "manage_connections",
 ]
@@ -117,6 +118,11 @@ TOOLSETS = {
         ["computer_use"],
     ),
     "terminal": _ts("Terminal/command execution and process management tools", ["terminal", "process_manage"]),
+    "hosts": _ts(
+        "Switch the execution host for later terminal/file tool calls (this machine, the user's "
+        "computer, or a saved SSH machine)",
+        ["change_host"],
+    ),
     "skills": _ts(
         "Access, create, edit, and manage skill documents with specialized "
         "instructions and knowledge",
@@ -724,6 +730,7 @@ CONFIGURABLE_TOOLSETS = [
     ("web",             "🔍 Web Search & Scraping",    "web_search, web_extract"),
     ("browser",         "🌐 Browser Automation",       "navigate, click, type, scroll"),
     ("terminal",        "💻 Terminal & Processes",      "terminal, process"),
+    ("hosts",           "🖥️  Execution Hosts",          "change_host — switch later tool calls to this machine, the user's computer, or a saved SSH machine"),
     ("file",            "📁 File Operations",           "read, write, patch, search"),
     ("code_execution",  "⚡ Code Execution",            "execute_code"),
     ("vision",          "👁️  Vision / Image Analysis",  "vision_analyze"),

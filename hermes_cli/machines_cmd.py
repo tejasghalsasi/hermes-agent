@@ -3,6 +3,10 @@
 Writes ``<root>/gateway-connections.json`` via :mod:`hermes_cli.gateway_connections`, so machines
 added here appear in Desktop and Webapp (Settings -> Machines) and SSH machines with agent access
 enabled are available to the agent via ``device="<id>"``.
+
+``hermes machines use <name>`` persists the profile's default execution host (read by
+:func:`tools.user_device.hosts.active_host` for new sessions); ``hermes machines current`` shows it
+beside the hosts the agent can switch to.
 """
 from __future__ import annotations
 
@@ -30,6 +34,7 @@ from hermes_cli.gateway_connections_ssh_transport import (
     validate_key_path,
     validate_ssh_target,
 )
+from tools.user_device import hosts as host_state
 from tools.user_device.machines import machine_target
 
 _PROBE_SCRIPT = (
@@ -170,11 +175,13 @@ def _emit(payload: Any, *, as_json: bool, lines: list[str]) -> None:
 
 def _cmd_list(args) -> int:
     reg = store.public_registry(store.read_registry())
+    default_host = host_state.profile_default_host()
     rows = []
     lines = []
     for entry in reg["connections"]:
         is_primary = entry["id"] == reg["primary"]
         agent_exec = entry["kind"] == "ssh" and entry.get("agentExec") is True
+        is_default = entry["id"] == default_host
         rows.append({
             "id": entry["id"],
             "label": entry["label"],
@@ -182,15 +189,19 @@ def _cmd_list(args) -> int:
             "target": _format_target(entry),
             "primary": is_primary,
             "agent_exec": agent_exec,
+            "default_host": is_default,
         })
         flags = []
         if is_primary:
             flags.append("primary")
+        if is_default:
+            flags.append("default")
         if entry["kind"] == "ssh":
             flags.append("agent:on" if agent_exec else "agent:off")
         suffix = f"  [{', '.join(flags)}]" if flags else ""
         lines.append(f"{entry['id']:<18} {entry['kind']:<7} {_format_target(entry)}{suffix}")
-    _emit({"primary": reg["primary"], "machines": rows}, as_json=args.json, lines=lines)
+    _emit({"primary": reg["primary"], "default_host": default_host, "machines": rows},
+          as_json=args.json, lines=lines)
     return 0
 
 
@@ -274,6 +285,53 @@ def _cmd_test(args) -> int:
     return 0 if all(r["ok"] for r in results) else 1
 
 
+def _cmd_use(args) -> int:
+    name = str(args.name or "").strip()
+    if name.casefold() == host_state.AGENT_HOST:
+        host_state.set_profile_default_host(None)
+        _emit(
+            {"default_host": host_state.AGENT_HOST, "hosts": host_state.available_hosts()},
+            as_json=args.json,
+            lines=["Default execution host: agent (this machine)."],
+        )
+        return 0
+    entry = _resolve_entry(name)
+    if entry["kind"] != "ssh":
+        raise ConnectionStoreError(
+            f'Machine "{entry["label"]}" is {entry["kind"]}, not an SSH machine; only SSH machines '
+            "can be execution hosts.")
+    if entry.get("agentExec") is not True:
+        raise ConnectionStoreError(
+            f'Agent access is off for "{entry["label"]}". Run `hermes machines allow {entry["id"]}` first.')
+    host = host_state.resolve_host(entry["id"])
+    host_state.set_profile_default_host(host)
+    rows = host_state.available_hosts()
+    row = next((r for r in rows if r["id"] == host), {"id": host, "label": entry["label"],
+                                                      "target": _format_target(entry)})
+    _emit(
+        {"default_host": host, "host": row, "hosts": rows},
+        as_json=args.json,
+        lines=[f"Default execution host: {host} ({row['label']} — {row['target']}). "
+               "New sessions and sessions without their own change_host switch run their tools there."],
+    )
+    return 0
+
+
+def _cmd_current(args) -> int:
+    default_host = host_state.profile_default_host()
+    rows = host_state.available_hosts()
+    lines = []
+    for row in rows:
+        mark = "*" if row["id"] == default_host else " "
+        lines.append(f"{mark} {row['id']:<18} {row['kind']:<6} {row['label']} — {row['target']}")
+    if not any(row["id"] == default_host for row in rows):
+        lines.append(f"* {default_host:<18} (not available right now; sessions fall back to its tool error)")
+    lines.append("Per-session switch: the agent's change_host tool (state: "
+                 f"{host_state.state_path()}).")
+    _emit({"default_host": default_host, "hosts": rows}, as_json=args.json, lines=lines)
+    return 0
+
+
 def register_cli(parser) -> None:
     """Attach ``hermes machines`` subcommands to *parser*."""
     from hermes_cli.subcommands._shared import add_json_flag
@@ -310,6 +368,14 @@ def register_cli(parser) -> None:
     p_deny.add_argument("name", help="Machine id or label")
     add_json_flag(p_deny, "Output JSON")
 
+    p_use = subs.add_parser("use", help="Set the default execution host for new sessions")
+    p_use.add_argument("name", help="Machine id or label, or 'agent' for this machine")
+    add_json_flag(p_use, "Output JSON")
+
+    p_current = subs.add_parser("current", aliases=["status"],
+                                help="Show the default execution host and available hosts")
+    add_json_flag(p_current, "Output JSON")
+
 
 _ACTION_HANDLERS = {
     "list": _cmd_list,
@@ -321,6 +387,9 @@ _ACTION_HANDLERS = {
     "check": _cmd_test,
     "allow": lambda args: _cmd_set_agent(args, allow=True),
     "deny": lambda args: _cmd_set_agent(args, allow=False),
+    "use": _cmd_use,
+    "current": _cmd_current,
+    "status": _cmd_current,
 }
 
 

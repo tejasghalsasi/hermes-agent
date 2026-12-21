@@ -22,6 +22,7 @@ from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.registry import registry, tool_error
 from tools.terminal_tool import clear_session_cwd, record_session_cwd, register_task_env_overrides, resolve_task_overrides
 from tools.user_device.descriptor import DEVICE_TOOL_NAMES, device_tool_names
+from tools.user_device.hosts import active_host
 from tools.user_device.binding import (
     bind_machine_shell, bind_process_owner, device_env_key, register_env_route, route_for_task,
     ssh_machine_env_key, ssh_machine_shell_chain)
@@ -185,8 +186,18 @@ def _dispatch_ssh_machine(name: str, device: str, args: dict, kwargs: dict, call
 
 
 def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Callable[[Any, dict], Any]) -> Any:
-    """Run ``call(args, kwargs)`` (the registry dispatch) where *args*' ``device`` says."""
-    if not isinstance(args, dict) or "device" not in args:
+    """Run ``call(args, kwargs)`` (the registry dispatch) where *args*' ``device`` says.
+
+    A call that omits ``device`` (and names a device-capable tool) follows the session's active host
+    chosen with ``change_host`` / ``hermes machines use``; an explicit ``device`` always wins.
+    """
+    if not isinstance(args, dict):
+        return call(args, kwargs)
+    if "device" not in args and name in DEVICE_TOOL_NAMES:
+        active = active_host(session_id=kwargs.get("session_id"), task_id=kwargs.get("task_id"))
+        if active and active != "agent":
+            args = {**args, "device": active}
+    if "device" not in args:
         return call(args, kwargs)
     # Let the registry validate plugin and MCP arguments against their served schemas.
     # Built-ins only warn on unknown arguments, so keep refusing unsupported targets here.
