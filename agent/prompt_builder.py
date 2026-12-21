@@ -20,6 +20,7 @@ from hermes_constants import (
     get_hermes_home, get_scratch_dir, get_skills_dir, is_wsl, reset_hermes_home_override, set_hermes_home_override,
 )
 
+from agent.context_trust import is_project_trusted, project_identity
 from agent.model_metadata import CHARS_PER_TOKEN
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.skill_utils import (
@@ -1838,6 +1839,7 @@ def build_context_files_prompt(
     Only ONE project context type loads, first found wins: .hermes.md/HERMES.md (walk to git root) →
     AGENTS.md chain (git root → cwd) → CLAUDE.md (cwd) → .cursorrules + .cursor/rules/*.mdc (cwd). SOUL.md
     from HERMES_HOME is independent and always included unless *skip_soul* (already the identity slot).
+    With ``context_trust.require_trust`` on, project files load only from a trusted project root.
     """
     from agent.safe_worker_policy import safe_worker_enabled
     from tools.context import host_feature_enabled
@@ -1851,6 +1853,14 @@ def build_context_files_prompt(
         logger.warning(
             "skipping project-context discovery: working-directory resolution fell back to the Hermes "
             "install tree (%s) — set terminal.cwd to your project directory", cwd_path,
+        )
+        sections = []
+    elif not is_project_trusted(cwd_path):
+        root = project_identity(cwd_path)
+        logger.warning(
+            "skipping project-context discovery: %s is not a trusted project while "
+            "context_trust.require_trust is on — run `hermes context trust %s`",
+            root, root,
         )
         sections = []
     else:

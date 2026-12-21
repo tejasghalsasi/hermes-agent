@@ -1048,6 +1048,19 @@ Each context file read is also bounded by `context_file_read_timeout` (seconds, 
 context_file_read_timeout: 5.0
 ```
 
+### Project Context Trust
+
+To load project context files only from repositories you have trusted, turn on the trust gate:
+
+```yaml
+context_trust:
+  require_trust: true        # default false — load from any directory
+  trusted_project_dirs:
+    - /home/you/projects/my-app
+```
+
+Manage the list with `hermes context trust [path]`, `hermes context untrust [path]`, and `hermes context status`. A linked git worktree shares its repository's main root; nested clones and submodules need their own entry. See [Context Files → Project Trust Gate](./features/context-files.md#project-trust-gate-opt-in).
+
 ## File Read Safety
 
 Controls how much content a single `read_file` call can return. Reads that exceed the limit are rejected with an error telling the agent to use `offset` and `limit` for a smaller range. This prevents a single read of a minified JS bundle or large data file from flooding the context window.
@@ -3545,6 +3558,7 @@ Hermes uses two different context scopes:
 - **AGENTS.md** is hierarchical: if subdirectories also have AGENTS.md, all are combined.
 - Hermes automatically seeds a default `SOUL.md` if one does not already exist.
 - All loaded context files are capped at `context_file_max_chars` characters (default 20,000) with smart truncation.
+- With `context_trust.require_trust: true`, project context files (and subdirectory hints) load only from trusted project roots managed by `hermes context trust` / `untrust`; `SOUL.md` always loads. See [Context Files → Project Trust Gate](./features/context-files.md#project-trust-gate-opt-in).
 
 See also:
 - [Personality & SOUL.md](./features/personality.md)

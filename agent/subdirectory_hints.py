@@ -11,6 +11,7 @@ import shlex
 from pathlib import Path
 from typing import Dict, Any, Optional, Set
 
+from agent.context_trust import is_project_trusted
 from agent.prompt_builder import _read_text_with_timeout, _scan_context_content, _truncate_content
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 
@@ -212,6 +213,8 @@ class SubdirectoryHintTracker:
 
         if not self.enabled or safe_worker_enabled() or not host_feature_enabled("subdirectory_hints"):
             return None  # hosted: the paths name the agent's sandbox; nothing is resolved here
+        if not is_project_trusted(self.working_dir):
+            return None  # project trust gate: untrusted checkouts' hint files are not injected
         if self._home_is_working_dir:
             return None
         all_hints = [h for d in self._extract_directories(tool_name, tool_args) if (h := self._load_hints_for_directory(d))]

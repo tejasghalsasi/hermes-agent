@@ -89,6 +89,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes cloud` | List your Hermes Cloud agents and copy this computer's agents into one, beside the agents already there (`--replace` replaces the whole cloud agent instead). |
 | `hermes logs` | View, tail, and filter agent/gateway/error log files. |
 | `hermes config` | Show, edit, migrate, and query configuration files. |
+| `hermes context` | Manage the project trust gate for auto-loaded context files (`status`, `trust`, `untrust`). |
 | `hermes skin` | List, switch, and tweak display skins. |
 | `hermes console` | Open the safe Hermes command console. |
 | `hermes pairing` | Approve or revoke messaging pairing codes. |
@@ -1002,6 +1003,22 @@ A chat belongs to the project whose folder contains its working directory. A lin
 | `archive` | Archive a project (recoverable). |
 | `restore` | Restore an archived project. |
 | `bind-board` | Record a kanban board on the project and, when the board exists and the project has a primary folder, point the board's default workdir at it. Does not link the board's tasks to the project. |
+
+## `hermes context`
+
+```bash
+hermes context <status|trust|untrust>
+```
+
+Manage project trust for auto-loaded context files (`AGENTS.override.md`, `AGENTS.md`, `CLAUDE.md`, `.hermes.md` / `HERMES.md`, `.cursorrules`, `.cursor/rules/*.mdc`, and progressive subdirectory hints). With `context_trust.require_trust: true` (default `false`), those files load only from project roots in `context_trust.trusted_project_dirs`; `SOUL.md` always loads.
+
+| Subcommand | Description |
+|------------|-------------|
+| `status` (default) | Show the gate state, trusted project roots, and the context files discovered in the current project. |
+| `trust [path]` | Trust a project root (default: enclosing git checkout of cwd). A linked worktree records its repository's main root. |
+| `untrust [path]` | Revoke project-context trust for a root (default: enclosing git checkout of cwd). |
+
+Trust lives in `~/.hermes/config.yaml`, never in the checkout. Repo-local skills have a separate trust list managed by `hermes skills trust`. See [Context Files → Project Trust Gate](../user-guide/features/context-files.md#project-trust-gate-opt-in).
 
 ## `hermes webhook`
 

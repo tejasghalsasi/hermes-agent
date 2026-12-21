@@ -28,6 +28,7 @@ class CliHandlers:
     cmd_completion: Callable
     cmd_config: Callable
     cmd_console: Callable
+    cmd_context: Callable
     cmd_cron: Callable
     cmd_dashboard: Callable
     cmd_dashboard_register: Callable
@@ -317,6 +318,12 @@ def _reg_config(sp, _p, h: CliHandlers) -> None:
     build_config_parser(sp, cmd_config=h.cmd_config)
 
 
+def _reg_context(sp, _p, h: CliHandlers) -> None:
+    from hermes_cli.subcommands.context import build_context_parser
+
+    build_context_parser(sp, cmd_context=h.cmd_context)
+
+
 def _reg_skin(sp, _p, h: CliHandlers) -> None:
     from hermes_cli.subcommands.skin import build_skin_parser
 
@@ -544,6 +551,7 @@ SUBCOMMAND_ENTRIES: tuple[SubcommandEntry, ...] = (
     SubcommandEntry(("import",), _reg_import),
     SubcommandEntry(("cloud",), _reg_cloud),
     SubcommandEntry(("config",), _reg_config),
+    SubcommandEntry(("context",), _reg_context),
     SubcommandEntry(("skin",), _reg_skin),
     SubcommandEntry(("console",), _reg_console),
     SubcommandEntry(("pairing",), _reg_pairing),

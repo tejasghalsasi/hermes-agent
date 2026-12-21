@@ -119,6 +119,32 @@ Hermes is compatible with Cursor IDE's `.cursorrules` file and `.cursor/rules/*.
 
 This means your existing Cursor conventions automatically apply when using Hermes.
 
+## Project Trust Gate (opt-in)
+
+By default Hermes loads project context files from any working directory it starts in (the prompt-injection scanner and containment checks still apply). If you want a trust gate — nothing from a checkout becomes project instructions until you trust that project — turn it on and list the repos you trust:
+
+```yaml
+# ~/.hermes/config.yaml
+context_trust:
+  require_trust: true      # default false — load from any directory
+  trusted_project_dirs:
+    - /home/you/code/my-app
+```
+
+Or manage the list from the CLI:
+
+```bash
+hermes context trust              # trust the enclosing git checkout of cwd
+hermes context trust ~/my-app     # or a specific project root
+hermes context untrust            # revoke
+hermes context status             # gate state, trusted roots, this project's files
+```
+
+- **What is gated:** startup project context (`.hermes.md` / `HERMES.md`, `AGENTS.override.md` / `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.cursor/rules/*.mdc`) and the progressive subdirectory hints loaded on tool calls.
+- **What is not gated:** your own `SOUL.md` in `HERMES_HOME` always loads. Repo-local skills keep their own trust list (`hermes skills trust`). Files remain readable by file tools — this gate removes their standing as project instructions; it is not a filesystem sandbox.
+- **Trust identity:** the project root (nearest ancestor with `.git`, else the working directory). A linked git worktree maps to its repository's main worktree root, so one entry covers every worktree of that repo; a nested clone or submodule has its own git dir and must be trusted separately. Trust lives in `config.yaml` under `HERMES_HOME`, so a repository cannot trust itself.
+- **Visibility:** when the gate blocks a file, `/context` lists it as ``✗ AGENTS.md … not loaded — project is not trusted; run `hermes context trust` ``.
+
 ## How Context Files Are Loaded
 
 ### At startup (system prompt)

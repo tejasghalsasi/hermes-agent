@@ -1559,6 +1559,8 @@ cmd_webapp = _forward_command("cmd_webapp", "hermes_cli.webapp_launcher", "cmd_w
 cmd_gateway_enroll = _forward_command("cmd_gateway_enroll", "hermes_cli.gateway_enroll", "cmd_gateway_enroll", doc='Enroll a self-hosted gateway with a relay connector.')
 cmd_prompt_size = _forward_command("cmd_prompt_size", "hermes_cli.prompt_size", "cmd_prompt_size", doc='Show a byte/char breakdown of the system prompt + tool schemas.')
 cmd_pairing = _forward_command("cmd_pairing", "hermes_cli.pairing", "pairing_command")
+cmd_context = _forward_command("cmd_context", "hermes_cli.context_cmd", "context_command", forward_return=True,
+                               doc='Manage project trust for auto-loaded context files.')
 cmd_plugins = _forward_command("cmd_plugins", "hermes_cli.plugins_cmd", "plugins_command")
 cmd_mcp = _forward_command("cmd_mcp", "hermes_cli.mcp_config", "mcp_command", forward_return=True)
 
@@ -2945,7 +2947,8 @@ def _register_plugin_cli_commands(subparsers) -> None:
 def _cli_handlers() -> _CliHandlers:
     return _CliHandlers(
         cmd_acp=cmd_acp, cmd_approvals=cmd_approvals, cmd_auth=cmd_auth, cmd_backup=cmd_backup,
-        cmd_completion=cmd_completion, cmd_config=cmd_config, cmd_console=cmd_console, cmd_cron=cmd_cron,
+        cmd_completion=cmd_completion, cmd_config=cmd_config, cmd_console=cmd_console, cmd_context=cmd_context,
+        cmd_cron=cmd_cron,
         cmd_dashboard=cmd_dashboard, cmd_dashboard_register=cmd_dashboard_register, cmd_debug=cmd_debug,
         cmd_doctor=cmd_doctor, cmd_dump=cmd_dump, cmd_gateway=cmd_gateway, cmd_gateway_enroll=cmd_gateway_enroll,
         cmd_gui=cmd_gui, cmd_hooks=cmd_hooks, cmd_import=cmd_import, cmd_insights=cmd_insights,

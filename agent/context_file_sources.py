@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from agent import prompt_builder as _pb
+from agent.context_trust import is_project_trusted
 from agent.model_metadata import estimate_tokens_rough
 
 # status -> (glyph, note shown after the token count; "" = none)
@@ -32,6 +33,7 @@ _STATUS_DISPLAY = {
     "unreadable": ("✗", "not loaded — could not be read"),
     "skipped": ("✗", "not loaded — resolves outside the project or to a protected file"),
     "suppressed": ("○", "not loaded — cwd fell back to the Hermes install tree"),
+    "untrusted": ("✗", "not loaded — project is not trusted; run `hermes context trust`"),
 }
 
 
@@ -66,11 +68,13 @@ def list_context_file_sources(
 
     Same signature semantics as ``build_context_files_prompt`` (``cwd=None`` → launch dir, install-tree guard
     unless *allow_install_tree_fallback*). Keys: ``label``, ``path``, ``chars``, ``est_tokens``, ``loaded``
-    and ``status`` ∈ loaded / truncated / flagged / shadowed / blocked / empty / unreadable / skipped / suppressed.
+    and ``status`` ∈ loaded / truncated / flagged / shadowed / blocked / empty / unreadable / skipped / suppressed /
+    untrusted.
     """
     cwd_path = _pb._context_cwd_path(cwd)
     max_chars = _pb._get_context_file_max_chars(context_length)
     suppressed = cwd_path is not None and _pb._project_context_suppressed(cwd, cwd_path, allow_install_tree_fallback)
+    untrusted = cwd_path is not None and not is_project_trusted(cwd_path)
     sources: list[dict[str, Any]] = []
     winner: Optional[str] = None
     for kind, label, path, content in _pb.discover_context_files(cwd_path) if cwd_path is not None else ():
@@ -80,6 +84,8 @@ def list_context_file_sources(
             status = _empty_status(path)
         elif suppressed:
             status = "suppressed"
+        elif untrusted:
+            status = "untrusted"
         elif winner in (None, kind):
             winner = kind
             # The builder caps the rendered ``## label`` section, not the raw file.

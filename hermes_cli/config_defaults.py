@@ -504,6 +504,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Seconds to wait for a single context file read before skipping it with a warning. Guards startup
     # against network-backed filesystems (iCloud Drive, OneDrive, NFS) that can block a cold read.
     "context_file_read_timeout": 5.0,
+    # Project trust gate for auto-loaded context files (AGENTS.override.md / AGENTS.md, CLAUDE.md,
+    # .hermes.md / HERMES.md, .cursorrules + .cursor/rules/*.mdc, and the per-directory hints loaded
+    # on tool calls). false (default) = load them from any directory, as before. true = load them
+    # only from project roots listed in trusted_project_dirs (managed by `hermes context trust` /
+    # `untrust`; a linked worktree maps to its repository's main worktree root).
+    "context_trust": {
+        "require_trust": False,
+        "trusted_project_dirs": [],
+    },
     # Max chars per read_file call; larger reads are rejected with offset+limit guidance. 100K chars
     # ≈ 25–35K tokens.
     "file_read_max_chars": 100_000,
