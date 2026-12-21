@@ -117,6 +117,17 @@ For local files, a full unredacted read (including all pages of the same file ve
 |------|-------------|----------------------|
 | `image_generate` | Generate images from text prompts (text-to-image) or edit/transform an existing image (image-to-image) via the user-configured backend (FAL.ai, OpenAI, OpenAI Codex auth, xAI, Krea). Pass `image_url` to edit an image and `reference_image_urls` for style references; omit both for text-to-image. The model is user-configured and not selectable by the agent. Returns a single image URL or local path. | FAL_KEY / OPENAI_API_KEY / Codex OAuth / xAI OAuth / KREA_API_KEY |
 
+## `introspection` toolset
+
+Opt-in (off by default). The tool reports what this live process has loaded — it reads the
+in-process registries rather than starting a fresh `hermes` process, so it sees the same plugins,
+tools, skills and MCP state the current session has. Read-only; provider credentials are never
+returned (provider names only).
+
+| Tool | Description | Requires environment |
+|------|-------------|----------------------|
+| `runtime_inspect` | Inspect the live runtime. `section` selects one area: `overview` (default — counts, active model/provider, MCP server status summary, capability policy switches), `tools` (registered tool names with toolset and availability), `toolsets` (definitions, includes, resolved and available tool counts), `plugins` (discovered plugins with kind, version, enabled state, tool/hook counts and load error), `skills` (catalogued skill names and categories), `mcp` (configured MCP servers with cached status, never connecting), `providers` (active model route, configured and authenticated provider names, catalog exclusions). | — |
+
 ## `kanban` toolset
 
 Registered when the agent is either (a) spawned by the kanban dispatcher (`HERMES_KANBAN_TASK` env set) or (b) running under an agent whose config enables the `kanban` toolset. Task-scoped workers use lifecycle tools for their assigned task; orchestrator agents additionally get board-routing tools like `kanban_list` and `kanban_unblock`. See [Kanban Multi-Agent](../user-guide/features/kanban.md) for the full workflow.

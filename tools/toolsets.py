@@ -186,6 +186,10 @@ TOOLSETS = {
 
     # Scenario-specific toolsets
     "debugging": _ts("Debugging and troubleshooting toolkit", ["terminal", "process_manage"], includes=["web", "file"]),
+    "introspection": _ts(
+        "Read-only runtime introspection: loaded plugins, model/providers, tools, toolsets, skills and MCP servers",
+        ["runtime_inspect"],
+    ),
     "safe": _ts("Safe toolkit without terminal access", [], includes=["web", "vision", "image_gen"]),
 
     # Coding posture, auto-selected in a code workspace (agent/coding_context.py).
@@ -746,13 +750,14 @@ CONFIGURABLE_TOOLSETS = [
     ("discord",         "💬 Discord (read/participate)", "fetch messages, search members, create thread"),
     ("discord_admin",   "🛡️  Discord Server Admin",    "list channels/roles, pin, assign roles"),
     ("computer_use",     "🖱️  Computer Use (macOS/Windows/Linux)", "background desktop control via cua-driver"),
+    ("introspection",    "🔎 Runtime Introspection",      "runtime_inspect (loaded plugins, providers, tools, skills, MCP)"),
 ]
 
 
 # OFF by default for new installs (still in _HERMES_CORE_TOOLS; the checklist won't pre-select them). x_search
 # auto-enables when xAI creds exist; its check_fn still gates the schema. ``spotify`` and ``a2a`` are plugin
 # toolsets (catalog / bundled plugin) that stay opt-in once installed.
-_DEFAULT_OFF_TOOLSETS = {"spotify", "discord", "discord_admin", "video", "video_gen", "x_search", "a2a", "kanban"}
+_DEFAULT_OFF_TOOLSETS = {"spotify", "discord", "discord_admin", "video", "video_gen", "x_search", "a2a", "kanban", "introspection"}
 
 # Configurable for resolution (saved lists, platform bundles) but never offered to users as a toggle:
 # ``context_engine`` carries the tools of the engine chosen in ``context.engine`` and is on whenever a
