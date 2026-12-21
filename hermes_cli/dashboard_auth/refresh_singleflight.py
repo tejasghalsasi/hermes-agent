@@ -22,10 +22,14 @@ from typing import Callable, Optional
 from hermes_cli.dashboard_auth.base import DashboardAuthProvider, RefreshExpiredError, Session
 from hermes_cli.dashboard_auth.request_utils import keyed_identity, scan_session_providers
 
-# The success TTL covers the window between the winning response and the siblings' arrival
-# (a laptop waking from sleep can deliver its burst over many seconds); the failure TTL only
-# absorbs a retry storm against a token the provider has already declared dead.
-_SUCCESS_TTL = 30.0
+# The success TTL covers the window between the winning response and a later replay of the
+# token it rotated: a laptop wake delivers its burst over seconds, while a mobile client
+# resuming from background can replay the RT it still holds minutes later. Caching the
+# successor for 30 minutes keeps that replay from reaching a reuse-detecting provider, which
+# would revoke the whole chain and force a re-login. Memory stays bounded by _MAX_ENTRIES and
+# ``forget()`` drops a login's chain on logout. The failure TTL only absorbs a retry storm
+# against a token the provider has already declared dead.
+_SUCCESS_TTL = 30.0 * 60.0
 _FAILURE_TTL = 5.0
 _MAX_ENTRIES = 256
 _guard = threading.Lock()

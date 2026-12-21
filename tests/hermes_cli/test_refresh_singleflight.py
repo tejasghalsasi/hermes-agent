@@ -279,3 +279,23 @@ def test_an_unrelated_logout_keeps_a_rotating_burst_on_one_rotation():
         owner.release.set()
         assert leader.result(5) is not None and follower.result(5) is not None
     assert owner.calls == 1
+
+
+def test_a_delayed_mobile_replay_reuses_the_rotated_session(monkeypatch):
+    """A mobile client resuming minutes later replays the RT it held before suspension; the
+    gateway must answer from its rotation memory instead of presenting the spent RT to a
+    reuse-detecting provider (which would revoke the chain and force a re-login)."""
+    provider = _RotatingReuseDetectingProvider()
+    register_provider(provider)
+    now = [100.0]
+    monkeypatch.setattr(replay.time, "monotonic", lambda: now[0])
+
+    first, _ = _refresh("copied-rt")
+    assert provider.calls == 1
+    now[0] += 600.0  # ten minutes later: past the old 30 s cache window, inside a resume window
+    replayed_result = _refresh("copied-rt")
+    assert replayed_result is not None, "the delayed replay was sent to the reuse-detecting provider"
+    replayed, _ = replayed_result
+
+    assert provider.calls == 1
+    assert replayed.refresh_token == first.refresh_token
