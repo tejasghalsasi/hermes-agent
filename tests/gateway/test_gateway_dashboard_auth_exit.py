@@ -115,3 +115,65 @@ def test_plugin_loading_that_never_finished_keeps_the_restartable_exit(
 
     assert code == 1
     assert "plugin loading has not finished" in err
+
+
+@pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("key", ["locked_signin", "auth/locked_signin"])
+def test_a_plugin_directory_discovery_could_not_read_keeps_the_restartable_exit(
+        monkeypatch, capsys, gated_without_provider, key):
+    """Discovery skips an unreadable plugin directory and still finishes: a provider in it was never
+    seen, so the refusal is not the configuration's verdict (#162096). A category leaf
+    (``auth/locked_signin``) sits at the depth cap, where a manifest probe that reads "missing" would
+    drop it without a word."""
+    import os
+
+    from hermes_cli.plugins import discover_plugins
+    from hermes_constants import get_hermes_home
+
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root bypasses directory permission checks")
+    home = get_hermes_home()
+    locked = home / "plugins" / key
+    locked.mkdir(parents=True)
+    leaf = key.rsplit("/", 1)[-1]
+    (locked / "plugin.yaml").write_text(f"name: {leaf}\nversion: 0.1.0\n", encoding="utf-8")
+    (locked / "__init__.py").write_text("def register(ctx):\n    pass\n", encoding="utf-8")
+    with (home / "config.yaml").open("a", encoding="utf-8") as config:
+        config.write(f"plugins:\n  enabled: [{key}]\n")
+    locked.chmod(0o000)
+    try:
+        discover_plugins(force=True)
+    finally:
+        locked.chmod(0o700)
+
+    code, err = _run_gateway_through_the_listener(monkeypatch, capsys)
+
+    assert code == 1, "a directory discovery could not read may hold a provider the next start finds"
+    assert f"plugin directory {locked} could not be read" in err
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_an_unreadable_config_during_discovery_keeps_the_restartable_exit(
+        monkeypatch, capsys, gated_without_provider):
+    """A config.yaml that cannot be read during discovery hides plugins.enabled; the gate must treat
+    the sweep as unknown and retry instead of parking the service (#162096)."""
+    import os
+
+    from hermes_cli.plugins import discover_plugins
+    from hermes_constants import get_hermes_home
+
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root bypasses file permission checks")
+    home = get_hermes_home()
+    discover_plugins(force=True)  # cache the valid config so the refusal still sees public_url
+    config_path = home / "config.yaml"
+    config_path.chmod(0o000)
+    try:
+        discover_plugins(force=True)
+    finally:
+        config_path.chmod(0o600)
+
+    code, err = _run_gateway_through_the_listener(monkeypatch, capsys)
+
+    assert code == 1, "a config read error may clear on the next start"
+    assert "plugin discovery: config.yaml could not be read" in err

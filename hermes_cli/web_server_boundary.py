@@ -35,8 +35,8 @@ class DashboardAuthRefusal(SystemExit):
     listener reports it as its fallback reason. The type lets both the gateway
     (``gateway.run_bootstrap``) and the standalone dashboard (``main_dashboard``) leave with
     ``exit_status``: EX_CONFIG when the configuration decided it, 1 (restarted) when
-    ``retryable``, i.e. a plugin that could register a provider failed to load or plugin loading
-    had not finished.
+    ``retryable``, i.e. a plugin that could register a provider failed to load, plugin discovery hit a
+    read error that may have hidden one, or plugin loading had not finished.
     """
 
     def __init__(self, message: str, *, retryable: bool = False):

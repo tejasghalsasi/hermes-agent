@@ -40,7 +40,8 @@ from hermes_cli.relay_plugin_cutover import RELAY_PLUGINS_CONFIG_ENV, legacy_rel
 # Sibling modules' names are re-exported here (origin) so plugins and tests keep one import path.
 from hermes_cli.plugins_manifest import (
     _CONFIG_SCHEMA_TYPES, SUPPORTED_MANIFEST_VERSION, PluginManifest, _portable_data_namespace,
-    manifest_key, parse_manifest_file, resolve_module_origin, resolve_plugin_load_order, validate_config_schema,
+    manifest_key, parse_manifest_file, record_discovery_read_errors, resolve_module_origin,
+    resolve_plugin_load_order, validate_config_schema,
 )
 from hermes_cli.plugins_discovery import (
     ENTRY_POINTS_GROUP, _get_disabled_plugins, _get_enabled_plugins, collect_directory_manifests,
@@ -303,6 +304,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # The plugin tree the last sweep ran against (``plugin_tree_signature`` under ``owner_home``); None
         # before the first.
         self.tree_signature: Optional[tuple] = None
+        # What the last sweep could not read (a plugin directory, config.yaml): it may have missed plugins.
+        self.discovery_read_errors: tuple[str, ...] = ()
         # True once a discovery re-applied plugin secret sources for this home: the per-home snapshot and
         # the installed scope may then hold plugin-supplied names, and a later discovery that finds NO
         # enabled plugin source (plugin removed / disabled) must still reconcile once to drop them.
@@ -620,6 +623,12 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
 
     def _discover_and_load_inner(self) -> None:
         """The actual discovery sweep — see :meth:`discover_and_load`."""
+        self.discovery_read_errors = ()
+        with record_discovery_read_errors() as read_errors:
+            self._discover_and_load_manifests()
+        self.discovery_read_errors = tuple(read_errors)
+
+    def _discover_and_load_manifests(self) -> None:
         manifests: list[PluginManifest] = self._collect_directory_manifests()
         # Entry points are separate from the directory scan: the startup MCP probe must not import
         # or register them.
@@ -1255,6 +1264,15 @@ def failed_plugin_loads_nowait() -> Optional[list[LoadedPlugin]]:
     failed: list[LoadedPlugin] = []
     loaded = _loaded_registry_nowait(lambda manager: failed.extend(manager.failed_loads()) or True)
     return failed if loaded else None
+
+
+def discovery_read_errors_nowait() -> Optional[tuple[str, ...]]:
+    """What the last finished sweep of this home could not read (so it may have missed plugins); None
+    while that is unknown, as for :func:`failed_plugin_loads_nowait`. Safe on an event loop."""
+    errors: list[str] = []
+    loaded = _loaded_registry_nowait(
+        lambda manager: errors.extend(getattr(manager, "discovery_read_errors", ())) or True)
+    return tuple(errors) if loaded else None
 
 
 def iter_hook_callbacks(hook_name: str) -> tuple[Callable, ...]:

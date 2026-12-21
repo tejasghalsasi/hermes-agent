@@ -1024,19 +1024,20 @@ def _no_auth_provider_message(host: str) -> str:
 
 def _sign_in_plugin_load_gaps() -> list[str]:
     """Why a sign-in provider may be missing for a reason a restart can clear: each failed load of a plugin
-    that could register one (any non-bundled plugin; bundled ones only under ``dashboard_auth/``), or
-    plugin loading not finished in this process. Empty when the registry is the configuration's verdict."""
+    that could register one (any non-bundled plugin; bundled ones only under ``dashboard_auth/``), each
+    discovery read error that may have hidden a plugin directory or config.yaml (#162096), or plugin
+    loading not finished in this process. Empty when the registry is the configuration's verdict."""
     from agent.redact import redact_sensitive_text
-    from hermes_cli.plugins import failed_plugin_loads_nowait
+    from hermes_cli.plugins import discovery_read_errors_nowait, failed_plugin_loads_nowait
     from hermes_cli.plugins_manifest import manifest_key
 
-    failed = failed_plugin_loads_nowait()
-    if failed is None:
+    failed, read_errors = failed_plugin_loads_nowait(), discovery_read_errors_nowait()
+    if failed is None or read_errors is None:
         return ["plugin loading has not finished in this process"]
-    return [redact_sensitive_text(f"{p.manifest.name} failed to load: {p.error or '(no error message)'}",
-                                  force=True, redact_url_credentials=True)
-            for p in failed
+    gaps = [f"{p.manifest.name} failed to load: {p.error or '(no error message)'}" for p in failed
             if p.manifest.source != "bundled" or manifest_key(p.manifest).startswith("dashboard_auth/")]
+    gaps.extend(f"plugin discovery: {error}" for error in read_errors)
+    return [redact_sensitive_text(gap, force=True, redact_url_credentials=True) for gap in gaps]
 
 
 def _configure_auth_gate(
