@@ -990,6 +990,9 @@ class TurnController {
     const took = duration ?? fallbackDuration
 
     const lines = toolTrailLines(done, name, labels, summary || '', resultText || '', took)
+      // The answered-card path already persisted this tool's trail row (persistedToolLabels);
+      // the later tool.complete must not render the same call a second time (#121267).
+      .filter(line => !this.persistedToolLabels.has(label) || !sameToolTrailGroup(label, line))
 
     this.activeTools = this.activeTools.filter(tool => tool.id !== toolId)
 

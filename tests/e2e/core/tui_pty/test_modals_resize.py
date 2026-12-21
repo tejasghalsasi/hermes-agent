@@ -47,10 +47,7 @@ CELLS = [
 ]
 # cell -> (regex on the bug's own failure message, "#<issue> <symptom>"): XFAILs only while the cell
 # fails exactly that way, passes once the fix lands, and any other failure stays red.
-KNOWN: dict[str, tuple[str, str]] = {
-    "clarify_tool_call_rendered_once": (r"clarify tool call rendered [2-9]x",
-                                        "#121267 answering clarify renders its tool call twice"),
-}
+KNOWN: dict[str, tuple[str, str]] = {}
 
 
 def _tool_results(llm: FakeLLMServer) -> list[str]:
@@ -117,7 +114,7 @@ def _scenario(root, victim) -> object:
         answer = json.loads(results[0])["responses"][0]["user_response"] if results else None
         cells.add("clarify_answer_reaches_tool", "" if answer == "blue" else f"tool result {results[:1]}")
         tui.wait_quiet(1.0)
-        n = tui.text().count(f'Clarify("{QUESTION}")')
+        n = tui.text().count('Clarify(')
         cells.add("clarify_tool_call_rendered_once", "" if n == 1 else f"clarify tool call rendered {n}x",
                   tui.dump())
         # The answer is the tool's result, never a persisted user message (the TUI echoes it as a
