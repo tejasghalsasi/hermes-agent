@@ -107,6 +107,26 @@ def _cua_driver_supports_no_overlay(driver_cmd: str) -> bool:
     except Exception:
         return False
 
+def manifest_mcp_invocation(manifest: Optional[dict[str, Any]],
+                            driver_cmd: str = _CUA_DRIVER_DEFAULT_CMD) -> Optional[tuple[str, list[str]]]:
+    """``(command, args)`` from a driver manifest's ``mcp_invocation``, or None when the manifest does not carry a
+    valid launch command. Shared by the gateway probe and the sandbox probe so both read the same contract.
+
+    Translate a Windows ``C:\\...`` command for WSL BEFORE the separator check (backslash is not a separator on
+    POSIX). A generic ``cua-driver`` name would lose the resolved user-local path under a GUI's thin PATH, so only
+    a concrete (path-bearing) command replaces the one we verified — and THAT binary is probed for `--no-overlay`,
+    not the system one.
+    """
+    invocation = manifest.get("mcp_invocation") if isinstance(manifest, dict) else None
+    args = _valid_mcp_args(invocation)
+    if args is None:
+        return None
+    command = invocation.get("command") if isinstance(invocation, dict) else None
+    command = _wsl_windows_path_to_posix(command) if isinstance(command, str) and command else ""
+    command = command if command and _has_path_separator(command) else driver_cmd
+    return command, list(args)
+
+
 def _resolve_mcp_invocation(driver_cmd: str, *, timeout: float = 6.0) -> tuple[str, list[str]]:
     """``(command, args)`` that spawn cua-driver's stdio MCP server, asked of the driver itself via ``cua-driver
     manifest`` (``mcp_invocation``) so a subcommand rename keeps working. Falls back to ``(driver_cmd, ["mcp"])``
@@ -123,16 +143,8 @@ def _resolve_mcp_invocation(driver_cmd: str, *, timeout: float = 6.0) -> tuple[s
     callers should fall back to the no-overlay invocation on spawn failure.
     """
     manifest = _driver_json(driver_cmd, "manifest", timeout=timeout) or {}
-    invocation = manifest.get("mcp_invocation")
-    args = _valid_mcp_args(invocation)
-    command = invocation.get("command") if args is not None and isinstance(invocation, dict) else None
-    args = list(_CUA_DRIVER_ARGS) if args is None else args
-    # Translate a Windows ``C:\...`` command for WSL BEFORE the separator check (backslash is not a separator on
-    # POSIX). A generic ``cua-driver`` name would lose the resolved user-local path under a GUI's thin PATH, so only
-    # a concrete (path-bearing) command replaces the one we verified — and THAT binary is probed for `--no-overlay`,
-    # not the system one.
-    command = _wsl_windows_path_to_posix(command) if isinstance(command, str) and command else ""
-    command = command if command and _has_path_separator(command) else driver_cmd
+    resolved = manifest_mcp_invocation(manifest, driver_cmd)
+    command, args = resolved if resolved is not None else (driver_cmd, list(_CUA_DRIVER_ARGS))
     return command, _mcp_args_with_overlay_flag(args, driver_cmd=command)
 
 def _manifest_contract_reason(manifest: Optional[dict[str, Any]]) -> str:

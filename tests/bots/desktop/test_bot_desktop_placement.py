@@ -71,6 +71,8 @@ def test_sandbox_rfb_and_cua_ride_the_exec_prefix(monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: spawned.append(argv) or _P())
     from bots.desktop import sandbox_host
     monkeypatch.setattr(sandbox_host, "_user_for", lambda e: "pn")
+    monkeypatch.setattr(sandbox_host, "_sandbox_driver_manifest", lambda e, published: {})
+    monkeypatch.setattr(sandbox_host, "_sandbox_driver_version", lambda e, published: None)
     sandbox_host.open_rfb_stream(env, "p1")
     assert spawned[0][:6] == ["docker", "exec", "-i", "-u", "pn", "c0ffee"]
     assert "rfb.sock" in spawned[0][-1] and "python3" in spawned[0][-1]
@@ -197,6 +199,8 @@ def test_terminal_placement_starts_the_sandbox_screen_instead_of_running_on_the_
 
     from bots.desktop import sandbox_host
     monkeypatch.setattr(sandbox_host, "_user_for", lambda e: "pn")
+    monkeypatch.setattr(sandbox_host, "_sandbox_driver_manifest", lambda e, published: {})
+    monkeypatch.setattr(sandbox_host, "_sandbox_driver_version", lambda e, published: None)
     monkeypatch.setattr(streams, "exec_prefix", lambda e, *, user=None, interactive=True:
                         ["docker", "exec", "-i", "-u", user, e._container_id])
     (command, args), child_env = cb.sandbox_mcp_invocation()

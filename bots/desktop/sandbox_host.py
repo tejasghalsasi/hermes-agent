@@ -353,10 +353,75 @@ def open_rfb_stream(env: Any, profile: str) -> subprocess.Popen:
     return streams.open_stream(env, ["python3", "-c", _RELAY, f"{rdir}/rfb.sock"], user=_user_for(env))
 
 
+_CUA_DRIVER_MCP_ARGS = ["mcp"]
+_CUA_DRIVER_LEGACY_MCP_ARGS = ["mcp", "--legacy-mcp"]
+_CUA_DRIVER_LEGACY_MCP_MIN = (0, 77, 0)
+_CUA_MANIFEST_TIMEOUT = 6.0
+
+
+def _sandbox_driver_manifest(env: Any, published: dict[str, str]) -> dict[str, Any]:
+    """``cua-driver manifest`` parsed inside ``env``; ``{}`` on any discovery failure (older drivers have no
+    ``manifest`` verb, and a sandbox probe must never stop the MCP from starting)."""
+    try:
+        proc = streams.run_in(env, ["cua-driver", "manifest"], child_env=published, user=_user_for(env),
+                              timeout=_CUA_MANIFEST_TIMEOUT, stdin=b"")  # EOF: older drivers may read stdin on an unknown verb
+    except (OSError, subprocess.SubprocessError, RuntimeError):
+        return {}
+    if proc.returncode != 0:
+        return {}
+    try:
+        data = json.loads(proc.stdout.decode("utf-8", "replace").strip())
+    except (ValueError, TypeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _sandbox_driver_version(env: Any, published: dict[str, str]) -> Optional[tuple[int, int, int]]:
+    """``(major, minor, patch)`` from ``cua-driver --version`` inside ``env``, or None when unavailable."""
+    try:
+        proc = streams.run_in(env, ["cua-driver", "--version"], child_env=published, user=_user_for(env),
+                              timeout=_CUA_MANIFEST_TIMEOUT, stdin=b"")
+    except (OSError, subprocess.SubprocessError, RuntimeError):
+        return None
+    if proc.returncode != 0:
+        return None
+    match = re.search(r"(\d+)\.(\d+)\.(\d+)", proc.stdout.decode("utf-8", "replace"))
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3))) if match else None
+
+
+def _sandbox_manifest_version(manifest: dict[str, Any]) -> Optional[tuple[int, int, int]]:
+    match = re.search(r"(\d+)\.(\d+)\.(\d+)", str(manifest.get("binary_version") or ""))
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3))) if match else None
+
+
+def _sandbox_mcp_command_args(env: Any, published: dict[str, str]) -> tuple[str, list[str]]:
+    """``(command, args)`` for cua-driver's MCP server inside ``env``, resolved from ``cua-driver manifest`` the
+    same way the gateway path does. Falls back to the old ``cua-driver mcp`` for pre-manifest drivers, or to
+    ``mcp --legacy-mcp`` when the driver reports 0.77.0+ but its manifest could not be read."""
+    manifest = _sandbox_driver_manifest(env, published)
+    try:
+        from tools.computer_use.cua_backend_driver import manifest_mcp_invocation
+        resolved = manifest_mcp_invocation(manifest, "cua-driver")
+    except Exception:  # pragma: no cover - import failure falls through to the version fallback
+        logger.debug("sandbox cua-driver manifest parser unavailable", exc_info=True)
+        resolved = None
+    if resolved is not None:
+        return resolved
+    version = _sandbox_manifest_version(manifest) or _sandbox_driver_version(env, published)
+    args = list(_CUA_DRIVER_LEGACY_MCP_ARGS if version and version >= _CUA_DRIVER_LEGACY_MCP_MIN
+                else _CUA_DRIVER_MCP_ARGS)
+    return "cua-driver", args
+
+
 def cua_mcp_invocation(env: Any, profile: str, published: dict[str, str]) -> tuple[str, list[str]]:
-    """``(command, args)`` for ``StdioServerParameters``: the backend's exec prefix running ``cua-driver mcp`` on
-    the sandbox display."""
-    argv = streams.remote_command(env, ["cua-driver", "mcp", "--no-overlay"], child_env=published,
+    """``(command, args)`` for ``StdioServerParameters``: the backend's exec prefix running the sandbox driver's
+    MCP server on the sandbox display. The MCP args come from the sandbox driver's own manifest (so cua-driver
+    0.77.0+ gets ``--legacy-mcp`` and keeps the full 66-tool list); pre-manifest drivers keep ``mcp``."""
+    command, args = _sandbox_mcp_command_args(env, published)
+    args = list(args)
+    if "--no-overlay" not in args:
+        args.append("--no-overlay")
+    argv = streams.remote_command(env, [command, *args], child_env=published,
                                   user=_user_for(env), interactive=True)
     if argv is None:
         raise RuntimeError(f"{type(env).__name__} cannot host cua-driver")
