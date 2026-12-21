@@ -241,15 +241,24 @@ def _validate_bundle_rel_path(rel_path: str) -> str:
     return _normalize_bundle_path(rel_path, field_name="bundle file path", allow_nested=True)
 
 
+# The deepest official optional skill lives three levels below ``skills/`` (``mlops/training/<name>``); a
+# lock entry nested deeper than that is not a layout the hub installs, so it is refused rather than
+# handing ``uninstall_skill`` an arbitrarily deep rmtree target.
+_MAX_LOCK_INSTALL_DEPTH = 4
+
+
 def _normalize_lock_install_path(install_path: str, skill_name: str) -> str:
     """Validate a lock-file ``install_path`` (the ``uninstall_skill`` rmtree target).
 
-    Must be relative, traversal-free, and end with ``<skill_name>`` — nested official skills legitimately
-    live at ``mlops/training/<skill_name>``; an empty/``"."``/absolute/mismatched entry could point rmtree
-    at the whole ``skills/`` tree or outside it.
+    Must be relative, traversal-free, within ``_MAX_LOCK_INSTALL_DEPTH`` segments and end with
+    ``<skill_name>`` — nested official skills legitimately live at ``mlops/training/<skill_name>``; an
+    empty/``"."``/absolute/mismatched/too-deep entry could point rmtree at the whole ``skills/`` tree,
+    outside it, or into unused nesting a URL source never needs.
     """
     safe_skill_name = _validate_skill_name(skill_name)
     normalized = _normalize_bundle_path(install_path, field_name="install path", allow_nested=True)
+    if len(normalized.split("/")) > _MAX_LOCK_INSTALL_DEPTH:
+        raise ValueError(f"Unsafe install path: {install_path}")
     if normalized.split("/")[-1] != safe_skill_name:
         raise ValueError(f"Unsafe install path: {install_path}")
     return normalized

@@ -3,6 +3,7 @@ patchable helpers resolve through ``_ss()`` at call time so ``tools.skills_sync`
 
 import json
 import logging
+import os
 from contextlib import suppress
 from datetime import datetime, timezone, UTC
 from pathlib import Path, PurePosixPath
@@ -102,14 +103,22 @@ def _iter_optional_skills(optional_dir: Path, *, root_relative: bool) -> Iterato
 
 def _optional_skill_index() -> dict[str, tuple[str, str, Path]]:
     """Official optional skills keyed by BOTH folder name and frontmatter name (hub-lock slug or
-    user-facing name). Values are ``(folder_name, install_path, source_dir)``."""
+    user-facing name). Values are ``(folder_name, install_path, source_dir)``. A key two different trees
+    share keeps the later one and logs the shadowing: the earlier skill can no longer be repaired by
+    name."""
     ss = _ss()
     optional_dir = ss._get_optional_dir()
     index: dict[str, tuple[str, str, Path]] = {}
     if optional_dir.exists():
         for skill_md, src, install_path in _iter_optional_skills(optional_dir, root_relative=True):
             value = (src.name, install_path, src)
-            index[src.name] = index[ss.read_skill_name(skill_md, src.name)] = value
+            for key in (src.name, ss.read_skill_name(skill_md, src.name)):
+                previous = index.get(key)
+                if previous is not None and previous[1] != install_path:
+                    logger.warning(
+                        "Optional skill index key %r collides: %s (%s) shadows %s; repair by that key "
+                        "reaches only the later tree", key, install_path, src, previous[1])
+                index[key] = value
     return index
 
 
@@ -140,8 +149,13 @@ def restore_official_optional_skill(name: str, *, restore: bool = False) -> dict
         return {"ok": False, "message": message, "restored": [], "backfilled": [], "backed_up": []}
     restored: list[str] = []
     backed_up: list[str] = []
-    timestamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    backup_root = ss._skills_dir() / ".restore-backups" / f"official-optional-{timestamp}"
+    timestamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
+    backups = ss._skills_dir() / ".restore-backups"
+    backup_root = backups / f"official-optional-{timestamp}"
+    suffix = 0
+    while backup_root.exists():  # a second repair in the same instant, or a concurrent one, gets its own dir
+        suffix += 1
+        backup_root = backups / f"official-optional-{timestamp}-{os.getpid()}-{suffix}"
     for folder_name, install_path, src in targets if restore else []:
         dest = ss._skills_dir() / Path(*install_path.split("/"))
         canonical_ok = dest.exists() and ss.dir_hash(dest) == ss.dir_hash(src)
@@ -205,7 +219,15 @@ def _backfill_optional_provenance(quiet: bool = False) -> list[str]:
     installed_dir_index: Optional[dict[str, list[Path]]] = None
     for _skill_md, src, install_path in _iter_optional_skills(optional_dir, root_relative=False):
         lock_name = src.name
-        if lock_name in installed or install_path in existing_paths:
+        if lock_name in installed:
+            recorded = installed.get(lock_name)
+            recorded_path = recorded.get("install_path") if isinstance(recorded, dict) else None
+            if recorded_path != install_path:
+                logger.warning(
+                    "Optional skill %s at %s is not backfilled: lock name %r already belongs to %s",
+                    src.name, install_path, lock_name, recorded_path)
+            continue
+        if install_path in existing_paths:
             continue
         dest = ss._skills_dir() / Path(*install_path.split("/"))
         if not dest.is_dir():
