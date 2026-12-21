@@ -28,6 +28,7 @@ from tools import results as _results
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.binary import has_binary_extension
 from agent.file_safety import get_write_denied_error
+from agent import formatters as _formatters
 from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
     _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings,
@@ -515,6 +516,21 @@ class ShellFileOperations(FileOperations):
 
     def _has_command(self, cmd: str, cwd: str | None = None) -> bool:
         return self.shell.has_command(cmd, cwd=cwd)
+
+    def _format_written(self, path: str):
+        """Run the configured formatter matching ``path`` after a host-side write.
+
+        Returns the ``FormatResult``, or None when no formatter is configured or the
+        formatter step raises. Formatting is best-effort and never fails a write.
+        """
+        try:
+            registry = _formatters.load_formatters()
+            if _formatters.resolve_formatter(path, registry) is None:
+                return None
+            return _formatters.format_file(path, formatters=registry)
+        except Exception:
+            logger.debug("formatter step failed for %s", path, exc_info=True)
+            return None
 
     def _cat(self, path: str) -> ExecuteResult:
         """``cat`` the file with stderr silenced (missing file → non-zero exit)."""
@@ -1757,6 +1773,21 @@ class ShellFileOperations(FileOperations):
         content_verified, verify_error = self._verify_written_hash(path, content_bytes)
         if verify_error is not None:
             return verify_error
+        # Configured formatter (formatters: in config.yaml) runs after the bytes landed, so it
+        # sees the real file. A formatter edit becomes the final on-disk content: lint, LSP
+        # baseline and the recorded sha all describe what actually persisted.
+        formatter_info: Optional[dict] = None
+        if self.shell.host_fs:
+            fmt_result = self._format_written(path)
+            if fmt_result is not None and fmt_result.formatter is not None:
+                formatter_info = fmt_result.to_dict()
+                if fmt_result.changed:
+                    try:
+                        with open(path, "rb") as _fh:
+                            content_bytes = _fh.read()
+                        content = content_bytes.decode("utf-8", "surrogateescape")
+                    except OSError:
+                        logger.debug("formatter changed %s but the post-format read failed", path, exc_info=True)
         self.linter.record_write(path, content)
 
         lsp_route = self.linter.lsp_route(path)
@@ -1769,8 +1800,9 @@ class ShellFileOperations(FileOperations):
                 path, pre_content=pre_content, post_content=content, started=started, resolved=lsp_route) or None
         return WriteResult(
             bytes_written=len(content_bytes), dirs_created=dirs_created, verified=content_verified,
-            _content_sha256=hashlib.sha256(content_bytes).hexdigest(),
-            lint=lint_result.to_dict() if lint_result else None, lsp_diagnostics=lsp_diagnostics)
+            _content_sha256=hashlib.sha256(content_bytes).hexdigest(), _final_content=content,
+            lint=lint_result.to_dict() if lint_result else None, lsp_diagnostics=lsp_diagnostics,
+            formatter=formatter_info)
 
     # --- PATCH (replace mode) -----------------------------------------------
 
@@ -1846,16 +1878,17 @@ class ShellFileOperations(FileOperations):
         write_result = self.write_file(path, new_content, pre_content=raw_content)
         if write_result.error:
             return PatchResult(error=f"Failed to write changes: {write_result.error}")
-        verify_error = self._verify_patch_persisted(path, new_content)
+        final_content = write_result._final_content if write_result._final_content is not None else new_content
+        verify_error = self._verify_patch_persisted(path, final_content)
         if verify_error is not None:
             return verify_error
         # write_file already ran the lint delta on these bytes (pre = the raw read).
         return PatchResult(
-            success=True, diff=self._unified_diff(content, new_content, path), files_modified=[path],
+            success=True, diff=self._unified_diff(content, final_content, path), files_modified=[path],
             lint=write_result.lint,
             note="\n".join(n for n in (*correction_notes, boundary_note([strategy])) if n) or None,
             # From the internal write_file call, whose baseline was the pre-patch content.
-            lsp_diagnostics=write_result.lsp_diagnostics,
+            lsp_diagnostics=write_result.lsp_diagnostics, formatter=write_result.formatter,
             _writes=[(path, hashlib.sha256(data).hexdigest(), write_result._content_sha256)])
 
     def patch_v4a(self, patch_content: str) -> PatchResult:

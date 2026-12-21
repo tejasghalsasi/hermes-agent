@@ -149,6 +149,15 @@ def _reg_lsp(sp, _p, _h: CliHandlers) -> None:
         logger.debug("LSP CLI registration failed", exc_info=True)
 
 
+def _reg_formatter(sp, _p, _h: CliHandlers) -> None:
+    try:
+        from hermes_cli.formatter_cmd import register_subparser
+
+        register_subparser(sp)
+    except Exception:
+        logger.debug("Formatter CLI registration failed", exc_info=True)
+
+
 def _reg_setup(sp, _p, h: CliHandlers) -> None:
     from hermes_cli.subcommands.setup import build_setup_parser
 
@@ -516,6 +525,7 @@ SUBCOMMAND_ENTRIES: tuple[SubcommandEntry, ...] = (
     SubcommandEntry(("codex-runtime",), _reg_codex_runtime),
     SubcommandEntry(("gateway", "proxy"), _reg_gateway),
     SubcommandEntry(("lsp",), _reg_lsp),
+    SubcommandEntry(("formatter", "formatters", "fmt"), _reg_formatter),
     SubcommandEntry(("setup",), _reg_setup),
     SubcommandEntry(("whatsapp",), _reg_whatsapp),
     SubcommandEntry(("whatsapp-cloud",), _reg_whatsapp_cloud),

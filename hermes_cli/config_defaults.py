@@ -1684,6 +1684,19 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # HERMES_ACCEPT_HOOKS=1). Gateway/cron/non-interactive runs need one of these to pick up
     # newly-added hooks.
     "hooks_auto_accept": False,
+    # Code formatters run automatically after host-side write_file/patch edits (and via
+    # `hermes formatter run <path>`). Opt in by naming entries here; empty = no formatting:
+    #   formatters:
+    #     ruff: {}                       # built-in preset (enable by name)
+    #     prettier:                      # or a custom command (list, never shell)
+    #       command: ["npx", "prettier", "--write", "{file}"]
+    #       extensions: [".ts", ".tsx", ".json"]
+    #       environment: {NODE_ENV: production}
+    #       timeout: 30                  # seconds (default 30)
+    #     black: false                   # disable explicitly
+    # `{file}` is replaced by the absolute path (appended when absent). A missing binary or
+    # failing formatter is reported in the tool result and never fails the write itself.
+    "formatters": {},
     # Custom personalities: {"name": "system prompt"} or {"name": {"description", "system_prompt",
     # "tone", "style"}}.
     "personalities": {},

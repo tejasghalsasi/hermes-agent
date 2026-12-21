@@ -2292,6 +2292,30 @@ display:
 #
 # hooks_auto_accept: false
 
+# =============================================================================
+# Code formatters
+# =============================================================================
+# First-class formatter registry (OpenCode-style). Configured entries run
+# automatically after host-side write_file/patch edits, and on demand via
+# `hermes formatter list` / `which <path>` / `run <paths...>`.
+#
+# Entries are matched by file extension in config order (first match wins).
+# `command` is an argv list (never run through a shell); `{file}` in any token
+# is replaced with the absolute path, and the path is appended when the
+# placeholder is absent. Built-in presets (ruff, prettier, gofmt, rustfmt,
+# clang-format) are opted in by name. A missing binary or failing formatter is
+# reported in the tool result and never fails the write itself.
+#
+# formatters:
+#   ruff: {}                       # enable the built-in .py preset
+#   prettier:                      # custom command / extensions / env
+#     command: ["npx", "prettier", "--write", "{file}"]
+#     extensions: [".ts", ".tsx", ".json", ".css"]
+#     environment:
+#       NODE_ENV: production
+#     timeout: 30                  # seconds (default 30)
+#   gofmt: false                   # disable explicitly
+
 
 # =============================================================================
 # Telemetry

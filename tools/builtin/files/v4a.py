@@ -587,7 +587,10 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
     # Pass pre_content to skip a redundant re-read inside write_file when supported.
     extra = {"pre_content": current_content} if _write_file_accepts_pre_content(file_ops) else {}
     write_result = file_ops.write_file(op.file_path, new_content, **extra)
-    result = _written(write_result, _unified_diff(op.file_path, current_content, new_content),
+    final_content = getattr(write_result, "_final_content", None)
+    if final_content is None:
+        final_content = new_content
+    result = _written(write_result, _unified_diff(op.file_path, current_content, final_content),
                       op.file_path, getattr(read_result, "_content_sha256", None))
     if not result.ok:
         return result
