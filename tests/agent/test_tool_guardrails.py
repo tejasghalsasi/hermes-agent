@@ -292,6 +292,31 @@ def test_successful_replay_streak_spares_observation_and_resets_on_any_break(too
     assert (blocked.action, blocked.code, blocked.count) == ("steer", "repeated_successful_call_steer", 6)
 
 
+def test_browser_exec_identical_result_replay_is_refused():
+    """#173680: a browser_* call replayed with identical arguments AND result must be refused
+    before execution once the successful-replay threshold is reached; a changed result or
+    argument still executes normally."""
+    controller = ToolCallGuardrailController(
+        ToolCallGuardrailConfig(hard_stop_enabled=True, no_progress_block_after=5)
+    )
+    args = {"code": "print(page.text())"}
+    result = json.dumps({"status": "success", "output": "same page"})
+    for i in range(1, 6):
+        assert controller.before_call("browser_exec", args).allows_execution, f"refused early at {i}"
+        controller.after_call("browser_exec", args, result, failed=False)
+
+    blocked = controller.before_call("browser_exec", args)
+    assert not blocked.allows_execution
+    assert (blocked.action, blocked.code, blocked.count) == ("steer", "repeated_successful_call_steer", 6)
+
+    # The refusal is scoped to the unchanged replay: new arguments run normally.
+    assert controller.before_call("browser_exec", {"code": "print(page.url())"}).allows_execution
+    # A moving result resets the streak and keeps executing.
+    for i in range(6):
+        assert controller.before_call("browser_exec", args).allows_execution
+        controller.after_call("browser_exec", args, json.dumps({"status": "success", "output": f"page {i}"}), failed=False)
+
+
 def test_tool_search_reissued_between_other_searches_is_bounded():
     """#96247: one bridge query re-issued with an unchanged answer between other searches escapes
     the consecutive streak and the cycle detector; the no-progress detector warns and then blocks."""

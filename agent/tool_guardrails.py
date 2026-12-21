@@ -515,7 +515,9 @@ class ToolCallGuardrailController:
         Read-only tools (the idempotent set, or no side effect such as ``read_terminal``) have the
         result-based detectors; execution/navigation tools,
         pollers and read-only ``action`` calls legitimately re-run while their subject moves, so
-        only identical-result evidence may stop them.
+        only identical-result evidence may stop them. Browser and desktop drivers are not exempt:
+        an unchanged result means the driver did not move the page, so replaying it unchanged is
+        a fixed-point loop and the same identical-result refusal applies (#173680).
         """
         action = args.get("action")
         return not (
@@ -523,7 +525,6 @@ class ToolCallGuardrailController:
             or not tool_may_have_side_effect(tool_name)
             or tool_name in FAILURE_TOLERANT_TOOL_NAMES
             or is_stall_guard_repeatable(tool_name)
-            or _drives_live_ui(tool_name)
             or (isinstance(action, str) and action.strip().lower() in _READ_ONLY_ACTIONS)
         )
 
@@ -722,12 +723,6 @@ def _tool_failure_recovery_hint(tool_name: str, count: int) -> str:
 
 def _ordinal(count: int) -> str:
     return f"{count}{'th' if 11 <= count % 100 <= 13 else {1: 'st', 2: 'nd', 3: 'rd'}.get(count % 10, 'th')}"
-
-
-def _drives_live_ui(tool_name: str) -> bool:
-    """Browser / desktop drivers (built-in ``browser_*``, MCP ``*__browser_*``, ``computer_use``):
-    the same scroll, key press or page script legitimately repeats while the page moves under it."""
-    return tool_name == "computer_use" or tool_name.rpartition("__")[2].startswith("browser_")
 
 
 def _coerce_args(args: Mapping[str, Any] | None) -> Mapping[str, Any]:
