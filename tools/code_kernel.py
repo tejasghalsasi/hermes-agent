@@ -774,11 +774,37 @@ def _bind_rpc_socket(kernel: SessionKernel) -> str:
         rpc_endpoint = f"tcp://{host}:{port}"
     else:
         from hermes_constants import socket_safe_tmpdir
-        sock_tmpdir = socket_safe_tmpdir()
-        rpc_endpoint = kernel.sock_path = os.path.join(sock_tmpdir, f"hermes_rpc_{uuid.uuid4().hex}.sock")
-        server_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        server_sock.bind(kernel.sock_path)
-        os.chmod(kernel.sock_path, 0o600)
+        # A short scratch dir can still refuse the socket: a Docker Desktop host bind mount
+        # answers EINVAL from bind()/chmod (#165092).  The length-only pick in
+        # socket_safe_tmpdir() cannot see that, so fall back to the OS temp root when the
+        # chosen candidate cannot host a private AF_UNIX node.
+        candidates = [socket_safe_tmpdir()]
+        if candidates[0] != "/tmp" and os.path.isdir("/tmp"):  # no-tmp: ok — AF_UNIX 108-byte root
+            candidates.append("/tmp")
+        last_exc: Optional[OSError] = None
+        server_sock = None
+        for sock_tmpdir in candidates:
+            path = os.path.join(sock_tmpdir, f"hermes_rpc_{uuid.uuid4().hex}.sock")
+            candidate_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                candidate_sock.bind(path)
+                os.chmod(path, 0o600)
+            except OSError as exc:
+                last_exc = exc
+                try:
+                    candidate_sock.close()
+                except OSError:
+                    pass
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+                continue
+            rpc_endpoint = kernel.sock_path = path
+            server_sock = candidate_sock
+            break
+        if server_sock is None:
+            raise last_exc if last_exc is not None else OSError("could not bind the code-kernel RPC socket")
     server_sock.listen(1)
     kernel.server_sock = server_sock
     return rpc_endpoint
