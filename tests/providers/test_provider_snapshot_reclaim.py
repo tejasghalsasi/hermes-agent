@@ -162,23 +162,86 @@ def test_snapshots_live_under_the_root_even_for_a_named_profile(loader, tmp_path
     assert root.parent == root_home / "runtime" / "provider-plugins"
 
 
+def test_an_unwritable_shared_parent_falls_back_to_a_per_uid_parent(loader, monkeypatch):
+    # A second user sharing the Hermes root cannot create entries in a provider-plugins directory the first
+    # user owns (0755/0700): the snapshot root must move to a per-UID sibling instead of failing to load
+    # every provider plugin (#157756).
+    reload, hooks = loader
+    shared = _parent()
+    monkeypatch.setattr(reload, "_dir_writable", lambda path: False)
+
+    root = reload._new_root()
+
+    assert root.parent == reload._per_uid_parent()
+    assert root.parent.parent == shared.parent and root.parent != shared
+    assert root.parent.name.startswith("provider-plugins-")
+    assert root.is_dir() and root.name.startswith(reload._OWNED_PREFIX)
+    assert not [e for e in shared.iterdir() if e.name.startswith(reload._OWNED_PREFIX)]
+    ((release, args),) = hooks
+    release(*args)
+    assert not root.exists()
+
+
+def test_a_shared_parent_whose_creation_is_refused_falls_back_to_a_per_uid_parent(loader, monkeypatch):
+    reload, _hooks = loader
+    shared = _parent()
+    real_mkdir = reload.mkdir_under_hermes_home
+
+    def deny_shared(path):
+        if Path(path) == shared:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_mkdir(path)
+
+    monkeypatch.setattr(reload, "mkdir_under_hermes_home", deny_shared)
+
+    root = reload._new_root()
+
+    assert root.parent == reload._per_uid_parent()
+    assert root.is_dir() and root.name.startswith(reload._OWNED_PREFIX)
+
+
+def test_a_shared_parent_that_refuses_a_new_root_falls_back_to_a_per_uid_parent(loader, monkeypatch):
+    # Writable according to os.access, yet mkdtemp still fails (an ACL or read-only mount can disagree):
+    # the creation error also moves the root to the per-UID parent instead of failing the whole scan.
+    reload, _hooks = loader
+    shared = _parent()
+    real_mkdtemp = reload.tempfile.mkdtemp
+
+    def refuse_shared(*args, **kwargs):
+        if Path(kwargs.get("dir", "")) == shared:
+            raise PermissionError(13, "Permission denied", str(shared))
+        return real_mkdtemp(*args, **kwargs)
+
+    monkeypatch.setattr(reload.tempfile, "mkdtemp", refuse_shared)
+
+    root = reload._new_root()
+
+    assert root.parent == reload._per_uid_parent()
+    assert root.is_dir() and root.name.startswith(reload._OWNED_PREFIX)
+
+
 def test_backups_and_profile_clones_leave_the_snapshots_out(tmp_path):
     from hermes_cli.backup import _should_exclude
     from hermes_cli.profiles import _clone_all_copytree_ignore
 
-    for rel in ("runtime/provider-plugins/x/owner.lock", "profiles/work/runtime/provider-plugins/x/a.py"):
+    for rel in ("runtime/provider-plugins/x/owner.lock", "runtime/provider-plugins-1000/x/owner.lock",
+                "profiles/work/runtime/provider-plugins/x/a.py",
+                "profiles/work/runtime/provider-plugins-1000/x/a.py"):
         assert _should_exclude(Path(rel))
     assert not _should_exclude(Path("runtime/active_sessions.json"))
 
     source = tmp_path / "source"
     (source / "runtime" / "provider-plugins" / "owned-x").mkdir(parents=True)
     (source / "runtime" / "provider-plugins" / "owned-x" / "a.py").write_text("")
+    (source / "runtime" / "provider-plugins-1000" / "owned-y").mkdir(parents=True)
+    (source / "runtime" / "provider-plugins-1000" / "owned-y" / "a.py").write_text("")
     (source / "runtime" / "active_sessions.json").write_text("{}")
     (source / "skills" / "runtime" / "provider-plugins").mkdir(parents=True)  # a skill's own data: copied
     clone = tmp_path / "clone"
     shutil.copytree(source, clone, ignore=_clone_all_copytree_ignore(source))
 
     assert not (clone / "runtime" / "provider-plugins").exists()
+    assert not (clone / "runtime" / "provider-plugins-1000").exists()
     assert (clone / "runtime" / "active_sessions.json").is_file()
     assert (clone / "skills" / "runtime" / "provider-plugins").is_dir()
 
@@ -189,9 +252,12 @@ def test_a_data_only_uninstall_keeps_the_snapshots_live_processes_import(loader,
     reload, _hooks = loader
     home = tmp_path / "home"
     root = reload._new_root()
+    fallback = reload._per_uid_parent()
     (home / "notes.md").write_text("user data", encoding="utf-8")
     (root / "pkg").mkdir()
     (root / "pkg" / "lazy.py").write_text("x = 1\n", encoding="utf-8")
+    (fallback / "pkg").mkdir(parents=True)
+    (fallback / "pkg" / "lazy.py").write_text("x = 1\n", encoding="utf-8")
     project = tmp_path / "project"
     (project / "hermes_cli").mkdir(parents=True)
 
@@ -199,3 +265,4 @@ def test_a_data_only_uninstall_keeps_the_snapshots_live_processes_import(loader,
 
     assert not failures and not (home / "notes.md").exists()
     assert (root / "pkg" / "lazy.py").is_file()
+    assert (fallback / "pkg" / "lazy.py").is_file()

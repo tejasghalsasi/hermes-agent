@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import contextlib
 import os
 from pathlib import Path
 import stat
@@ -140,7 +141,7 @@ def guard_whole_home_removal(home: Path, project: Path) -> Path:
 
 def plan_data_removal(home: Path, project: Path, userdata: Path | None = None) -> DataRemovalPlan:
     from hermes_constants import get_default_hermes_root
-    from hermes_cli.home_data_layout import PROVIDER_PLUGIN_SNAPSHOT_PARTS
+    from hermes_cli.home_data_layout import PROVIDER_PLUGIN_SNAPSHOT_PARTS, is_provider_plugin_snapshot_name
     from pm.environments import base_venv, installs_root, store_root
     from hermes_cli.steward import is_bundled_payload
     from agent.checkpoints.pruning import store_lock_path
@@ -155,6 +156,13 @@ def plan_data_removal(home: Path, project: Path, userdata: Path | None = None) -
         home / "runtime" / "active_sessions.lock", home / "cron" / ".tick.lock",
         store_lock_path(home / "checkpoints"), home / _DATA_REMOVED_RECORD,
     }
+    # Per-UID fallback sibling of the snapshot parent (#157756): also live process state when the shared
+    # directory belongs to another user.
+    runtime_dir = machine / PROVIDER_PLUGIN_SNAPSHOT_PARTS[0]
+    with contextlib.suppress(OSError):
+        protected.update(
+            entry for entry in runtime_dir.iterdir()
+            if not entry.is_symlink() and entry.is_dir() and is_provider_plugin_snapshot_name(entry.name))
     if home == machine:
         protected.add(machine / "profiles")
     if is_bundled_payload(project):

@@ -32,8 +32,8 @@ from hermes_cli.config_backend import drop_other_access, require_file_tooling, s
 from hermes_cli.profiles_initialization import is_profile_staging
 from hermes_cli.import_record import protected_destination, record_plain_restore_start
 from hermes_cli.home_data_layout import (
-    BRIDGE_LOG_PARTS, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, PROVIDER_PLUGIN_SNAPSHOT_PARTS, SECRET_CACHE_FILES,
-    external_lands_on_proxy_token, is_proxy_token_path, profile_root_entry)
+    BRIDGE_LOG_PARTS, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_FILES,
+    external_lands_on_proxy_token, is_provider_plugin_snapshot_path, is_proxy_token_path, profile_root_entry)
 from hermes_cli.sizefmt import format_bytes as _format_size
 
 from hermes_cli.backup_restore import (
@@ -133,7 +133,7 @@ def _in_excluded_root_dir(rel_path: Path) -> bool:
         return True
     if len(parts) >= 3 and parts[0] == "profiles":
         parts = parts[2:]
-    return (parts in BRIDGE_LOG_PARTS or parts[:2] == PROVIDER_PLUGIN_SNAPSHOT_PARTS
+    return (parts in BRIDGE_LOG_PARTS or is_provider_plugin_snapshot_path(parts)
             or (len(parts) >= 2 and parts[0] == "cache" and parts[1] not in _KEPT_CACHE_SUBDIRS))
 
 

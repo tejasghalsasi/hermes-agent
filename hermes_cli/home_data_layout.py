@@ -18,13 +18,27 @@ HOST_MANAGED_ROOT_DIRS = frozenset({"portal-recovery", "lost+found"})
 PROVIDER_PLUGIN_SNAPSHOT_PARTS = ("runtime", "provider-plugins")
 
 
+def is_provider_plugin_snapshot_name(name: str) -> bool:
+    """True for the snapshot leaf (``provider-plugins``) or a per-UID fallback sibling (``provider-plugins-<uid>``,
+    used when another user owns a non-writable shared parent; #157756)."""
+    leaf = PROVIDER_PLUGIN_SNAPSHOT_PARTS[1]
+    return name == leaf or (name.startswith(leaf + "-") and len(name) > len(leaf) + 1)
+
+
+def is_provider_plugin_snapshot_path(parts: tuple[str, ...]) -> bool:
+    """True for a home-relative path inside the shared snapshot parent or a per-UID fallback sibling."""
+    parent, _ = PROVIDER_PLUGIN_SNAPSHOT_PARTS
+    return len(parts) >= 2 and parts[0] == parent and is_provider_plugin_snapshot_name(parts[1])
+
+
 def provider_plugin_snapshot_dir(directory: str, names: Iterable[str], home: Path) -> set[str]:
-    """For a copytree ignore walking *home*: the snapshot dir when *directory* is ``<home>/runtime``."""
-    parent, leaf = PROVIDER_PLUGIN_SNAPSHOT_PARTS
-    if leaf not in names:
+    """For a copytree ignore walking *home*: the snapshot dirs when *directory* is ``<home>/runtime``."""
+    parent, _leaf = PROVIDER_PLUGIN_SNAPSHOT_PARTS
+    ignored = {name for name in names if is_provider_plugin_snapshot_name(name)}
+    if not ignored:
         return set()
     try:
-        return {leaf} if Path(directory).resolve() == Path(home).resolve() / parent else set()
+        return ignored if Path(directory).resolve() == Path(home).resolve() / parent else set()
     except (OSError, ValueError):
         return set()
 

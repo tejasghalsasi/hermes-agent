@@ -11,7 +11,9 @@ in ``sys.modules`` with its ``__path__`` on its own copy, so anything built from
 imports even its not-yet-loaded files from that version: every object runs one version end to end, never a mix.
 
 The copies are read for the whole life of the process, so they live under ``<root>/runtime/provider-plugins`` (the
-Hermes root, which deleting a profile never removes) and not in a temp dir that is cleaned by age (#156493). A
+Hermes root, which deleting a profile never removes) and not in a temp dir that is cleaned by age (#156493). When a
+second user shares that Hermes root, the shared directory belongs to whoever created it and is not writable by this
+process; the copies then live under a per-UID sibling ``<root>/runtime/provider-plugins-<uid>`` instead (#157756). A
 process that takes the setup lock makes an ``owned-`` root and holds an OS lock on its ``owner.lock`` until it exits;
 the next such process reclaims the owned roots whose lock file nobody holds: their process is gone, killed or
 crashed included. Creating a root and that sweep run under the setup lock, so a sweep never sees a root its owner has
@@ -110,12 +112,59 @@ def _release_root(root: Path, owner_fd: int | None, creator_pid: int) -> None:
     shutil.rmtree(long_root(root), ignore_errors=True)
 
 
+def _shared_parent() -> Path:
+    return get_default_hermes_root().joinpath(*PROVIDER_PLUGIN_SNAPSHOT_PARTS)
+
+
+def _per_uid_parent() -> Path:
+    """Per-user sibling of the shared parent: ``<root>/runtime/provider-plugins-<uid>`` (#157756)."""
+    shared = _shared_parent()
+    getuid = getattr(os, "getuid", None)
+    if getuid is not None:
+        suffix = str(getuid())
+    else:
+        suffix = "".join(c if c.isalnum() or c in "_.-" else "_"
+                         for c in (os.environ.get("USERNAME") or os.environ.get("USER") or "user"))
+    return shared.with_name(f"{shared.name}-{suffix}")
+
+
+def _dir_writable(path: Path) -> bool:
+    """Whether this process can create entries in *path*."""
+    return os.access(path, os.W_OK | os.X_OK)
+
+
+def _snapshot_parent() -> Path:
+    """Where this process makes its snapshot roots: the shared ``<root>/runtime/provider-plugins`` when this
+    user can write it, otherwise the per-UID sibling. A shared directory another user owns (0755/0700) makes
+    both the setup lock and mkdtemp fail with PermissionError, so the second user gets no plugin copy at all
+    unless it uses a directory of its own (#157756)."""
+    shared = _shared_parent()
+    try:
+        parent = mkdir_under_hermes_home(shared)
+    except PermissionError:
+        parent = None
+    if parent is not None and _dir_writable(parent):
+        return parent
+    return mkdir_under_hermes_home(_per_uid_parent())
+
+
 def _new_root() -> Path:
     """This process's root: ``owned-`` with its owner lock held until the process exits, or ``unswept-`` without one
     when the setup lock is unavailable."""
+    parent = _snapshot_parent()
+    try:
+        return _new_root_in(parent)
+    except PermissionError:
+        fallback = mkdir_under_hermes_home(_per_uid_parent())
+        if fallback == parent:
+            raise
+        logger.warning("Could not create a provider plugin snapshot root in %s; using %s", parent, fallback)
+        return _new_root_in(fallback)
+
+
+def _new_root_in(parent: Path) -> Path:
     from pm.filesystem import lock_path
 
-    parent = mkdir_under_hermes_home(get_default_hermes_root().joinpath(*PROVIDER_PLUGIN_SNAPSHOT_PARTS))
     try:
         setup_fd = lock_path(parent / _SETUP_LOCK, timeout=_SETUP_WAIT_SECONDS)
     except PermissionError:  # another user's lock file: a home shared across UIDs
