@@ -3052,16 +3052,16 @@ def _carry_session_state_to_child(agent: Any, old_session_id: str, old_title: An
     transfer clears the ancestor's row, then restored so an inherited auto-title stays upgradeable.
     """
     # /goal, /heartbeat, /loop: carried locally, or atomically by the owner on a RuntimeSessionStore.
-    from agent.compression_automation import carry_compression_automation
+    from agent.compression_automation import carry_compression_automation, hidden_bot_room_title_pinned
     carry_compression_automation(agent, old_session_id)
     with _swallow('Could not carry rejected thinking on compression: %s'):
         from agent.anthropic_thinking_replay import carry_rejected_thinking_to_session
         carry_rejected_thinking_to_session(agent, old_session_id)
-    if not old_title:
-        return
     from agent.agent_init_session import agent_interface
     store = agent_interface(agent)
     sessions = store.sessions if store is not None else None
+    if not old_title or hidden_bot_room_title_pinned(agent, sessions, old_session_id):
+        return
     _src = None
     with _swallow('Could not read title provenance: %s'):
         _src = (sessions.get_title_source(old_session_id) if sessions is not None

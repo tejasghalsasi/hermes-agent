@@ -1,4 +1,16 @@
 """Carry automation at a compression boundary without opening worker storage."""
+import contextlib
+
+
+def hidden_bot_room_title_pinned(agent, sessions, session_id):
+    """Whether *session_id* is a canonical hidden ``bot_room`` row whose title is its room identity."""
+    with contextlib.suppress(Exception):
+        if sessions is not None:
+            record = sessions.get(session_id)
+            return bool(record is not None and record.hidden and record.source == 'bot_room')
+        row = agent._session_db.get_session(session_id)
+        return bool(row and row.get('hidden') and row.get('source') == 'bot_room')
+    return False
 
 
 def carry_compression_automation(agent, old_session_id):
