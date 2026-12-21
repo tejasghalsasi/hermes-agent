@@ -1125,7 +1125,7 @@ class _Runtime:
     def _observe_turn_call(
         self, session: _MetricsSession, task: _TaskRun | None, model_call: _ModelCall, event: dict[str, Any]
     ) -> None:
-        """One finished primary call of a user turn: its tokens, and a cold cache read nobody announced."""
+        """One finished primary call of a user turn: its tokens, and a cold or partial cache read nobody announced."""
         if task is None or not task.cost.user_turn:
             return
         route, usage = model_call.fields, event.get("usage")
