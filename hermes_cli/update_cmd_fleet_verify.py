@@ -244,13 +244,29 @@ def _record_owed_gateway_inventory(plan, stopped_unmapped_pids=()) -> None:
             return
         recorded = inventory["runtimes"]
     from dataclasses import asdict
-    rows = [
+    mapped_rows = [
         asdict(runtime) for runtime in getattr(plan, "runtimes", ()) or ()
         if getattr(runtime, "kind", None) == "gateway"
         and isinstance(getattr(runtime, "profile", None), str)
         and runtime.profile.strip() and runtime.profile != "unknown"
-    ] + [{"kind": "gateway", "profile": None, "pid": pid, "stopped_unmapped": True}
-         for pid in sorted(stopped_unmapped_pids)]
+    ]
+    # A pid the plan or standing inventory already records as a mapped gateway cannot also be
+    # an unmapped stop (#173807): both rows for one process make the marker owe ("gateway", "")
+    # beside its profile, which a single-gateway host cannot prove discharged.
+    mapped_pids = {row.get("pid") for row in mapped_rows if isinstance(row.get("pid"), int)}
+    mapped_pids.update(
+        row.get("pid") for row in recorded
+        if isinstance(row, dict)
+        and row.get("kind") == "gateway" and not row.get("stopped_unmapped")
+        and isinstance(row.get("profile"), str) and row["profile"].strip()
+        and row["profile"] != "unknown"
+        and isinstance(row.get("pid"), int)
+    )
+    rows = mapped_rows + [
+        {"kind": "gateway", "profile": None, "pid": pid, "stopped_unmapped": True}
+        for pid in sorted(stopped_unmapped_pids)
+        if pid not in mapped_pids
+    ]
     rows = [row for row in rows if row not in recorded]
     if rows:
         # Not armed any more (a pre-restart probe settled an inventory-less record): re-arm, the

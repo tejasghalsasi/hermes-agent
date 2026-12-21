@@ -314,6 +314,18 @@ def _marker_owed_gateways(inventory: object) -> set[tuple[str, str]] | None:
     runtimes = inventory.get("runtimes")
     if not isinstance(runtimes, list):
         raise ValueError("fleet-restart inventory has no runtime list")
+    # A stopped_unmapped row naming a pid already recorded as a mapped gateway row is the same
+    # process (#173807): counting it as a second ("gateway", "") debt leaves a single-gateway
+    # host un-dischargeable because its only live gateway is already in the owed set.
+    mapped_pids = {
+        runtime.get("pid") for runtime in runtimes
+        if isinstance(runtime, dict)
+        and runtime.get("kind") == "gateway" and not runtime.get("stopped_unmapped")
+        and not runtime_outside_gateway_evidence(runtime)
+        and isinstance(runtime.get("profile"), str) and runtime["profile"].strip()
+        and runtime["profile"] != "unknown"
+        and isinstance(runtime.get("pid"), int)
+    }
     owed: set[tuple[str, str]] = set()
     for runtime in runtimes:
         if not isinstance(runtime, dict):
@@ -321,6 +333,8 @@ def _marker_owed_gateways(inventory: object) -> set[tuple[str, str]] | None:
         if runtime_outside_gateway_evidence(runtime):
             continue
         if runtime.get("kind") == "gateway" and runtime.get("stopped_unmapped"):
+            if runtime.get("pid") in mapped_pids:
+                continue
             owed.add(_UNMAPPED_GATEWAY)
             continue
         profile = runtime.get("profile")
