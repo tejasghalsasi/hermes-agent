@@ -350,6 +350,14 @@ class LiveTargetUnavailableError(RuntimeError):
     resend = "once the target is up"
 
 
+class LiveTargetReceiptRefusedError(LiveTargetUnavailableError):
+    """The owner refused the Bot Chat's local creation receipt before admitting anything: the
+    receipt failed a validation check (e.g. its profile_id/request_id no longer derive its
+    session id), so this is a definite no-send the sender may retry once it is repaired."""
+
+    resend = "after the target's local session receipt is repaired"
+
+
 class LiveTargetHeldError(LiveTargetUnavailableError):
     """The owner refused because another session writer holds the Bot Chat, and settled this
     delivery id as never sent (``bot_relay.settle``): every later attempt under the id gets that
@@ -479,6 +487,16 @@ def _admit_live_dm(profile_home: Path | None, dm_file: str, author: Optional[dic
         try:
             record = deliver_to_live_owner(home, intent["owner"], intent["message"], **identity)
         except GatewayRPCError as exc:
+            if str(exc) == 'storage_unavailable' and exc.data.get("admitted") is False:
+                # The owner refused the target's local receipt before any admission: nothing was
+                # admitted, so this is a definite no-send (unless an earlier attempt under this
+                # pinned intent may have admitted).
+                if not pinned_now:
+                    raise
+                _unlink_dm_file(_live_intent_file(dm_file))
+                check = " ".join(part for part in (exc.data.get("field"), exc.data.get("detail")) if part)
+                raise LiveTargetReceiptRefusedError(
+                    f"the target's local receipt was refused{f' ({check})' if check else ''}") from exc
             if str(exc) != HELD_NOT_SENT or exc.data.get("admitted") is not False:
                 raise
             refusal = exc.data

@@ -73,7 +73,13 @@ def _refused_check(exc):
 
 
 class _ReceiptRefused(AuthorityRefusal):
-    """A refused receipt ``restore_local_session`` already logged with its failing check."""
+    """A refused receipt ``restore_local_session`` already logged with its failing check.
+
+    Receipt validation runs before any admission, so nothing of the refused request exists to
+    replay: the refusal is a definite pre-admission no-send (``admitted=False`` on the wire).
+    """
+
+    admitted = False
 
 
 class LocalPolicyPending(AuthorityRefusal):
@@ -244,7 +250,8 @@ def prepare_local_session(authority, sid, *, catch_up=True):
         logging.getLogger(__name__).warning('Local session %s receipt refused: %s', sid, _refused_check(exc))
         if isinstance(exc, AuthorityRefusal):
             raise _ReceiptRefused(exc.reason, field=exc.field, detail=exc.detail) from exc
-        raise _ReceiptRefused('storage_unavailable') from exc
+        raise _ReceiptRefused('storage_unavailable', field='receipt',
+                              detail=str(exc) or type(exc).__name__) from exc
     return receipt, source, route, entry, policy
 
 
