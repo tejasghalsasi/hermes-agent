@@ -53,6 +53,8 @@ _HERMES_CORE_TOOLS = [
     "kanban_unblock",
     "kanban_attach", "kanban_attach_url", "kanban_attachments",
     "computer_use",
+    # Read-only browse/search over the curated plugin catalog (any session).
+    "plugin_market",
     # Service-gated connector account status and authorization links.
     "manage_connections",
 ]
@@ -117,6 +119,11 @@ TOOLSETS = {
         ["computer_use"],
     ),
     "terminal": _ts("Terminal/command execution and process management tools", ["terminal", "process_manage"]),
+    "plugins": _ts(
+        "Search the curated Hermes plugin catalog: pinned versions, tier, platform support and "
+        "installed state",
+        ["plugin_market"],
+    ),
     "skills": _ts(
         "Access, create, edit, and manage skill documents with specialized "
         "instructions and knowledge",
@@ -724,6 +731,7 @@ CONFIGURABLE_TOOLSETS = [
     ("web",             "🔍 Web Search & Scraping",    "web_search, web_extract"),
     ("browser",         "🌐 Browser Automation",       "navigate, click, type, scroll"),
     ("terminal",        "💻 Terminal & Processes",      "terminal, process"),
+    ("plugins",         "🧩 Plugin Market",             "plugin_market — search catalog plugins, versions and installed state"),
     ("file",            "📁 File Operations",           "read, write, patch, search"),
     ("code_execution",  "⚡ Code Execution",            "execute_code"),
     ("vision",          "👁️  Vision / Image Analysis",  "vision_analyze"),
