@@ -1970,6 +1970,30 @@ def _run_agent_with_watchdog(
     return result
 
 
+def _iteration_limit_error(turn_exit_reason: str) -> str:
+    """Verdict recorded for a run that only reached its iteration cap's fallback summary (#173950)."""
+    return (
+        f"Agent reached the iteration limit before finishing ({turn_exit_reason}); "
+        "the fallback summary is incomplete."
+    )
+
+
+class _IncompleteFinalResponse(str):
+    """A deliverable final response whose run did not complete — the iteration limit's fallback
+    summary (#173950). It is still the response text (equality, delivery and storage unchanged)
+    and carries the error the run books instead of a success."""
+
+    __slots__ = ("incomplete_error",)
+
+    def __new__(cls, text: str, incomplete_error: str):
+        obj = super().__new__(cls, text)
+        obj.incomplete_error = incomplete_error
+        return obj
+
+    def __reduce__(self):
+        return (self.__class__, (str(self), self.incomplete_error))
+
+
 def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgent) -> str:
     """Deliverable final response from a ``run_conversation`` result. Raises RuntimeError on
     `failed=True`/`completed=False`: the error text may sit in `final_response` and would otherwise
@@ -1988,9 +2012,9 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
         raise RuntimeError(err)
     if max_iteration_summary:
         logger.warning(
-            "Job '%s' reached the iteration limit but produced a final fallback response; "
-            "delivering the response instead of failing the cron run",
-            job_name)
+            "Job '%s' reached the iteration limit (%s) but produced a final fallback response; "
+            "keeping the summary available and booking the run as incomplete",
+            job_name, turn_exit_reason)
 
     final_response = result.get("final_response", "") or ""
     # Repair model-mangled computer_use media paths before delivery (fail-open, as in gateway).
@@ -2013,6 +2037,10 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
                 "Job '%s': abnormal empty turn (%s) — suppressing explainer for cron delivery",
                 job_id, turn_exit_reason)
             final_response = ""
+    # A fallback summary stays deliverable, but the run is incomplete rather than successful
+    # (#173950). An agent-declared [CRON_FAILURE] marker still owns the verdict when present.
+    if max_iteration_summary and final_response.strip() and _cron_failure_marker_error(final_response) is None:
+        return _IncompleteFinalResponse(final_response, _iteration_limit_error(turn_exit_reason))
     return final_response
 
 
@@ -2438,6 +2466,9 @@ def run_job(
             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,
             worker_state=_worker_state)
         final_response = _final_response_from_result(result, job_id, job_name, AIAgent)
+        # A run that only produced the iteration cap's fallback summary is incomplete (#173950):
+        # the summary stays deliverable in the result and the saved output, the run books a failure.
+        incomplete_error = getattr(final_response, "incomplete_error", None)
         if (setup.fallback_notice and final_response.strip() and not _is_cron_silence_response(final_response)
                 and _cron_failure_marker_error(final_response) is None):
             # Pre-agent provider switch (#74349) rides with the delivered report; silence and the
@@ -2454,6 +2485,11 @@ def run_job(
                             prompt_stamp=f"{_PROMPT_FRAME}{len(framed_prompt)}\n")
             + f"{_RESPONSE_FRAME}{len(logged_response)}\n{_RESPONSE_HEADING}{logged_response}{_RESPONSE_TERMINATOR}"
         )
+        if incomplete_error:
+            logger.warning("Job '%s' finished incomplete: %s", job_name, incomplete_error)
+            _audit.write(dict(result, response_silent=_is_cron_silence_response(final_response or "")),
+                         incomplete_error)
+            return False, output, final_response, incomplete_error
         logger.info("Job '%s' completed successfully", job_name)
         _audit.write(dict(result, response_silent=_is_cron_silence_response(final_response or "")), None)
         return True, output, final_response, None
@@ -3068,11 +3104,17 @@ def _apply_agent_failure_marker(job: dict, success: bool, error, final_response)
     declare that semantic failure so the existing failure path updates status, streaks, ledger,
     and notification routing instead of recording a false healthy result.
 
-    Returns ``(success, error, agent_declared)``."""
+    A completed=False run that stopped at its iteration limit with only a fallback summary is also
+    incomplete rather than successful (#173950): the summary stays deliverable, but the incomplete
+    verdict takes the failure path. Returns ``(success, error, agent_declared)``."""
     if success and not job.get("no_agent"):
         marker_error = _cron_failure_marker_error(final_response)
         if marker_error is not None:
             return False, marker_error, True
+    if success:
+        incomplete_error = getattr(final_response, "incomplete_error", None)
+        if incomplete_error:
+            return False, incomplete_error, False
     return success, error, False
 
 
