@@ -118,6 +118,33 @@ def build_skills_parser(subparsers, *, cmd_skills: Callable) -> None:
             "running `hermes skills reset`.")
     skills_diff.add_argument("name", help="Skill name to diff (e.g. himalaya)")
 
+    skills_history = skills_subparsers.add_parser(
+        "history", help="List saved SKILL.md version snapshots for a skill",
+        description="List the SKILL.md snapshots recorded for a skill under "
+            "~/.hermes/skills_history/<skill>/ (newest first). A snapshot of the previous "
+            "content is saved on every edit to the skill.")
+    skills_history.add_argument("name", help="Skill name (or category/name)")
+    add_json_flag(skills_history, "Output snapshots as JSON")
+
+    skills_restore = skills_subparsers.add_parser(
+        "restore", help="Restore a skill's SKILL.md from a saved snapshot",
+        description="Write a saved SKILL.md snapshot back to the skill. The current content "
+            "is snapshotted first (action 'pre-restore'), so the restore can be undone.")
+    skills_restore.add_argument("name", help="Skill name (or category/name)")
+    skills_restore.add_argument(
+        "snapshot",
+        help="Snapshot file name from `hermes skills history`, or a unique prefix of its "
+             "name or sha256")
+
+    skills_eval = skills_subparsers.add_parser(
+        "eval", help="Run a skill's saved deterministic eval cases",
+        description="Run the named cases in the skill's evals.yaml / evals.json next to "
+            "SKILL.md (required/forbidden phrases and regexes, frontmatter checks, length "
+            "bounds). Deterministic: no model calls, no network. Exits non-zero if any "
+            "case fails.")
+    skills_eval.add_argument("name", help="Skill name (or category/name)")
+    add_json_flag(skills_eval, "Output the full eval report as JSON")
+
     skills_opt_out = skills_subparsers.add_parser(
         "opt-out", help="Stop bundled skills from being seeded into this profile",
         description="Write the .no-bundled-skills marker so the installer, "

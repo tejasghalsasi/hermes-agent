@@ -18,6 +18,7 @@ from rich.table import Table
 
 # tools.skills_hub / tools.skills_guard are imported inside functions (cycles + startup cost).
 from hermes_constants import display_hermes_home
+from hermes_cli.skills_studio_cmd import do_eval, do_history, do_restore
 
 _console = Console()
 
@@ -1710,6 +1711,9 @@ _CLI_ACTIONS = {
                                 skip_confirm=getattr(a, "yes", False)),
     "list-modified": lambda a: do_list_modified(as_json=getattr(a, "json", False)),
     "diff": lambda a: do_diff(a.name),
+    "history": lambda a: do_history(a.name, as_json=getattr(a, "json", False)),
+    "restore": lambda a: do_restore(a.name, a.snapshot),
+    "eval": lambda a: do_eval(a.name, as_json=getattr(a, "json", False)),
     "opt-out": lambda a: do_opt_out(remove=getattr(a, "remove", False),
                                     skip_confirm=getattr(a, "yes", False)),
     "opt-in": lambda a: do_opt_in(sync=getattr(a, "sync", False)),
@@ -1724,7 +1728,7 @@ def skills_command(args) -> Optional[int]:
     """Router for `hermes skills <subcommand>` — called from hermes_cli/main.py."""
     handler = _CLI_ACTIONS.get(getattr(args, "skills_action", None))
     if handler is None:
-        _console.print("Usage: hermes skills [browse|search|install|inspect|list|list-modified|diff|check|update|audit|uninstall|reset|opt-out|opt-in|publish|snapshot|tap]\n")
+        _console.print("Usage: hermes skills [browse|search|install|inspect|list|list-modified|diff|history|restore|eval|check|update|audit|uninstall|reset|opt-out|opt-in|publish|snapshot|tap]\n")
         _console.print("Run 'hermes skills <command> --help' for details.\n")
         return None
     # A handler reporting a real failure (install/update/uninstall's False) must exit non-zero: the

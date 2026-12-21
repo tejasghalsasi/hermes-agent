@@ -714,6 +714,70 @@ all refuse to change it, in every kind of session; your own edits still work. Se
 > (dangerous-pattern heuristics), not an approval gate — the two are
 > independent. See [Guard on agent-created skill writes](../configuration.mdx#guard-on-agent-created-skill-writes).
 
+## Skill Studio: version history and evals
+
+Two opt-in helpers for maintaining skills with confidence. Neither calls a model or the network.
+
+### Version history and restore
+
+Every edit to a skill's `SKILL.md` — through `skill_manage` (agent or dashboard editor) — snapshots the **previous** content first:
+
+```text
+~/.hermes/skills_history/<skill>/
+├── 20261221T061530123456Z-1a2b3c4d5e6f.md
+└── index.json
+```
+
+Snapshots are plain Markdown files named by UTC timestamp and content hash, with a small `index.json` recording time, sha256, size, and the action (`patch`, `edit`, `pre-restore`, …). Consecutive identical snapshots are collapsed. History lives under the active profile's `HERMES_HOME`.
+
+```bash
+hermes skills history himalaya              # list snapshots, newest first
+hermes skills history himalaya --json       # machine-readable (snapshot, sha256, ts, bytes, action)
+hermes skills restore himalaya 20261221T061530123456Z-1a2b3c4d5e6f.md
+hermes skills restore himalaya 1a2b3c4d   # unique prefix of a file name or sha256
+```
+
+`restore` validates the snapshot id (no path separators or traversal), snapshots the current `SKILL.md` as `pre-restore` first, then replaces the file atomically — so a restore can itself be undone. For full-package mutation rollback (support files included) with audit entries, see `hermes curator ledger` and `hermes curator rollback <id>`.
+
+### Deterministic evals
+
+Put an `evals.yaml` (or `evals.yml` / `evals.json`) next to a skill's `SKILL.md` to pin what "good" means for that skill:
+
+```yaml
+cases:
+  - name: structure
+    frontmatter_valid: true
+    frontmatter_required: [name, description, version]
+    required_phrases:
+      - "## Verification"
+    forbidden_phrases:
+      - "TODO"
+    min_length: 200
+    max_length: 20000
+  - name: no-placeholders
+    forbidden_patterns:
+      - "\\bFIXME\\b"
+    required_patterns:
+      - "^## Pitfalls"
+```
+
+Each named case runs only the assertions it lists:
+
+| Assertion | Meaning |
+|-----------|---------|
+| `frontmatter_valid` | `SKILL.md` has a closed YAML frontmatter block with non-empty `name` and `description`. |
+| `frontmatter_required` | Listed frontmatter keys are present and non-empty. |
+| `required_phrases` / `forbidden_phrases` | Literal substrings that must be present / absent. |
+| `required_patterns` / `forbidden_patterns` | Python regexes (multiline) that must match / must not match. |
+| `min_length` / `max_length` | Character-count bounds for the whole `SKILL.md`. |
+
+```bash
+hermes skills eval himalaya          # PASS/FAIL per case; exits 1 if any case fails
+hermes skills eval himalaya --json   # full report for scripts/CI
+```
+
+Unknown assertion keys, duplicate case names, invalid regexes, and cases with no assertions are rejected as configuration errors instead of silently passing. Evals are deterministic — no model calls and no network access — so they are safe in CI. (Security scanning is separate: `hermes skills audit`.)
+
 ## Skills Hub
 
 Browse, search, install, and manage skills from online registries, `skills.sh`, direct well-known skill endpoints, and official optional skills.

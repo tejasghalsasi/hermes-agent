@@ -1570,6 +1570,9 @@ Subcommands:
 | `uninstall` | Remove a hub-installed skill. |
 | `list-modified` | List bundled skills you have edited (which `hermes update` keeps). |
 | `diff <name>` | Print a unified diff between your copy of a bundled skill and the current stock version, so you can see what changed before running `reset`. |
+| `history <name>` | List saved `SKILL.md` version snapshots for a skill under `~/.hermes/skills_history/<skill>/` (newest first; `--json` for scripting). |
+| `restore <name> <snapshot>` | Restore a skill's `SKILL.md` from a saved snapshot (full file name or a unique prefix of its name or sha256). Snapshots the current content first, then writes atomically. |
+| `eval <name>` | Run the skill's saved deterministic eval cases from `evals.yaml` / `evals.json` next to `SKILL.md` (`--json` for the full report); exits non-zero if any case fails. No model calls or network. |
 | `reset` | Un-stick a bundled skill flagged as `user_modified` by clearing its manifest entry. With `--restore`, also replaces the user copy with the bundled version. |
 | `opt-out` | Stop bundled skills from being seeded into the active agent. Writes a `.no-bundled-skills` marker so the installer, `hermes update`, and any sync skip bundled-skill seeding. Safe by default — nothing on disk is touched. With `--remove`, also deletes already-present bundled skills that are **unmodified** (user-edited, hub-installed, and hand-written skills are never removed; previews and confirms first, `--yes` to skip). |
 | `opt-in` | Undo `opt-out` by removing the `.no-bundled-skills` marker so bundled skills are seeded again on the next `hermes update`. With `--sync`, re-seed immediately. |
@@ -1598,6 +1601,9 @@ hermes skills update
 hermes skills config
 hermes skills reset himalaya
 hermes skills reset himalaya --restore --yes
+hermes skills history himalaya
+hermes skills restore himalaya 20261221T061530123456Z-1a2b3c4d5e6f.md
+hermes skills eval himalaya
 hermes skills opt-out                  # stop future bundled-skill seeding (nothing deleted)
 hermes skills opt-out --remove --yes   # also delete UNMODIFIED bundled skills
 hermes skills opt-in --sync            # undo: remove marker and re-seed now

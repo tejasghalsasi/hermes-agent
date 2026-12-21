@@ -43,6 +43,7 @@ from tools.skill_manager_scan import (
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
 from tools.skill_usage import _held_locks, skill_file_lock
+from tools import skill_studio
 
 logger = logging.getLogger(__name__)
 
@@ -452,6 +453,11 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
     atomic_write_text(target, content, preserve_mode=True, create_mode=0o644)
     scan_error = _security_scan_skill(skill_dir, baseline, scope)
     if not scan_error:
+        # Skill Studio history: an edit that replaced an existing SKILL.md snapshots
+        # the previous content. Best-effort telemetry — never blocks the write.
+        if original is not None and target == skill_dir / "SKILL.md":
+            with suppress(Exception):
+                skill_studio.snapshot_skill_md(skill_dir, original, action=action)
         return None
     if original is not None:
         atomic_write_text(target, original, preserve_mode=True)
