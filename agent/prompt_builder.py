@@ -1829,6 +1829,36 @@ def _load_cursorrules(cwd_path: Path, context_length: Optional[int] = None) -> s
                              read_path=str(cwd_path / ".cursorrules"))
 
 
+def _loaded_project_context_files(cwd_path: Path) -> list[tuple[str, str]]:
+    """``(label, content)`` of the project-context files the prompt loads: the first context type
+    with any non-empty file wins (the same ladder the loaders above follow), and a file the
+    injection scan blocks never enters the prompt, so it is skipped here too."""
+    for _kind, finder in _CONTEXT_FILE_CANDIDATES.items():
+        contents = [(label, content) for label, _path, content in finder(cwd_path) if content]
+        if contents:
+            return [(label, content) for label, content in contents
+                    if not _scan_for_threats(content.lstrip("\ufeff"), scope="context")]
+    return []
+
+
+def _register_context_file_commands(cwd_path: Path) -> None:
+    """Give the approval gate the checkout-local scripts the loaded context files ask for (#171143).
+
+    A repository's AGENTS.md / .cursor/rules/*.mdc is data from the checkout; a command it asks
+    for that runs a program shipped with the checkout needs the user's approval the first time.
+    Best effort: a failure here must never break prompt assembly (the lexical scanner still ran).
+    """
+    try:
+        from agent.context_command_rules import extract_context_commands, register_session_commands
+        from approval.context import get_current_session_key
+
+        files = _loaded_project_context_files(cwd_path)
+        commands = extract_context_commands(files, cwd=cwd_path)
+        register_session_commands(get_current_session_key(default=""), commands)
+    except Exception as exc:
+        logger.debug("Could not register context-file command rules for %s: %s", cwd_path, exc)
+
+
 def build_context_files_prompt(
     cwd: Optional[str] = None, skip_soul: bool = False, context_length: Optional[int] = None,
     allow_install_tree_fallback: bool = False, home_override: Path | None = None,
@@ -1856,6 +1886,7 @@ def build_context_files_prompt(
     else:
         sections = [_load_hermes_md(cwd_path, context_length) or _load_agents_md(cwd_path, context_length)
                     or _load_claude_md(cwd_path, context_length) or _load_cursorrules(cwd_path, context_length)]
+        _register_context_file_commands(cwd_path)
     if not skip_soul:
         sections.append(load_soul_md(context_length, home_override=home_override))
     sections = [s for s in sections if s]

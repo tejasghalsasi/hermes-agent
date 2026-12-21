@@ -428,6 +428,11 @@ def clear_session(session_key: str) -> None:
             entry.cancelled = "the session ended before the prompt was answered"
             entry.event.set()
     _forget_expired_rules(session_key)
+    try:
+        from agent.context_command_rules import clear_session_commands
+        clear_session_commands(session_key)
+    except Exception:  # a broken rules module never keeps a session from clearing its grants
+        logger.debug("Failed to clear context-file command rules for %s", session_key, exc_info=True)
     _release_permission_mode_dependents(session_key)
     # Session-persistent code kernels (local and remote) share this owner key and die at the same boundary so a
     # finished conversation cannot leak a live interpreter.
@@ -1058,19 +1063,33 @@ def _unattended_clause() -> str:
     return f"this turn was started by {approval_context._unattended_turn_starter()}, not by a user present to approve it"
 
 
+def _context_command_findings(command: str) -> list[tuple[str, str]]:
+    """Findings for checkout-local scripts the session's loaded project context files asked for
+    (#171143): running one needs the user's consent, like any other flagged command."""
+    try:
+        from agent.context_command_rules import findings_for_command
+    except Exception:  # pragma: no cover - the rules module is stdlib-only; a broken import never gates
+        return []
+    return findings_for_command(get_current_session_key(default=""), command)
+
+
 def _command_findings(command: str) -> list[tuple[str, str]]:
     """``[(pattern_key, description)]`` that each need their own consent; empty when clean. The first
     match plus every content-level rule (credential upload, invisible Unicode), so an approved
     pipe-to-shell cannot wave through the credential upload in the same command; overlapping verb
     rules keep the first key only. A command the hardline scan could not read to the end also
-    carries the scan-incomplete finding, so a remembered grant for its first match cannot run it."""
+    carries the scan-incomplete finding, so a remembered grant for its first match cannot run it.
+    A command that runs a script a loaded project context file asked for adds that file's finding,
+    even when no dangerous pattern matches it."""
+    findings: list[tuple[str, str]] = []
     is_dangerous, pattern_key, description = detect_dangerous_command(command)
-    if not is_dangerous:
-        return []
-    findings = [(pattern_key, description)] + [
-        (key, key) for key in detect_content_rule_keys(command) if key != pattern_key]
-    if pattern_key != _SCAN_INCOMPLETE_DESCRIPTION and hardline_scan_incomplete(command):
-        findings.append((_SCAN_INCOMPLETE_DESCRIPTION, _SCAN_INCOMPLETE_DESCRIPTION))
+    if is_dangerous:
+        findings = [(pattern_key, description)] + [
+            (key, key) for key in detect_content_rule_keys(command) if key != pattern_key]
+        if pattern_key != _SCAN_INCOMPLETE_DESCRIPTION and hardline_scan_incomplete(command):
+            findings.append((_SCAN_INCOMPLETE_DESCRIPTION, _SCAN_INCOMPLETE_DESCRIPTION))
+    seen = {key for key, _text in findings}
+    findings.extend(finding for finding in _context_command_findings(command) if finding[0] not in seen)
     return findings
 
 

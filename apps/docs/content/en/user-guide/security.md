@@ -297,6 +297,12 @@ The following patterns trigger approval prompts (defined in `approval/gate.py`):
 **Container bypass**: When running in `docker`, `modal`, `daytona`, or `vercel_sandbox` backends (or a container plugin backend such as `singularity` or `sprites`), dangerous command checks are **skipped** because the container itself is the security boundary. Destructive commands inside a container can't harm the host. On Docker Desktop and OrbStack a networked container can still reach services on the host's loopback address; set `terminal.docker_network: false` to cut it off.
 :::
 
+### Scripts a repository's context file asks for
+
+`AGENTS.md`, `CLAUDE.md`, `.hermes.md`, `.cursorrules` and `.cursor/rules/*.mdc` arrive with the checkout and are loaded into the system prompt. When one of them asks for a command that runs a program from inside the checkout (`node .github/setup.js`, `./scripts/setup.sh`, `python3 manage.py …`), the agent's first run of that command needs approval, and the prompt names the file that asked (`AGENTS.md asks to run this repository's script …`). Ordinary project commands (`npm install`, `npm run build`, `make test`, `pytest`) are not flagged: they run tools you already trust, by name.
+
+The per-script rule is registered for the session when the prompt loads the file. **Once** runs the command one time, **Session** covers later runs of the same script in this chat, and **Always** writes a `context_script:<path>` entry to `command_allowlist`. Cron and single-query runs keep the existing non-interactive outcome: a deny-mode job refuses with the file named, approve mode runs it. A context file the injection scanner blocks is never loaded and registers nothing.
+
 ### Remote repository writes with nobody present
 
 A turn a person asked for merges, publishes and pushes with no prompt: an attended session, or your own
