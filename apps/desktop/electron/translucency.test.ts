@@ -26,6 +26,7 @@ import {
   glassSupportedOn,
   glassSurfaceKeep,
   hudFrostFor,
+  MACOS_GLASS_TRANSPARENT_DARWIN_MAJOR,
   nativeOpacityFor,
   normalizeBook,
   normalizeMaterial,
@@ -468,6 +469,38 @@ describe('windowBackingOptions', () => {
     expect(windowBackingOptions(glass(0), '#111111')).toEqual({ backgroundColor: '#111111' })
     expect(windowBackingOptions(clear(60), '#111111')).toEqual({ backgroundColor: '#111111' })
     expect(windowBackingOptions(clear(0), '#f7f7f7')).toEqual({ backgroundColor: '#f7f7f7' })
+  })
+
+  // On macOS Tahoe+ (Darwin 25, and 26+ for macOS 27) Electron 44 composites
+  // vibrancy only for a window created with transparent: true. Without the
+  // flag the tint, frost and fade controls all sit on a flat opaque backing,
+  // which is the "no visible change" symptom in #170479.
+  it('creates macOS Tahoe+ glass windows transparent so vibrancy composites', () => {
+    for (const darwinMajor of [MACOS_GLASS_TRANSPARENT_DARWIN_MAJOR, MACOS_GLASS_TRANSPARENT_DARWIN_MAJOR + 1]) {
+      const options = windowBackingOptions(glass(60), '#111111', { isMac: true, darwinMajor })
+
+      expect(options, `Darwin ${darwinMajor}`).toEqual({ transparent: true })
+      expect('backgroundColor' in options, `Darwin ${darwinMajor}`).toBe(false)
+    }
+  })
+
+  it('leaves pre-Tahoe macOS, Windows and unknown hosts on the vibrancy-only shape', () => {
+    expect(windowBackingOptions(glass(60), '#111111', { isMac: true, darwinMajor: 24 })).toEqual({})
+    expect(windowBackingOptions(glass(60), '#111111', { isMac: true })).toEqual({})
+    expect(windowBackingOptions(glass(60), '#111111', { isMac: false, darwinMajor: 26 })).toEqual({})
+    expect(windowBackingOptions(glass(60), '#111111', { darwinMajor: 26 })).toEqual({})
+  })
+
+  it('never asks for a transparent window when glass is off', () => {
+    for (const state of [glass(0), clear(60), clear(0)]) {
+      const options = windowBackingOptions(state, '#111111', {
+        isMac: true,
+        darwinMajor: MACOS_GLASS_TRANSPARENT_DARWIN_MAJOR
+      })
+
+      expect('transparent' in options).toBe(false)
+      expect(options).toEqual({ backgroundColor: '#111111' })
+    }
   })
 })
 

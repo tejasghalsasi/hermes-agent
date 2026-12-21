@@ -78,6 +78,21 @@ export {
 } from '../../shared/src/translucency'
 
 /**
+ * macOS Tahoe (Darwin 25) is the floor where Electron 44 only composites
+ * vibrancy for a window that was created with `transparent: true` — the
+ * vibrancy-only constructor shape used on older macOS renders a flat opaque
+ * backing there, and `setVibrancy` / `setBackgroundColor` after creation
+ * cannot recover it. Keep in sync with MACOS_TAHOE_DARWIN_MAJOR in
+ * titlebar-overlay-width.ts.
+ */
+export const MACOS_GLASS_TRANSPARENT_DARWIN_MAJOR = 25
+
+export interface WindowHost {
+  darwinMajor?: number
+  isMac?: boolean
+}
+
+/**
  * BrowserWindow constructor options for a chat window's backing, given the
  * translucency state at creation time.
  *
@@ -86,7 +101,9 @@ export {
  * translucent window a transparent default backing, so the platform material
  * shows through the page from the first frame. Passing an alpha color instead
  * does NOT work — constructor alpha needs `transparent: true`, and `#00000000`
- * on a normal window is quietly treated as opaque.
+ * on a normal window is quietly treated as opaque. On macOS Tahoe+ the
+ * `transparent: true` flag itself is required at creation for vibrancy to
+ * composite (Electron 44); pre-Tahoe macOS keeps the vibrancy-only shape.
  *
  * Glass inactive → the opaque themed backing (anti-flash paint before the
  * renderer's first paint, and what clear mode fades against).
@@ -97,8 +114,18 @@ export {
  * seconds of a fresh process were lost, including from 'ready-to-show' and
  * 'did-finish-load' — so creation must not rely on a post-creation fixup.
  */
-export function windowBackingOptions(state: TranslucencyState, themedColor: string): { backgroundColor?: string } {
-  return glassActive(state) ? {} : { backgroundColor: themedColor }
+export function windowBackingOptions(
+  state: TranslucencyState,
+  themedColor: string,
+  host: WindowHost = {}
+): { backgroundColor?: string; transparent?: true } {
+  if (!glassActive(state)) {
+    return { backgroundColor: themedColor }
+  }
+
+  const needsTransparent = host.isMac === true && (host.darwinMajor ?? 0) >= MACOS_GLASS_TRANSPARENT_DARWIN_MAJOR
+
+  return needsTransparent ? { transparent: true } : {}
 }
 
 /**

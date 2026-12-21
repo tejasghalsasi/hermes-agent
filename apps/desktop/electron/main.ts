@@ -1613,9 +1613,16 @@ function chatWindowSurfaceOptions() {
     // opts into the documented transparent-window limits — including that a
     // RESIZABLE transparent window is unsupported and breaks (electron#48421).
     // Every chat window is resizable.
+    //
+    // On macOS Tahoe+ the flag is the opposite: Electron 44 only composites
+    // vibrancy for a window born `transparent: true`, so windowBackingOptions
+    // passes it there while glass is active (#170479, #170782).
     ...windowBackgroundMaterialOptions(translucencyState, IS_WINDOWS, GLASS_SUPPORTED),
     ...windowOpacityOptions(translucencyState, TRANSLUCENCY_SUPPORTED),
-    ...windowBackingOptions(translucencyState, getWindowBackgroundColor())
+    ...windowBackingOptions(translucencyState, getWindowBackgroundColor(), {
+      isMac: IS_MAC,
+      darwinMajor: DARWIN_MAJOR
+    })
   }
 }
 
