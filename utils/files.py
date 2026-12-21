@@ -419,20 +419,22 @@ def rmtree_readonly(path: str | Path, *, ignore_errors: bool = False) -> None:
 
 
 def _atomic_write(path: Path, write, *, prefix: str, encoding: str = "utf-8", mode: int | None = None,
-                  preserve_owner: bool = True, binary: bool = False, fsync_dir: bool = False) -> None:
+                  preserve_owner: bool = True, binary: bool = False, fsync_dir: bool = False,
+                  fsync: bool = True) -> None:
     """Temp file + fsync + :func:`atomic_replace`, then re-apply owner/mode.
 
     *write(f)* emits the payload into the open handle (text, or bytes when *binary*). The temp file
     is created by ``mkstemp`` — ``O_CREAT|O_EXCL`` at 0600 regardless of umask — so a secret is
-    never readable at process umask, not even between create and chmod. *mode* is fchmod'd onto
-    the temp fd BEFORE the replace so the target never transits through mkstemp's 0600 (fchmod is
+    never readable at process umask, not even between create and chmod. *mode* is fchmod'd onto the
+    temp fd BEFORE the replace so the target never transits through mkstemp's 0600 (fchmod is
     Unix-only; the post-replace chmod is the sole path on Windows). With no *mode* a NEW target
     gets what ``open(path, "w")`` would have given it (process umask) — the callers this replaced
     wrote at umask, and silently tightening every fresh cache/state file to 0600 breaks shared
     volume mounts; an existing target with no *mode* keeps mkstemp's bits, as before. *fsync_dir*
-    also fsyncs the resolved target's parent so the rename itself is durable. The temp file is
-    removed on any failure — ``BaseException`` on purpose, so KeyboardInterrupt / SystemExit still
-    clean up.
+    also fsyncs the resolved target's parent so the rename itself is durable. *fsync=False* skips
+    the file's disk flush for state a later writer finishes or rewrites anyway; the write is still
+    flushed to the OS and replaced atomically. The temp file is removed on any failure —
+    ``BaseException`` on purpose, so KeyboardInterrupt / SystemExit still clean up.
     """
     # A profile delete leaves a tombstone beside its removed home.  Background
     # writers may retain that home in a context variable, so a plain mkdir here
@@ -450,7 +452,8 @@ def _atomic_write(path: Path, write, *, prefix: str, encoding: str = "utf-8", mo
                 os.fchmod(f.fileno(), mode)
             write(f)
             f.flush()
-            os.fsync(f.fileno())
+            if fsync:
+                os.fsync(f.fileno())
         replaced = Path(atomic_replace(tmp_path, path))  # symlink-preserving actual destination
         _restore_file_metadata(replaced, original_owner, mode)
         if fsync_dir:
@@ -511,19 +514,20 @@ def _dump_json(data: Any, f, *, indent: int | None, ensure_ascii: bool, dump_kwa
 
 def atomic_json_write(
     path: str | Path, data: Any, *, indent: int | None = 2, mode: int | None = None,
-    ensure_ascii: bool = False, fsync_dir: bool = False, **dump_kwargs: Any,
+    ensure_ascii: bool = False, fsync_dir: bool = False, fsync: bool = True, **dump_kwargs: Any,
 ) -> None:
     """Write JSON to *path* atomically (temp file + fsync + replace).
 
     Surrogate-escaped strings (non-UTF-8 argv/paths) are always persisted: the write falls back
     to ``ensure_ascii=True`` escapes for that payload only, so normal content keeps its raw UTF-8
     bytes. ``mode=0o600`` is the private-credential form: the temp file is 0600 from creation
-    (mkstemp), so the payload is never umask-readable.
+    (mkstemp), so the payload is never umask-readable. ``fsync=False`` skips the file's disk
+    flush for state a later writer finishes or rewrites anyway.
     """
     path = Path(path)
     _atomic_write(path, lambda f: _dump_json(data, f, indent=indent, ensure_ascii=ensure_ascii, dump_kwargs=dump_kwargs),
                   prefix=f".{path.stem}_", mode=mode if mode is not None else preserve_file_mode(path),
-                  fsync_dir=fsync_dir)
+                  fsync_dir=fsync_dir, fsync=fsync)
 
 
 def read_json_or_empty(path: str | Path) -> dict:

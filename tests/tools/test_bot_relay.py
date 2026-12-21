@@ -841,6 +841,94 @@ def test_drain_expires_old_envelope_with_queued_expired_reply(root):
     assert not reply["reply"]
 
 
+def test_expired_and_timed_out_envelopes_settle_before_the_outbox_lock(root, monkeypatch):
+    """A large expired backlog must not hold ``outbox.lock`` while its replies are written: the
+    drain settles expired outbox envelopes and timed-out claims before taking the lock, so another
+    Desktop's drain cannot be refused as busy behind a slow settle pass (#172455 item 1)."""
+    import contextlib as _contextlib
+
+    base = bot_relay._ensure_dirs(root)
+    now = _time2.time()
+    expired_ids = []
+    for _ in range(3):
+        env = bot_relay.enqueue_envelope(
+            root, target=_target(), message="too late",
+            sender_profile="default", sender_handle="hermes",
+        )
+        out_path = base / bot_relay.OUTBOX_DIR / f"{env['id']}.json"
+        env["created_at"] = int(now) - bot_relay.DEFAULT_ENVELOPE_TTL_SECONDS - 10
+        out_path.write_text(json.dumps(env), encoding="utf-8")
+        expired_ids.append(env["id"])
+    timed_out = {
+        "id": "f" * 32, "created_at": int(now) - bot_relay.REPLY_WAIT_SECONDS - 10,
+        "canonical_delivery_v1": True, "from_profile": "default", "from_handle": "hermes",
+        "target_connection": "cloud-1", "target_profile": "scout", "target_handle": "scout",
+        "message": "claimed but unanswered",
+    }
+    (base / bot_relay.CLAIMED_DIR / f"{timed_out['id']}.json").write_text(
+        json.dumps(timed_out), encoding="utf-8")
+
+    events = []
+    real_write_reply = bot_relay.write_reply
+
+    def recording_write_reply(*args, **kwargs):
+        # While a terminal reply is written the outbox lock is free: another Desktop could drain.
+        lock = bot_relay._FileLock(base / "outbox.lock", timeout=0)
+        lock.__enter__()
+        lock.__exit__(None, None, None)
+        events.append(("reply", kwargs.get("reason")))
+        return real_write_reply(*args, **kwargs)
+
+    monkeypatch.setattr(bot_relay, "write_reply", recording_write_reply)
+
+    real_mailbox_lock = bot_relay._mailbox_lock
+
+    @_contextlib.contextmanager
+    def recording_mailbox_lock(path):
+        events.append(("lock", path.name))
+        with real_mailbox_lock(path):
+            events.append(("locked", path.name))
+            yield
+
+    monkeypatch.setattr(bot_relay, "_mailbox_lock", recording_mailbox_lock)
+
+    assert bot_relay.claim_pending_envelopes(root) == []
+
+    assert sorted(reason for kind, reason in events if kind == "reply") == (
+        ["delivery_timeout"] + ["queued_expired"] * len(expired_ids))
+    lock_at = events.index(("lock", "outbox.lock"))
+    assert all(kind == "reply" for kind, _reason in events[:lock_at])  # all settlement precedes it
+    assert events[lock_at:] == [("lock", "outbox.lock"), ("locked", "outbox.lock")]
+    assert not any((base / bot_relay.OUTBOX_DIR / f"{env_id}.json").exists() for env_id in expired_ids)
+    for env_id in expired_ids:
+        reply = json.loads((base / bot_relay.REPLIES_DIR / f"{env_id}.json").read_text(encoding="utf-8"))
+        assert reply["reason"] == "queued_expired"
+    timeout_reply = json.loads(
+        (base / bot_relay.REPLIES_DIR / f"{timed_out['id']}.json").read_text(encoding="utf-8"))
+    assert timeout_reply["reason"] == "delivery_timeout"
+
+
+def test_narrowing_a_shared_claim_does_not_fsync_inside_the_outbox_lock(root, monkeypatch):
+    """``_sole_courier`` rewrites a shared claim's stamp under ``outbox.lock``. A narrowing cut
+    short is finished by the next drain, so that write must not flush to disk and stretch the lock
+    hold (#172455 item 1)."""
+    import os as _os3
+
+    row = {**_rows()[0], "install": "c" * 32}
+    bot_relay.write_remote_roster(root, [row], DESKTOP_A)
+    bot_relay.write_remote_roster(root, [row], DESKTOP_B)
+    target = bot_relay.resolve_remote_target("hermes@cloud-1", bot_relay.read_remote_roster(root))
+    env = bot_relay.enqueue_envelope(root, target=target, message="hi", sender_profile="ops", sender_handle="ops")
+
+    flushes = []
+    monkeypatch.setattr(_os3, "fsync", lambda fd: flushes.append(fd))
+
+    claimed = bot_relay.claim_pending_envelopes(root, DESKTOP_A)
+
+    assert [e["id"] for e in claimed] == [env["id"]]
+    assert flushes == []  # no disk flush while the claim lock is held
+
+
 def test_the_outbox_is_claimed_oldest_first(root):
     """Two DMs from one sender to one agent must arrive in the order they were sent. The Desktop
     delivers each target's claimed envelopes in the order this list gives them, one turn at a
