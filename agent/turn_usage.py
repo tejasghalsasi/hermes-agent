@@ -334,6 +334,14 @@ def record_response_usage(
     agent.session_cost_status = cost_result.status
     agent.session_cost_source = cost_result.source
 
+    # Opt-in spend budget (`budgets:` config): one warning when this response crosses the warn
+    # threshold. The hard stop is checked in the turn loop before the next provider call.
+    try:
+        from agent import spend_budget
+        spend_budget.record_after_response(agent)
+    except Exception:
+        logger.debug("spend budget accounting failed", exc_info=True)
+
     # Persist per-call token deltas for any session_id so non-CLI runs can't lose
     # accounting; gateway/session-store writes use absolute totals and safely overwrite
     # these deltas. Enqueued, not written (a cold state.db UPDATE here stalled the tool

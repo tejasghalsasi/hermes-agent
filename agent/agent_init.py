@@ -1214,6 +1214,16 @@ def _apply_agent_section(agent, _agent_cfg):
         agent._empty_guard_enabled, agent._empty_guard_cost_threshold_usd
     ) = resolve_guard_settings(_agent_section.get("empty_response_guard"))
 
+    # Opt-in hard-stop session spend budget (top-level `budgets:` section; absent/null = off).
+    # The warn/pause latches live on the agent for the whole session (`_init_usage_state` runs
+    # later in init and must not own these keys).
+    from agent.spend_budget import resolve_budget_settings
+    agent._spend_budget = resolve_budget_settings(
+        _agent_cfg.get("budgets") if isinstance(_agent_cfg, dict) else None
+    )
+    agent._spend_budget_warned = False
+    agent._spend_budget_paused = False
+
     # "auto" (codex_responses only), true (all api_modes), false, or model substrings.
     agent._intent_ack_continuation = _agent_section.get("intent_ack_continuation", "auto")
 

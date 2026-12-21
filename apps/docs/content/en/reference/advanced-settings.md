@@ -31,6 +31,8 @@ The second command changes the number of saved output files per job. Use `hermes
 | `agent.reasoning_echo` | `false` | Compatibility entry, **not** the route switch. For a proxy that needs reasoning padding, set `reasoning_echo` on the model or fallback entry. |
 | `agent.sanitizer_heal_escalation_threshold` | `3` | Number of transcript repairs in ten minutes that triggers a diagnostic notice. Zero disables escalation. |
 | `agent.task_completion_guidance` | `true` | Include guidance to complete requested work and report blockers. |
+| `budgets.session_usd` | `null` | Hard-stop cap on one session's estimated USD spend. When set, Hermes refuses to start the next model call at the cap and reports the pause; start a new session or raise the cap to continue. Unset or null disables the budget. |
+| `budgets.warn_fraction` | `0.8` | Fraction of `budgets.session_usd` at which Hermes warns once that the session is close to its cap. Values outside `(0, 1]` fall back to the default. |
 | `compression.abort_on_summary_failure` | `false` | Keep the existing context when summarization fails rather than continuing with a lossy fallback. |
 | `compression.max_attempts` | `3` | Maximum compression attempts in a cycle, from 1 to 10. |
 | `sessions.auto_archive_days` | `3` | Days of inactivity before hiding a chat when `sessions.auto_archive` is enabled. This does not delete it. |

@@ -56,6 +56,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # own attachments back (#110662). Read per profile from that profile's config;
     # a remote (ssh) workspace keeps the profile home dir either way.
     "attachments": AttachmentsSection.defaults(),
+    # Opt-in hard-stop spend budget for one session, enforced on the estimated USD cost Hermes
+    # already tracks (`session_estimated_cost_usd`). session_usd null/0 = off. When set: one
+    # warning at warn_fraction of the cap, then Hermes refuses to start the next model call
+    # once estimated spend reaches the cap (session auto-pauses with a clear message).
+    "budgets": {
+        "session_usd": None,
+        "warn_fraction": 0.8,
+    },
     "agent": {
         # Turn cap. null = unlimited (default; caps caused silent mid-task truncation). Positive int
         # caps; "none"/"unlimited"/"inf"/0/-1 also mean unlimited (resolve_turn_limit).

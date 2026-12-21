@@ -69,6 +69,18 @@ attachments:
   storage: "hermes-home"
 
 # =============================================================================
+# Session Spend Budget (opt-in)
+# =============================================================================
+budgets:
+  # Hard-stop cap on one session's estimated USD spend (the cost Hermes already reports for
+  # the session). null = off. When set, Hermes warns once at warn_fraction of the cap and then
+  # refuses to start the next model call at the cap, pausing the session with a clear message.
+  # Start a new session, or raise or remove session_usd, to continue.
+  session_usd: null
+  # Fraction of session_usd at which the one-shot warning fires (between 0 and 1).
+  warn_fraction: 0.8
+
+# =============================================================================
 # Plugin Installation
 # =============================================================================
 plugins:

@@ -347,13 +347,15 @@ def announce_api_call(
 @dataclass
 class IterationStart:
     """``action``: ``"fallthrough"`` (run the iteration) or ``"break"`` (turn ends: interrupt,
-    review input budget or iteration budget exhausted — ``_turn_exit_reason`` set)."""
+    review input budget, spend budget or iteration budget exhausted — ``_turn_exit_reason``
+    set; ``final_response`` carries the spend-budget block message so the turn reports why)."""
 
     action: str
     original_user_message: Any
     api_call_count: Any
     interrupted: Any
     _turn_exit_reason: Any
+    final_response: Any = None
 
 
 def begin_iteration(
@@ -367,11 +369,11 @@ def begin_iteration(
         _apply_active_turn_redirect, _review_input_budget_exhausted
     )
 
-    def _verdict(action: str) -> IterationStart:
+    def _verdict(action: str, *, final_response: Any = None) -> IterationStart:
         return IterationStart(
             action=action, original_user_message=original_user_message,
             api_call_count=api_call_count, interrupted=interrupted,
-            _turn_exit_reason=_turn_exit_reason,
+            _turn_exit_reason=_turn_exit_reason, final_response=final_response,
         )
 
     _redirect_text = agent._drain_pending_redirect()
@@ -408,6 +410,15 @@ def begin_iteration(
                 f"the review tool loop before the next provider call.", diagnostic=True,
             )
         return _verdict("break")
+
+    # Opt-in hard-stop spend budget (top-level `budgets:` config). Checked before the next
+    # provider call: at/above `budgets.session_usd` the session pauses and the block message
+    # becomes the turn's final response (no budget configured = always "allow").
+    from agent import spend_budget
+    _spend = spend_budget.check_before_turn(agent)
+    if _spend.action == "block":
+        _turn_exit_reason = spend_budget.EXIT_REASON
+        return _verdict("break", final_response=_spend.message)
 
     api_call_count += 1
     agent._api_call_count = api_call_count

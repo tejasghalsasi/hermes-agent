@@ -31,6 +31,8 @@ hermes config set cron.output_retention 100
 | `agent.reasoning_echo` | `false` | 兼容字段，不是路由开关。代理需要推理占位时，请在模型或回退条目中设置 `reasoning_echo`。 |
 | `agent.sanitizer_heal_escalation_threshold` | `3` | 十分钟内修复记录达到此次数时发出诊断通知。0 关闭升级提醒。 |
 | `agent.task_completion_guidance` | `true` | 在提示词中要求完成任务并说明阻碍。 |
+| `budgets.session_usd` | `null` | 单个会话预计美元花费的硬性上限。设置后，达到上限时 Hermes 会拒绝发起下一次模型调用并说明会话已暂停；新建会话或提高上限即可继续。未设置或为 `null` 时不启用预算。 |
+| `budgets.warn_fraction` | `0.8` | 会话花费达到 `budgets.session_usd` 的此比例时提醒一次。超出 `(0, 1]` 的值会回退到默认值。 |
 | `compression.abort_on_summary_failure` | `false` | 摘要失败时保留现有上下文，不采用有损回退。 |
 | `compression.max_attempts` | `3` | 一个周期内最多尝试压缩的次数，范围 1 到 10。 |
 | `sessions.auto_archive_days` | `3` | 启用 `sessions.auto_archive` 后，闲置多少天隐藏聊天。不会删除聊天。 |
