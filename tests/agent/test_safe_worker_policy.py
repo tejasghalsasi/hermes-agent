@@ -221,6 +221,9 @@ def test_safe_worker_bypasses_rule_readers_even_without_cli_flags(tmp_path, mode
         if mode != "ordinary":
             from agent.safe_worker_policy import _bind_safe_worker_policy
             _bind_safe_worker_policy(safe_mode=mode == "safe", ignore_user_config=True, config={})
+        if mode != "safe":
+            from agent import project_trust
+            project_trust.is_project_root_trusted = lambda *_a, **_k: True
         reads = []
         selected = {"SOUL.md", "AGENTS.md", "MEMORY.md", "USER.md", "SKILL.md"}
         def audit(event, args):

@@ -109,6 +109,7 @@ def make_home(tmp_path: Path, base_url: str, *, extra_config: str = "") -> WinHo
     def _hermetic(cfg: dict) -> None:
         cfg["updates"] = {"check": False}  # offline: no GitHub round trip / git lazy fetch
         cfg.setdefault("display", {})["compact"] = True
+        cfg.setdefault("security", {})["trusted_projects"] = [str(root)]
 
     home.update_config(_hermetic)
     MADE_HOMES.append((home, since))

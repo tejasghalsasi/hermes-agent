@@ -86,7 +86,8 @@ def probe(tmp_path):
     origin = f'http://127.0.0.1:{peer.server_port}'
     cfg = {'model': {'provider': 'custom', 'default': 'system-model', 'base_url': origin + '/system/v1'},
            'auxiliary': {'title_generation': {'enabled': False}}, 'platform_toolsets': {'cli': []},
-           'memory': {'memory_enabled': False, 'user_profile_enabled': False}}
+           'memory': {'memory_enabled': False, 'user_profile_enabled': False},
+           'security': {'trusted_projects': [str(tmp_path)]}}
     config = home / 'config.yaml'
     config.write_text(json.dumps(cfg))
     before = config.read_bytes()

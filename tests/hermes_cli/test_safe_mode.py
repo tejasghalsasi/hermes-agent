@@ -113,6 +113,7 @@ def test_canonical_safe_launch_is_frozen_policy_executed_in_isolated_worker(tmp_
     (skill / 'SKILL.md').write_text('---\nname: probe\ndescription: SKILL_SENTINEL probe skill\n---\nSKILL_SENTINEL body\n', encoding='utf-8')
     config = {'gateway': {'multiplex_profiles': False},
               'model': {'provider': 'custom', 'default': 'owner-model', 'base_url': url},
+              'security': {'trusted_projects': [str(work)]},
               'auxiliary': {'title_generation': {'enabled': False}},
               'plugins': {'enabled': ['sentinel']}, 'hooks_auto_accept': True,
               'hooks': {'pre_llm_call': [{'command': f'{sys.executable} {shell_witness}'}]},

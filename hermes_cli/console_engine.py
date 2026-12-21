@@ -272,7 +272,7 @@ _CLI_FAMILIES: dict[str, tuple[_CliSurface, str]] = {
     "debug": (_sub("debug", "build_debug_parser", "cmd_debug"), "*share, *delete"),
     "prompt-size": (_sub("prompt_size", "build_prompt_size_parser", "cmd_prompt_size"), "."),
     "insights": (_sub("insights", "build_insights_parser", "cmd_insights"), "."),
-    "security": (_sub("security", "build_security_parser", "cmd_security"), "audit"),
+    "security": (_sub("security", "build_security_parser", "cmd_security"), "audit, *trust, *untrust, list"),
     "backup": (_sub("backup", "build_backup_parser", "cmd_backup"), "*."),
     "import": (_sub("import_cmd", "build_import_cmd_parser", "cmd_import"), "*."),
     "config": (_sub("config", "build_config_parser", "cmd_config"), "env-path, check"),

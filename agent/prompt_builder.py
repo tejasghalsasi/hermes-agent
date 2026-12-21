@@ -1777,6 +1777,32 @@ def _project_context_suppressed(cwd: Optional[str], cwd_path: Path, allow_instal
     return cwd is None and not allow_install_tree_fallback and _is_install_tree(cwd_path)
 
 
+def _project_context_trusted(cwd_path: Path) -> bool:
+    """Project-trust decision for *cwd_path* (see ``agent.project_trust``)."""
+    from agent import project_trust
+
+    return project_trust.is_project_trusted(cwd_path)
+
+
+def _project_context_present(cwd_path: Path) -> bool:
+    """Cheap existence check (no reads) for any project context file the loader would consider."""
+    try:
+        if _find_hermes_md(cwd_path) is not None:
+            return True
+        for directory in _agents_md_directory_chain(cwd_path):
+            if any(_exists_or_denied(directory / name)
+                   for name in ("AGENTS.override.md", "AGENTS.md", "agents.md")):
+                return True
+        if any(_exists_or_denied(cwd_path / name) for name in ("CLAUDE.md", "claude.md")):
+            return True
+        if _exists_or_denied(cwd_path / ".cursorrules"):
+            return True
+        rules_dir = cwd_path / ".cursor" / "rules"
+        return _is_dir_or_denied(rules_dir) and any(rules_dir.glob("*.mdc"))
+    except OSError:
+        return False
+
+
 def _load_hermes_md(cwd_path: Path, context_length: Optional[int] = None) -> str:
     """.hermes.md / HERMES.md — nearest match walking up to the git root."""
     for label, path, content in _hermes_md_candidates(cwd_path):
@@ -1845,6 +1871,7 @@ def build_context_files_prompt(
     if safe_worker_enabled() or not host_feature_enabled("context_files"):
         return ""  # hosted: the project's files are in the agent's sandbox, this host's are not its
     cwd_path = _context_cwd_path(cwd)
+    untrusted_notice = ""
     if cwd_path is None:
         sections = []
     elif _project_context_suppressed(cwd, cwd_path, allow_install_tree_fallback):
@@ -1853,13 +1880,27 @@ def build_context_files_prompt(
             "install tree (%s) — set terminal.cwd to your project directory", cwd_path,
         )
         sections = []
+    elif not _project_context_trusted(cwd_path):
+        sections = []
+        if _project_context_present(cwd_path):
+            root = cwd_path
+            untrusted_notice = (
+                f"Project context files in {root} were not loaded because this project is not trusted. "
+                f"Run `hermes security trust {root}` (or run `hermes security trust` in that directory) "
+                "to trust it.")
+            logger.warning("project context skipped: %s is not trusted — run `hermes security trust %s`",
+                           root, root)
     else:
         sections = [_load_hermes_md(cwd_path, context_length) or _load_agents_md(cwd_path, context_length)
                     or _load_claude_md(cwd_path, context_length) or _load_cursorrules(cwd_path, context_length)]
     if not skip_soul:
         sections.append(load_soul_md(context_length, home_override=home_override))
     sections = [s for s in sections if s]
+    if untrusted_notice and not sections:
+        return untrusted_notice
     if not sections:
         return ""
-    return ("# Project Context\n\nThe following project context files have been loaded and should be followed:\n\n"
+    body = ("# Project Context\n\n"
+            "The following project context files have been loaded and should be followed:\n\n"
             + "\n".join(sections))
+    return f"{untrusted_notice}\n\n{body}" if untrusted_notice else body

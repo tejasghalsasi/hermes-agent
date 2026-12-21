@@ -145,6 +145,13 @@ def _is_home_like_working_dir(working_dir: Path) -> bool:
     return False
 
 
+def _trusted_working_dir(working_dir: Path) -> bool:
+    """True when the project containing *working_dir* is in ``security.trusted_projects``."""
+    from agent import project_trust
+
+    return project_trust.is_project_trusted(working_dir)
+
+
 class SubdirectoryHintTracker:
     """Track which directories the agent visits and load hints on first access.
 
@@ -171,13 +178,14 @@ class SubdirectoryHintTracker:
         # runs only inside a real project workspace; a home cwd only resumes when the
         # session adopts a real project (see ``rebind_working_dir``).
         self._home_is_working_dir = _is_home_like_working_dir(self.working_dir)
+        self._trusted = _trusted_working_dir(self.working_dir)
         # The working dir is pre-marked loaded (startup context handles it).
         self._loaded_dirs: set[Path] = {self.working_dir}
         # Content digests already injected: the same file reached through
         # symlinks/hardlinks/copies is never re-sent. Seeded with the CWD hint
         # file prompt_builder already loaded.
         self._loaded_digests: set[str] = set()
-        found = _first_hint_file(self.working_dir)
+        found = _first_hint_file(self.working_dir) if self._trusted else None
         if found and found[1]:
             self._loaded_digests.add(_digest(found[1]))
 
@@ -194,14 +202,16 @@ class SubdirectoryHintTracker:
             return
         if new_dir == self.working_dir:
             self._home_is_working_dir = False
+            self._trusted = _trusted_working_dir(new_dir)
             return
         self.working_dir = new_dir
         self._home_is_working_dir = False
+        self._trusted = _trusted_working_dir(new_dir)
         # Fresh anchor, fresh bookkeeping: the new project's directories get their
         # own first-visit hints (startup never loaded context files for it).
         self._loaded_dirs = {self.working_dir}
         self._loaded_digests = set()
-        found = _first_hint_file(self.working_dir)
+        found = _first_hint_file(self.working_dir) if self._trusted else None
         if found and found[1]:
             self._loaded_digests.add(_digest(found[1]))
 
@@ -212,7 +222,7 @@ class SubdirectoryHintTracker:
 
         if not self.enabled or safe_worker_enabled() or not host_feature_enabled("subdirectory_hints"):
             return None  # hosted: the paths name the agent's sandbox; nothing is resolved here
-        if self._home_is_working_dir:
+        if self._home_is_working_dir or not self._trusted:
             return None
         all_hints = [h for d in self._extract_directories(tool_name, tool_args) if (h := self._load_hints_for_directory(d))]
         return "\n\n" + "\n\n".join(all_hints) if all_hints else None
@@ -302,8 +312,10 @@ class SubdirectoryHintTracker:
     def _load_hints_for_directory(self, directory: Path) -> Optional[str]:
         """Load the first hint file in *directory*; formatted text or None."""
         self._loaded_dirs.add(directory)
-        if self._home_is_working_dir or not self._within_working_dir(directory):
-            logger.debug("Skipping hint files in %s — outside working_dir %s", directory, self.working_dir)
+        if (self._home_is_working_dir or not self._trusted
+                or not self._within_working_dir(directory)):
+            logger.debug("Skipping hint files in %s — outside working_dir %s or project not trusted",
+                         directory, self.working_dir)
             return None
         for filename in _HINT_FILENAMES:
             hint_path = directory / filename

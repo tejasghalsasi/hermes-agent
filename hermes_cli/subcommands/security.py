@@ -10,8 +10,9 @@ from hermes_cli.subcommands._shared import add_json_flag
 def build_security_parser(subparsers, *, cmd_security: Callable) -> None:
     """Attach the ``security`` subcommand to ``subparsers``."""
     security_parser = subparsers.add_parser(
-        "security", help="Supply-chain audit (OSV.dev) for venv, plugins, and MCP servers",
-        description="On-demand vulnerability scan against OSV.dev. Covers the Hermes "
+        "security", help="Supply-chain audit (OSV.dev) and trusted-project management",
+        description="Manage trusted project roots (AGENTS.md/CLAUDE.md/.cursorrules loading) and run "
+            "on-demand vulnerability scans against OSV.dev. The scan covers the Hermes "
             "venv (installed PyPI dists), Python deps declared by plugins under "
             "~/.hermes/plugins/, and pinned npx/uvx MCP servers in config.yaml. "
             "Does NOT scan globally-installed packages or editor/browser extensions.")
@@ -33,3 +34,19 @@ def build_security_parser(subparsers, *, cmd_security: Callable) -> None:
         "--skip-mcp", action="store_true", help="Skip scanning pinned MCP servers in config.yaml")
     audit_parser.set_defaults(func=cmd_security)
     security_parser.set_defaults(func=cmd_security)
+
+    for name, help_text in (
+        ("trust", "Trust a project so its AGENTS.md/CLAUDE.md/.cursorrules/.hermes.md load"),
+        ("untrust", "Revoke project trust so its context files stop loading"),
+    ):
+        action_parser = security_subparsers.add_parser(name, help=help_text, description=help_text)
+        action_parser.add_argument(
+            "path", nargs="?", default=None,
+            help="Project root (default: the project containing the current directory)")
+        action_parser.set_defaults(func=cmd_security)
+
+    list_parser = security_subparsers.add_parser(
+        "list", aliases=["ls"], help="List trusted projects",
+        description="List the project roots trusted to auto-load context files.")
+    add_json_flag(list_parser, "Emit machine-readable JSON instead of one path per line")
+    list_parser.set_defaults(func=cmd_security)

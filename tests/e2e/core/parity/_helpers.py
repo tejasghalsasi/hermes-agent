@@ -145,6 +145,7 @@ def build_parity_home(root: Path, base_url: str, *, grandchild: bool = True,
     write_hermes_home(hermes_home, base_url)
     cfg = yaml.safe_load((hermes_home / "config.yaml").read_text(encoding="utf-8"))
     cfg["agent"]["disabled_toolsets"] = [DISABLED_TOOLSET]
+    cfg.setdefault("security", {})["trusted_projects"] = [str(project)]
     cfg["hooks"] = {"pre_llm_call": [{
         "command": f"{sys.executable} {hermes_home / 'agent-hooks' / 'shell_hook.py'}",
         "timeout": 30,

@@ -1703,6 +1703,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "codex_login_flow": "device_code",
     },
     "security": {  # Security: URL/private-network guards, redaction and approval presentation.
+        # Project roots trusted to auto-load AGENTS.md / CLAUDE.md / .cursorrules / .hermes.md.
+        # A trusted root also trusts its descendants; shell-style globs (*, ?, [...]) allowed.
+        # Empty = project context files never load. Managed by `hermes security trust|untrust|list`.
+        "trusted_projects": [],
         "allow_private_urls": False,  # private IPs for web/vision/media + cloud/CDP browsers; not local/sidecar Chromium
         # CIDR blocks a local TUN proxy answers DNS with (Mihomo/Clash fake-ip, Surge enhanced).
         # Answers inside these blocks are the proxy's sentinels, not internal hosts, so the guard

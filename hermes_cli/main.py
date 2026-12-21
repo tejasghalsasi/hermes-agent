@@ -1866,6 +1866,11 @@ def cmd_security(args):
         # Default subcommand is `audit` when no subcmd is given.
         code = cmd_security_audit(args)
         sys.exit(int(code or 0))
+    if sub in ("trust", "untrust", "list", "ls"):
+        from hermes_cli.trust_cmd import cmd_security_trust
+
+        code = cmd_security_trust(args)
+        sys.exit(int(code or 0))
     print(f"unknown security subcommand: {sub}", file=sys.stderr)
     sys.exit(2)
 

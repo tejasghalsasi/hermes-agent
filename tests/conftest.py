@@ -635,6 +635,22 @@ def _close_leaked_session_dbs():
 
 
 @pytest.fixture(autouse=True)
+def _trust_tmp_projects_for_legacy_tests(request, monkeypatch):
+    """Keep legacy tests that plant AGENTS.md/CLAUDE.md in tmp cwds green.
+
+    The real gate denies project context by default; tests exercising the gate
+    itself mark ``real_project_trust`` to opt out of this fixture.
+    """
+    if request.node.get_closest_marker("real_project_trust"):
+        return
+    try:
+        from agent import project_trust
+    except Exception:
+        return
+    monkeypatch.setattr(project_trust, "is_project_root_trusted", lambda *_a, **_k: True)
+
+
+@pytest.fixture(autouse=True)
 def _neutralize_webbrowser(monkeypatch):
     """Record browser-open attempts instead of opening real browser windows."""
     import webbrowser as _webbrowser
@@ -1453,6 +1469,11 @@ def pytest_configure(config):
         "allow_network: let the test (and the module-scoped fixtures it sets up) "
         "reach real hosts through the external network fence — only for PM "
         "toolchain and wheel downloads; everything else is served by fixtures.",
+    )
+    config.addinivalue_line(
+        "markers",
+        "real_project_trust: exercise the real trusted-project gate instead of the "
+        "legacy-suite fixture that auto-trusts tmp project directories.",
     )
     # NOTE: platforms("linux") / platforms("macos") / platforms("windows") are declared in
     # pyproject.toml's ``markers`` list, not here — they are part of the
