@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from gateway.session_persistence import RESUME_RESET, _apply_to_held_row, _held_row_entry
 from gateway.session_routing_state import SessionStoreHost
-from persistence.conversation.sessions import parse_model_config
+from persistence.conversation.sessions import END_REASON_COMPRESSION, parse_model_config
 from session_rules.session_ids import new_session_id
 
 if TYPE_CHECKING:
@@ -153,6 +153,52 @@ class SessionLifecycleMixin(SessionStoreHost):
         # A delegate subagent's row is never a chat's conversation: a route left naming one (written while
         # the subagent captured the thread, #138210) is stale, so recovery hands the chat back to its owner.
         return row is None or row.end_reason is not None or is_delegate_child_row(row.as_session_row())
+
+    def _is_live_compression_continuation(
+        self, routed_session_id: str, live_session_id: Optional[str], session_key: Optional[str] = None,
+    ) -> bool:
+        """True when *live_session_id* continues *routed_session_id* through rotating compression.
+
+        ``publish_compression_child`` ends the routed parent with ``compression`` and inserts its
+        open continuation child in one transaction, while the gateway route keeps naming the parent
+        until the running turn returns and adopts the child. A slash command arriving in that window
+        must not treat the compression-ended parent as a reaped session (#172021). Also covers the
+        brief publish window before the agent swaps its ``session_id``: the parent's compression
+        lease is still held and its canonical continuation is open.
+
+        Only canonical compression edges count (the lineage chain excludes branch, reset, delegate
+        and tool children); any other end reason, a missing/ended continuation or a DB error -> False.
+        """
+        if not routed_session_id or not live_session_id:
+            return False
+        try:
+            answered, routed = self._owned_row(routed_session_id, session_key)
+            if not answered or routed is None or routed.end_reason != END_REASON_COMPRESSION:
+                return False
+            store = (self._persistence_for_key(session_key) if session_key
+                     else self._persistence_for_session_id(routed_session_id))
+            if store is None:
+                return False
+            chain = store.lineage.chain(routed_session_id)
+            if len(chain) < 2:
+                return False
+            if live_session_id == routed_session_id:
+                holder = store.coordination.get_compression_lock_holder(session_id=routed_session_id)
+                if not (isinstance(holder, str) and holder):
+                    return False
+                child = store.sessions.get(chain[1])
+                return (child is not None and child.end_reason is None
+                        and child.parent_session_id == routed_session_id
+                        and not (session_key and child.session_key and child.session_key != session_key))
+            if live_session_id not in chain:
+                return False
+            answered, live = self._owned_row(live_session_id, session_key)
+            if not answered or live is None or live.end_reason is not None:
+                return False
+            return not (session_key and live.session_key and live.session_key != session_key)
+        except Exception:
+            logger.debug("compression continuation check failed", exc_info=True)
+            return False
 
     def _is_delegate_child_in_db(self, session_id: str, session_key: Optional[str] = None) -> bool:
         """True when *session_id*'s row exists and is a subagent's row no chat owns (``is_delegate_child_row``).
