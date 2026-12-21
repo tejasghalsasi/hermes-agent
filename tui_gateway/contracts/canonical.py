@@ -237,6 +237,8 @@ class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
     profile_id: str
     desktop_protocol: str
     profile_name: str
+    # The durable stored session id admission receipts target (same value as create/resume's top-level field).
+    stored_session_id: str | None = None
     cwd: str | None = None
     # An ACP session's edit approval policy (``session.mutate edit_policy``): ask / workspace_session / session.
     edit_approval_policy: Literal["ask", "workspace_session", "session"] | None = None

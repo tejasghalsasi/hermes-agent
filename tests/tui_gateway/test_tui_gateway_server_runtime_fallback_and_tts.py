@@ -878,6 +878,38 @@ def test_fallback_session_info_always_emits_branch(monkeypatch):
     assert info["branch"] == ""
 
 
+def test_fallback_session_info_reports_stored_session_id_for_agent_less_session(monkeypatch):
+    """#173895: an agent-less info names the durable stored id explicitly."""
+    monkeypatch.setattr(server, "_default_session_cwd", lambda: "/gateway/launch/dir")
+    monkeypatch.setattr(server.git_probe, "branch", lambda cwd: "")
+    monkeypatch.setattr(server, "_project_info_for_cwd", lambda cwd: None)
+    monkeypatch.setattr(server, "_resolve_model", lambda: "test-model")
+
+    info = server._fallback_session_info({"cwd": "/plain/folder", "session_key": "stored-abc"})
+
+    assert info["stored_session_id"] == "stored-abc"
+
+
+def test_live_session_payload_agent_less_reply_reports_stored_session_id(monkeypatch):
+    """#173895: activate/refresh replies carry the durable id top-level and in ``info``."""
+    monkeypatch.setattr(server, "_open_requests", lambda sid: [])
+    monkeypatch.setattr(server, "_pending_approval_request_payload", lambda key: None)
+    monkeypatch.setattr(server, "_pending_connection_request_payload", lambda sid: None)
+    monkeypatch.setattr(server.git_probe, "branch", lambda cwd: "")
+    monkeypatch.setattr(server, "_project_info_for_cwd", lambda cwd: None)
+    monkeypatch.setattr(server, "_resolve_model", lambda: "test-model")
+    session = {
+        "agent": None, "created_at": 123.0, "cwd": "/plain/folder", "history": [],
+        "history_lock": threading.RLock(), "last_active": 123.0, "running": False,
+        "session_key": "stored-xyz",
+    }
+
+    payload = server._live_session_payload("runtime-sid", session, omit_messages=True)
+
+    assert payload["stored_session_id"] == "stored-xyz"
+    assert payload["info"]["stored_session_id"] == "stored-xyz"
+
+
 BRANCH_REASONING = "the parent's chain of thought"
 
 

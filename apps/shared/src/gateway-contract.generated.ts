@@ -5336,6 +5336,7 @@ export interface CanonicalSessionInfo {
   profile_id: string
   desktop_protocol: string
   profile_name: string
+  stored_session_id?: string | null
   cwd?: string | null
   edit_approval_policy?: 'ask' | 'workspace_session' | 'session' | null
   launch_request?: Record<string, unknown> | null
@@ -5796,6 +5797,7 @@ export interface CanonicalSnapshotInfo {
   lazy?: boolean | null
   profile_id?: string | null
   profile_name?: string | null
+  stored_session_id?: string | null
   cwd?: string | null
   terminal_backend?: string | null
   edit_approval_policy?: 'ask' | 'workspace_session' | 'session' | null

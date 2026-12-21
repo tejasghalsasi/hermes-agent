@@ -685,7 +685,7 @@ def local_session_info(authority, ref):
 
 def _classic_cli_fields(authority, ref, live, agent, policy):
     """What main's HermesCLI read off itself for /status, the status bar and the exit summary: the
-    stored title, archived flag, and times, the session's yolo, api_mode, the loaded tool count and a
+    stored session id, title, archived flag, and times, the session's yolo, api_mode, the loaded tool count and a
     masked credential hint (never the key). Lazy sessions report what is known without building an
     agent. ``archived`` is a JSON boolean (``bool(row.get("archived"))``), never SQLite ``1``:
     Desktop's hidden Bot Chat probe uses ``archived === true``."""
@@ -710,7 +710,8 @@ def _classic_cli_fields(authority, ref, live, agent, policy):
         hint = mask_secret(str(agent.api_key))
     tools = getattr(agent, 'tools', None) if agent is not None else None
     started = row.started_at if row is not None else None
-    return {'title': row.title if row is not None else None, 'started_at': started,
+    return {'title': row.title if row is not None else None, 'stored_session_id': stored_id,
+            'started_at': started,
             'last_active_at': (row.last_activity_at if row is not None else None) or started, 'yolo': yolo,
             'archived': bool(row.archived) if row is not None else False,
             'api_mode': api_mode or None, 'tool_count': len(tools) if isinstance(tools, list) else None,

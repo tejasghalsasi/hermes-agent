@@ -11703,6 +11703,18 @@
             "title": "Profile Name",
             "type": "string"
           },
+          "stored_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stored Session Id"
+          },
           "cwd": {
             "anyOf": [
               {
@@ -12658,6 +12670,18 @@
             ],
             "default": null,
             "title": "Profile Name"
+          },
+          "stored_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stored Session Id"
           },
           "cwd": {
             "anyOf": [

@@ -159,6 +159,8 @@ class CanonicalSnapshotInfo(SessionInventoryFields):
     lazy: bool | None = None
     profile_id: str | None = None
     profile_name: str | None = None
+    # The durable stored session id admission receipts target (same value as the snapshot's top-level field).
+    stored_session_id: str | None = None
     cwd: str | None = None
     # The session's frozen terminal backend (``local``, ``docker``, ``ssh``, ...), as the dashboard reports it.
     terminal_backend: str | None = None

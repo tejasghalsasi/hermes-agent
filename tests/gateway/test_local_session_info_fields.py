@@ -414,3 +414,66 @@ async def test_title_republish_racing_a_model_pick_never_repaints_the_old_model(
         release.set()
         await owner.close()
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_session_info_snapshots_and_create_resume_carry_stored_session_id(tmp_path, monkeypatch):
+    """Regression for #173895: ``session.info`` and the create/resume ``info`` projection name the
+    durable stored session id admission receipts target, not a routing-key guess."""
+    from gateway.session_contract import SessionRef
+    from tests.gateway.test_session_create_tier_cwd import _owner
+    from tui_gateway.contracts.registry import CANONICAL_METHODS
+
+    monkeypatch.chdir(tmp_path)
+    store, _runner, authority, owner = _owner(
+        tmp_path / 'owner', monkeypatch, {'model': {'default': 'base-model', 'provider': 'openrouter'}},
+    )
+    try:
+        created = await owner.dispatch({'id': 'c1', 'method': 'session.create', 'params': {
+            'request_id': 'c1', 'source': 'gui', 'cwd': str(tmp_path), 'toolsets': [],
+        }})
+        assert 'result' in created, created
+        reply = created['result']
+        sid, stored = reply['session_id'], reply['stored_session_id']
+        assert stored
+        assert reply['info']['stored_session_id'] == stored
+        CANONICAL_METHODS['session.create'].result.model_validate(reply)
+
+        info = (await owner.dispatch({'id': 'i1', 'method': 'session.info', 'params': {
+            'session_id': sid,
+        }}))['result']
+        assert info['stored_session_id'] == stored
+        assert 'stored_session_id' in CANONICAL_METHODS['session.info'].result.model_fields
+        CANONICAL_METHODS['session.info'].result.model_validate(info)
+
+        resumed = (await owner.dispatch({'id': 'r1', 'method': 'session.resume', 'params': {
+            'session_id': stored,
+        }}))['result']
+        assert resumed['info']['stored_session_id'] == stored
+        CANONICAL_METHODS['session.resume'].result.model_validate(resumed)
+
+        from gateway.session_local import local_session_info, publish_local_session_info
+        ref = SessionRef(authority.profile_id, sid)
+        assert local_session_info(authority, ref)['stored_session_id'] == stored
+
+        publish_local_session_info(authority, ref)
+        stream = authority.sessions[sid].event_stream
+        frames = [e['payload'] for e in stream.since(stream.watermark()[0], 0)['events']
+                  if e.get('type') == 'session.info' and 'stored_session_id' in e.get('payload', {})]
+        assert frames and frames[-1]['stored_session_id'] == stored
+
+        from gateway.session_local_inventory import publish_settled_info
+        published = []
+        turn = SimpleNamespace(
+            _ctx=SimpleNamespace(inbound_message_id=None),
+            _approval_owner=(authority, sid, 1),
+            _runner=_runner,
+            _publish_execution=lambda kind, payload: published.append((kind, payload)),
+        )
+        agent = SimpleNamespace(model='m', tools=None, _cached_system_prompt='', context_compressor=None)
+        publish_settled_info(turn, agent)
+        assert published and published[-1][0] == 'session.info'
+        assert published[-1][1]['stored_session_id'] == stored
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
