@@ -203,6 +203,12 @@ def _reg_status(sp, _p, h: CliHandlers) -> None:
     build_status_parser(sp, cmd_status=h.cmd_status)
 
 
+def _reg_introspect(sp, _p, _h: CliHandlers) -> None:
+    from hermes_cli.subcommands.introspect import build_introspect_parser
+
+    build_introspect_parser(sp)
+
+
 def _reg_pause(sp, _p, _h: CliHandlers) -> None:
     from hermes_cli.subcommands.pause import build_pause_parser
 
@@ -525,6 +531,7 @@ SUBCOMMAND_ENTRIES: tuple[SubcommandEntry, ...] = (
     SubcommandEntry(("logout",), _reg_logout),
     SubcommandEntry(("auth",), _reg_auth),
     SubcommandEntry(("status",), _reg_status),
+    SubcommandEntry(("introspect",), _reg_introspect),
     SubcommandEntry(("pause", "resume"), _reg_pause),
     SubcommandEntry(("cron",), _reg_cron),
     SubcommandEntry(("webhook",), _reg_webhook),
