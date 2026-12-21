@@ -252,6 +252,23 @@ def test_a_seed_without_a_core_lock_record_moves_pins_only_as_far_as_plugins_all
         "holdback", "unrelated"]
 
 
+def test_a_recorded_seed_moves_core_pins_only_as_far_as_plugins_allow(update):
+    """A recorded seed must not let a core bump override a plugin's upper bound (#173951)."""
+    _core, home, plugin, enable, sync, ship = update
+    seed = sync()
+    assert _versions(seed, "pkgb") == ["1.2"]
+    assert seed.with_name(ws.CORE_LOCK_RECORD).is_file()
+    ship("pkgb", "1.3")
+    plugin("holdback", "pkgb>=1.2,<1.3")
+    enable("holdback")
+
+    lock = sync()
+
+    assert _versions(lock, "pkgb") == ["1.2"]
+    plugins = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))["plugins"]
+    assert plugins["enabled"] == ["holdback"] and not plugins.get("disabled")
+
+
 def test_a_bump_to_a_fork_this_python_never_installs_leaves_its_fork_on_cores_pin(update):
     """``-P`` unpins a name in every fork: a bump to the other fork must not float the host's."""
     from pm.environments import runtime_facts_path, venv_python

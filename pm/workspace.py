@@ -1128,6 +1128,30 @@ def core_lock_upgrades(core_lock: Path, seed_lock: Path, *, python: Path | None 
     return upgrades
 
 
+def _lone_exact_pins(lock: Path) -> dict[str, set[str]]:
+    """``name -> versions`` that a lock's package metadata requires with a lone ``==`` pin.
+
+    The lock records every package's ``requires-dist`` specifiers, so a plugin that pins a
+    package to one old version is distinguishable from one that states an upper bound.
+    """
+    import tomllib
+
+    from packaging.utils import canonicalize_name
+
+    pins: dict[str, set[str]] = {}
+    for package in tomllib.loads(lock.read_text(encoding="utf-8-sig")).get("package", []):
+        source = package.get("source", {})
+        if source.get("virtual") == "." or source.get("editable") == ".":
+            continue
+        for requirement in package.get("metadata", {}).get("requires-dist", []):
+            specifier = requirement.get("specifier", "").strip()
+            if not specifier.startswith("==") or "," in specifier or "*" in specifier:
+                continue
+            name = canonicalize_name(requirement.get("name", ""))
+            pins.setdefault(name, set()).add(specifier[2:].strip())
+    return pins
+
+
 def lock_and_sync(
     plugin_dirs: list[Path] | Mapping[Path, Path],
     extras: list[str],
@@ -1143,8 +1167,10 @@ def lock_and_sync(
     """Prepare a fresh generation using explicit inputs and a prepared engine.
 
     The caller selects the seed; uv retains its compatible versions except the
-    *upgrade* requirements (``uv lock -P``), which bind like core pins unless the
-    seed has no core-uv.lock and they conflict: then they become ceilings. Repair
+    *upgrade* requirements (``uv lock -P``), which bind like core pins unless they
+    conflict with a plugin's bounds: then they become ceilings and uv moves each
+    package as far toward core's pin as the plugins allow. A plugin that pins the
+    old version with a lone ``==`` still fails the resolve and is evicted. Repair
     copies the recorded build inputs and never reads current manifests.
     Resolver conflicts remain distinct from download/build failures.
     """
@@ -1169,10 +1195,17 @@ def lock_and_sync(
     try:
         environment.sync(root, extras=extras, frozen=frozen, upgrade=() if frozen else upgrade)
     except ResolutionConflict:
-        if frozen or not upgrade or seed_lock is None or seed_lock.with_name(CORE_LOCK_RECORD).is_file():
+        if frozen or not upgrade or seed_lock is None:
             raise
-        # A seed without core-uv.lock cannot tell a core bump from a plugin cap holding a pin below
-        # core's (#157146): core's pin becomes a ceiling, so it moves as far as the plugins allow.
+        # A core bump can conflict with a plugin's upper bound (#157146, #173951): core's pin
+        # becomes a ceiling, so it moves as far as the plugins allow. A plugin that pins the
+        # old version with a lone ``==`` keeps the existing eviction path.
+        exact = _lone_exact_pins(seed_lock)
+        for requirement in upgrade:
+            name, _, remainder = requirement.partition("==")
+            target = remainder.split(";", 1)[0].strip()
+            if exact.get(name.strip(), set()) - {target}:
+                raise
         (root / "uv.lock").write_bytes(seed_lock.read_bytes())
         environment.sync(root, extras=extras, frozen=False,
                          upgrade=[requirement.replace("==", "<=", 1) for requirement in upgrade])
