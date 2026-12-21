@@ -1768,6 +1768,95 @@ class TestSupervisorReconnect:
         assert adapter.has_fatal_error is True
         assert adapter.fatal_error_code == "pubsub_reconnect_exhausted"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("raise_from", ["future", "subscribe"])
+    async def test_not_found_is_permanent_fatal(self, adapter, monkeypatch, raise_from):
+        """A deleted subscription (NotFound) is terminal, matching connect()."""
+        async def _instant(*args, **kwargs):
+            return None
+        monkeypatch.setattr(
+            "plugins.platforms.google_chat.adapter.asyncio.sleep", _instant
+        )
+        writes = []
+        monkeypatch.setattr(
+            "gateway.status.publish_runtime_status", lambda **kw: writes.append(kw)
+        )
+        adapter._mark_connected()
+        calls = []
+
+        class _NotFoundFuture:
+            def result(self, timeout=None):
+                raise _gc_mod.gax_exceptions.NotFound("Resource not found")
+
+        def _subscribe(*args, **kwargs):
+            calls.append(1)
+            if len(calls) >= 3:
+                # Bound the unfixed retry loop so this test fails instead of hanging.
+                adapter._shutting_down = True
+            if raise_from == "subscribe":
+                raise _gc_mod.gax_exceptions.NotFound("Resource not found")
+            return _NotFoundFuture()
+
+        adapter._subscriber.subscribe = _subscribe
+
+        await asyncio.wait_for(adapter._run_supervisor(), timeout=5)
+
+        assert len(calls) == 1
+        assert adapter.fatal_error_code == "subscription_not_found"
+        assert adapter.fatal_error_message == (
+            "Pub/Sub subscription not found at configured path"
+        )
+        assert adapter.fatal_error_retryable is False
+        assert adapter.is_connected is False
+        assert writes[-1]["platform_state"] == "fatal"
+        assert writes[-1]["error_code"] == "subscription_not_found"
+
+    @pytest.mark.asyncio
+    async def test_stream_failures_from_future_count_toward_attempt_budget(
+        self, adapter, monkeypatch
+    ):
+        """Every failed stream future consumes one attempt, even when subscribe()
+        returns a future successfully each time."""
+        async def _instant(*args, **kwargs):
+            return None
+        monkeypatch.setattr(
+            "plugins.platforms.google_chat.adapter.asyncio.sleep", _instant
+        )
+        bounds = []
+        monkeypatch.setattr(
+            "plugins.platforms.google_chat.adapter.random.uniform",
+            lambda lo, hi: bounds.append(hi) or hi,
+        )
+        writes = []
+        monkeypatch.setattr(
+            "gateway.status.publish_runtime_status", lambda **kw: writes.append(kw)
+        )
+        adapter._mark_connected()
+        calls = []
+
+        class _DiedFuture:
+            def result(self, timeout=None):
+                raise RuntimeError("stream died")
+
+        def _subscribe(*args, **kwargs):
+            calls.append(1)
+            if len(calls) >= adapter._MAX_RECONNECT_ATTEMPTS + 2:
+                # Unfixed code resets attempt after every subscribe() and never
+                # reaches the budget; cap its loop so the regression fails.
+                adapter._shutting_down = True
+            return _DiedFuture()
+
+        adapter._subscriber.subscribe = _subscribe
+
+        await asyncio.wait_for(adapter._run_supervisor(), timeout=5)
+
+        assert len(calls) == adapter._MAX_RECONNECT_ATTEMPTS
+        assert adapter.fatal_error_code == "pubsub_reconnect_exhausted"
+        assert adapter.fatal_error_retryable is False
+        assert adapter.is_connected is False
+        assert writes[-1]["platform_state"] == "fatal"
+        assert bounds == [2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 120.0, 120.0, 120.0]
+
 
 # ===========================================================================
 # Authorization: email-path check via user_id_alt

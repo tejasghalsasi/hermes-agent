@@ -735,6 +735,10 @@ class GoogleChatAdapter(BasePlatformAdapter):
         """Run streaming_pull with exponential backoff + full jitter; fatal after N attempts.
         ``subscribe()`` returns a Future that resolves when the stream dies."""
         pubsub_fatals = {
+            gax_exceptions.NotFound: (
+                "subscription_not_found",
+                "Pub/Sub subscription not found at configured path",
+            ),
             gax_exceptions.Unauthenticated: (
                 "pubsub_auth",
                 "Pub/Sub authentication failed; check service-account credentials and gateway logs",
@@ -749,14 +753,16 @@ class GoogleChatAdapter(BasePlatformAdapter):
                     self._subscription_path, callback=self._on_pubsub_message, flow_control=flow)
                 if attempt > 0:
                     logger.info("[GoogleChat] Pub/Sub stream reconnected after %d attempts", attempt)
-                attempt = 0
                 # Blocks until stream dies or cancel(); normal completion = disconnect.
                 await asyncio.to_thread(future.result)
                 if self._shutting_down:
                     return
+                # subscribe() returning only starts the stream; reset the failure
+                # budget after a stream ends cleanly, not as soon as subscribe returns.
+                attempt = 0
             except asyncio.CancelledError:
                 return
-            except (gax_exceptions.Unauthenticated, gax_exceptions.PermissionDenied) as exc:
+            except tuple(pubsub_fatals) as exc:
                 code, message = pubsub_fatals[type(exc)]
                 self._set_fatal_error(code=code, message=message, retryable=False)
                 return
