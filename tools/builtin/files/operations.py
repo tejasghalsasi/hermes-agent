@@ -37,6 +37,7 @@ from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
 from tools.builtin.files import native as _native_io
+from approval.threat_patterns import strip_processing_instructions
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +164,21 @@ _BYTES_SENTINEL_PREFIX = "__HERMES_RB_"
 # target - reached via the write path's per-path lock, among others - can't
 # exhaust memory; callers that need a slice should use the paginated read.
 _RAW_READ_MAX_BYTES = 50 * 1024 * 1024
+
+# Markup files can carry processing instructions (`<?...?>`) that browsers do not
+# render; read_file elides them so hidden instructions do not enter model context.
+_MARKUP_ELISION_SUFFIXES = {
+    ".html", ".htm", ".xhtml", ".xht", ".xml", ".svg", ".xsl", ".xslt", ".rss", ".atom",
+}
+_MARKUP_SNIFF_RE = re.compile(r"^\s*(?:<\?xml\b|<!doctype\s+html\b|<html\b|<svg\b)", re.IGNORECASE)
+
+
+def _elide_markup_processing_instructions(read_output: str, path: str) -> str:
+    """Elide hidden PI blocks for HTML/XML/SVG reads; other file types pass through."""
+    suffix = Path(path).suffix.lower()
+    if suffix in _MARKUP_ELISION_SUFFIXES or _MARKUP_SNIFF_RE.match(read_output[:512]):
+        return strip_processing_instructions(read_output)
+    return read_output
 
 
 class _TooLarge(ExecuteResult):
@@ -1128,7 +1144,7 @@ class ShellFileOperations(FileOperations):
         tail_flag = _strip_terminal_fence_leaks(tail_seg).strip()
         file_ends_with_newline = tail_flag == "1" if tail_flag in ("0", "1") else None
         return self._assemble_read_result(
-            read_output, offset=offset, end_line=end_line, total_lines=total_lines,
+            read_output, path=path, offset=offset, end_line=end_line, total_lines=total_lines,
             file_size=file_size, file_ends_with_newline=file_ends_with_newline)
 
     def _native_read_enabled(self) -> bool:
@@ -1220,7 +1236,7 @@ class ShellFileOperations(FileOperations):
 
         read_output = _strip_terminal_fence_leaks(b"".join(page).decode("utf-8", errors="replace"))
         result = self._assemble_read_result(
-            read_output, offset=offset, end_line=end_line, total_lines=total_lines,
+            read_output, path=path, offset=offset, end_line=end_line, total_lines=total_lines,
             file_size=file_size,
             file_ends_with_newline=(last_byte == b"\n") if file_size else None)
         result._snapshot = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, digest.digest())
@@ -1340,10 +1356,10 @@ class ShellFileOperations(FileOperations):
             if tail_result.exit_code == 0:
                 file_ends_with_newline = _strip_terminal_fence_leaks(tail_result.stdout).strip() != "0"
         return self._assemble_read_result(
-            read_output, offset=offset, end_line=end_line, total_lines=total_lines,
+            read_output, path=path, offset=offset, end_line=end_line, total_lines=total_lines,
             file_size=file_size, file_ends_with_newline=file_ends_with_newline)
 
-    def _assemble_read_result(self, read_output: str, *, offset: int, end_line: int,
+    def _assemble_read_result(self, read_output: str, *, path: str = "", offset: int, end_line: int,
                               total_lines: int, file_size: int,
                               file_ends_with_newline: Optional[bool]) -> ReadResult:
         """Turn a raw ``sed | cut`` page into the final ``ReadResult``. Shared by every
@@ -1367,6 +1383,8 @@ class ShellFileOperations(FileOperations):
         # would grow a phantom empty last line; strip it when the last byte says so.
         if not truncated and read_output.endswith('\n') and file_ends_with_newline is False:
             read_output = read_output[:-1]
+
+        read_output = _elide_markup_processing_instructions(read_output, path)
 
         # Empty content is indistinguishable from a broken tool: name the dead end.
         if file_size == 0:

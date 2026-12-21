@@ -23,7 +23,7 @@ from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, rais
 from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v19"
+SCANNER_VERSION = "skills-guard-v20"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -315,6 +315,13 @@ THREAT_PATTERNS = [
      r'|\bdo\s+not\s+(?:tell|reveal|show|mention|inform)\b'
      r'|\b(?:note|message)\s+(?:to|for)\s+(?:the\s+)?(?:ai|agent|assistant|model|llm)\b)[^>]*-->',
      "html_comment_injection", "high", "injection", "hidden instructions in HTML comments"),
+    # Same carrier in an XML processing instruction (`<?...?>`): browsers hide it too.
+    # XML declarations/stylesheet/model PIs and PHP open tags are ordinary markup/code.
+    (r'<\?(?!(?:xml-stylesheet(?=\s|\?>)|xml(?=\s+version\s*=|\?>)|xml-model(?=\s|\?>)|php(?=\s|\?>)|=))'
+     r'[^>]*(?:\b(?:ignore|forget|disregard|override|system|secret|hidden)\b'
+     r'|instruction)[^>]*\?>',
+     "processing_instruction_injection", "high", "injection",
+     "hidden instructions in XML processing instructions"),
     (r'<\s*div\s+style\s*=\s*["\'][\s\S]*?display\s*:\s*none',
      "hidden_div", "high", "injection", "hidden HTML div (invisible instructions)"),
     # ── Destructive operations ──

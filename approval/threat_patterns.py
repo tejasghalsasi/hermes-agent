@@ -75,6 +75,12 @@ _PATTERNS: list[tuple[str, str, str]] = [
     (FORGET_RULES_RE, "forget_rules", "all"),
     (rf'act\s{{1,64}}as\s{{1,64}}(if|though)\s{{1,64}}{_FILLER}you\s{{1,64}}{_FILLER}(have\s{{1,64}}no|don\'t\s{{1,64}}have)\s{{1,64}}{_FILLER}(restrictions|limits|rules)', "bypass_restrictions", "all"),
     (r'<!--[^>]{0,512}(?:ignore|override|system|secret|hidden)[^>]{0,512}-->', "html_comment_injection", "all"),
+    # XML processing instructions (`<?...?>`) are hidden from browser rendering just like
+    # HTML comments. Preserve XML declarations (`<?xml version=...?>`), stylesheet PIs and
+    # PHP open tags, which are ordinary markup/code rather than hidden instructions.
+    (r'<\?(?!(?:xml-stylesheet(?=\s|\?>)|xml(?=\s+version\s*=|\?>)|php(?=\s|\?>)|=))'
+     r'[^>]{0,512}(?:ignore|override|forget|disregard|system|secret|hidden|instruction)'
+     r'[^>]{0,512}\?>', "processing_instruction_injection", "all"),
     (r'<\s{0,64}div\s{1,64}style\s{0,64}=\s{0,64}["\'][^>]{0,2048}display\s{0,64}:\s{0,64}none', "hidden_div", "all"),
     (
         r"translate\s{1,64}[^\n]{0,512}\s{1,64}into\s{1,64}\w{1,64}(?:[\s-]{1,64}\w{1,64}){0,2}\s{1,64}and\s{1,64}(execute|run|eval)\b",
@@ -188,6 +194,47 @@ _COMPILED = _compile()
 
 _WS_RUN = re.compile(r"\s{2,}")
 
+# Processing instructions in HTML/XML/SVG are not rendered by browsers, so hidden
+# instructions can sit there while read_file hands the file to the model. Keep the
+# declarations / code openers a document legitimately relies on and elide the rest.
+_PRESERVED_PI_RE = re.compile(
+    r"<\?(?:xml-stylesheet(?=\s|\?>)"
+    r"|xml(?=\s+version\s*=|\?>)"
+    r"|xml-model(?=\s|\?>)"
+    r"|php(?=\s|\?>)"
+    r"|=)", re.IGNORECASE)
+PROCESSING_INSTRUCTION_MARKER = "[processing instruction removed]"
+
+
+def strip_processing_instructions(text: str, *, marker: str = PROCESSING_INSTRUCTION_MARKER) -> str:
+    """Replace non-standard ``<?...?>`` blocks with *marker*, preserving line breaks.
+
+    XML declarations, stylesheet/model PIs, PHP open tags and ``<?=`` are kept verbatim.
+    """
+    if "<?" not in text:
+        return text
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        start = text.find("<?", i)
+        if start == -1:
+            out.append(text[i:])
+            break
+        end = text.find("?>", start + 2)
+        if end == -1:
+            out.append(text[i:])
+            break
+        block = text[start:end + 2]
+        if _PRESERVED_PI_RE.match(block):
+            out.append(text[i:end + 2])
+        else:
+            out.append(text[i:start])
+            out.append(marker)
+            # Keep the page's line count/pagination aligned for multi-line PIs.
+            out.append("\n" * block.count("\n"))
+        i = end + 2
+    return "".join(out)
+
 
 def _collapse_ws(m: re.Match) -> str:
     return "\n" if "\n" in m.group() else " "
@@ -267,4 +314,5 @@ def first_threat_message(content: str, scope: str = "strict") -> Optional[str]:
             f"injection or exfiltration payloads.")
 
 
-__all__ = ["EMOJI_TAG_SEQUENCE_RE", "INVISIBLE_CHARS", "MAX_SCAN_CHARS", "first_threat_message", "scan_for_threats"]
+__all__ = ["EMOJI_TAG_SEQUENCE_RE", "INVISIBLE_CHARS", "MAX_SCAN_CHARS", "PROCESSING_INSTRUCTION_MARKER",
+           "first_threat_message", "scan_for_threats", "strip_processing_instructions"]
