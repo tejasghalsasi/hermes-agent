@@ -46,6 +46,16 @@ def daemon_identity(env: dict) -> tuple[str, ...]:
     return (*(env.get(k, "") for k in HARNESS_DIR_KEYS), env.get("BU_NAME", "default"))
 
 
+def daemon_owner_key(env: dict, profile: str) -> tuple[str, str]:
+    """``(profile, BU_NAME)`` of the daemon a call with ``env`` drives, independent of its harness dirs.
+
+    The dirs in ``daemon_identity`` move when the profile's harness home changes (e.g. the Bot Desktop's
+    XDG_CONFIG_HOME starts applying); the same profile and session name still name one daemon to own, so
+    ownership/replacement is keyed on this instead.
+    """
+    return (profile, env.get("BU_NAME", "default"))
+
+
 def daemon_env(env: dict, identity: tuple[str, ...]) -> dict:
     """``env`` re-pointed at the daemon ``identity`` names (its own dirs and BU_NAME)."""
     *dirs, name = identity

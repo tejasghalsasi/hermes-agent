@@ -30,7 +30,7 @@ from hermes_constants import get_hermes_home, hermes_home_key
 from pm.environments import site_import_paths
 from tools import browser_harness_lease as harness_lease
 from tools.browser_harness_dirs import (
-    daemon_env, daemon_identity, harness_current_target, harness_owner, harness_pid_file,
+    daemon_env, daemon_identity, daemon_owner_key, harness_current_target, harness_owner, harness_pid_file,
     namespace_harness_dirs, sidecar_daemon_name)
 from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
@@ -880,10 +880,16 @@ def _reload_daemons(daemons) -> bool:  # each ``daemon_identity`` daemon, with i
         if not stopped:
             all_ok = False
         with _owned_daemon_groups_lock:
-            pgid = _owned_daemon_groups.pop(daemon, None)
+            pgid = _forget_owned_daemon_locked(daemon)
         if pgid is not None:
             release_process_group_once_empty(pgid)  # a daemon --reload failed to stop stays covered
     return all_ok
+
+
+def _owned_daemon_key(env: dict) -> tuple[str, str]:
+    """Stable ``(profile, BU_NAME)`` ownership key for the daemon behind ``env`` (``daemon_owner_key``):
+    the dirs may move (the Bot Desktop's XDG_CONFIG_HOME applies/restarts), the profile and name do not."""
+    return daemon_owner_key(env, hermes_home_key(env.get("HERMES_HOME") or None))
 
 
 # Daemon identity (``daemon_identity``: its dirs + BU_NAME) -> process group of the harness daemon this
@@ -891,8 +897,52 @@ def _reload_daemons(daemons) -> bool:  # each ``daemon_identity`` daemon, with i
 # is how a session persists across browser_exec calls), which also means it outlives a SIGKILLed or
 # OOM-killed Hermes forever (#121095). Its group goes to this process's owner-death supervisor, so it
 # dies with us however we die.
+# Stable ownership key (``_owned_daemon_key``: profile + BU_NAME) -> identity of the daemon currently
+# owned for it. The harness dirs in the identity can change between calls for the same profile and
+# session (e.g. the Bot Desktop's XDG_CONFIG_HOME starts applying); the old daemon is then still the one
+# the new daemon replaces.
 _owned_daemon_groups: dict[tuple[str, ...], int] = {}
+_owned_daemon_by_owner: dict[tuple[str, str], tuple[str, ...]] = {}
 _owned_daemon_groups_lock = threading.Lock()
+
+
+def _forget_owned_daemon_locked(daemon: tuple[str, ...]) -> Optional[int]:
+    """Drop owned daemon ``daemon`` (and its stable-key index entry); return its process group."""
+    pgid = _owned_daemon_groups.pop(daemon, None)
+    for owner, identity in list(_owned_daemon_by_owner.items()):
+        if identity == daemon:
+            del _owned_daemon_by_owner[owner]
+    return pgid
+
+
+def _is_harness_daemon_leader(pid: int) -> bool:
+    """``pid`` is this user's ``browser_harness.daemon`` leading its own session (as at ownership)."""
+    import psutil
+    try:
+        proc = psutil.Process(pid)
+        argv = proc.cmdline()
+        return (os.getsid(pid) == pid and proc.uids().real == os.getuid()
+                and argv[argv.index("-m") + 1] == "browser_harness.daemon")
+    except (OSError, ValueError, IndexError, psutil.Error):
+        return False
+
+
+def _stop_superseded_daemon(identity: tuple[str, ...], pid: int) -> None:
+    """Stop a daemon this process owned for the same profile + BU_NAME under its previous harness dirs
+    (the dirs moved, e.g. the Bot Desktop's XDG_CONFIG_HOME applied). The harness's own identity-checked
+    ``--reload`` stops it and cleans its endpoint; if it is still there (pending spawn, no CLI, or no
+    IPC), signal the owned process group. A survivor stays covered by the owner-death supervisor: its
+    group is released only once empty."""
+    _reload_daemons([identity])
+    if release_process_group_once_empty(pid, timeout=0):
+        return
+    if not (_is_harness_daemon_leader(pid) and spawned_by_this_process(pid)):
+        return  # gone, or a reused pid: never signal a stranger
+    for sig, wait in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 1.0)):
+        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(pid, sig)  # windows-footgun: ok — POSIX: _own_harness_daemon returns on nt
+        if release_process_group_once_empty(pid, timeout=wait):
+            return
 
 
 def _own_harness_daemon(env: dict) -> Optional[bool]:
@@ -917,6 +967,7 @@ def _own_harness_daemon(env: dict) -> Optional[bool]:
     import psutil
 
     daemon = daemon_identity(env)
+    owner = _owned_daemon_key(env)
     pid = _published_daemon_pid(env)
     if pid is None:
         logger.debug("browser_exec: no harness daemon pid published for %s", daemon[-1])
@@ -936,12 +987,21 @@ def _own_harness_daemon(env: dict) -> Optional[bool]:
         logger.debug("browser_exec: no harness daemon to supervise for %s: %s", daemon[-1], exc)
         return None
     with _owned_daemon_groups_lock:
+        previous = _owned_daemon_by_owner.get(owner)
+        replaced_old = None
+        if previous is not None and previous != daemon:
+            replaced_old = (previous, _owned_daemon_groups.pop(previous, None))
         replaced = _owned_daemon_groups.get(daemon)
         _owned_daemon_groups[daemon] = pid
+        _owned_daemon_by_owner[owner] = daemon
     own_process_groups([pid])
     register_child(pid, "browser-harness-daemon")
-    if replaced is not None:
+    if replaced is not None and replaced != pid:
         release_process_group_once_empty(replaced, timeout=0)  # the daemon it replaced; a survivor stays covered
+    if replaced_old is not None:
+        old_identity, old_pid = replaced_old
+        if old_pid is not None and old_pid != pid:
+            _stop_superseded_daemon(old_identity, old_pid)  # same profile + BU_NAME under its previous harness dirs
     return True
 
 

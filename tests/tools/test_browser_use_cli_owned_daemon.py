@@ -75,6 +75,7 @@ def registered(monkeypatch):
         monkeypatch.setattr(browser_use_cli, name, lambda pgids, verb=verb: calls.append((verb, list(pgids))))
     monkeypatch.setattr(browser_use_cli, "register_child", lambda pid, purpose: None)
     monkeypatch.setattr(browser_use_cli, "_owned_daemon_groups", {})
+    monkeypatch.setattr(browser_use_cli, "_owned_daemon_by_owner", {})
     return calls
 
 
@@ -114,6 +115,97 @@ def test_an_owned_harness_daemon_is_not_re_verified_and_a_replacement_releases_t
     monkeypatch.setattr(browser_use_cli, "spawned_by_this_process", lambda pid: True)
     browser_use_cli._own_harness_daemon(env)
     assert registered[1:] == [("register", [proc.pid]), ("unregister", [earlier.pid])]
+
+
+def _standin_daemon(tmp_path: Path, label: str) -> tuple[subprocess.Popen, Path]:
+    """A detached stand-in harness daemon (its own package root and runtime dir) started by this test
+    process, exactly like one the CLI starts under a profile's harness dirs."""
+    root = tmp_path / label
+    pkg = root / "pkgroot" / "browser_harness"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "daemon.py").write_text("import time\ntime.sleep(300)\n", encoding="utf-8")
+    proc = _spawn_daemon(root, process_identity.spawn_env("browser-harness-daemon"))
+    runtime = root / "runtime"
+    runtime.mkdir()
+    return proc, runtime
+
+
+def _reap_daemon(proc: subprocess.Popen) -> None:
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait(timeout=10)
+
+
+def test_a_daemon_under_previous_harness_dirs_is_stopped_when_its_replacement_starts(
+        tmp_path, registered, monkeypatch):
+    """The same profile + BU_NAME under new harness dirs (the Bot Desktop's XDG_CONFIG_HOME applied or
+    the screen restarted) is the same session's daemon: owning the replacement must stop the old daemon
+    instead of leaving two alive until the gateway exits."""
+    old_proc, old_runtime = _standin_daemon(tmp_path, "old")
+    new_proc, new_runtime = _standin_daemon(tmp_path, "new")
+    reloads = []
+    monkeypatch.setattr(browser_use_cli, "_reload_daemons", lambda daemons: reloads.extend(daemons) or True)
+    try:
+        _publish(old_runtime, "bu-work", old_proc.pid)
+        _publish(new_runtime, "bu-work", new_proc.pid)
+        home = str(tmp_path / "home")
+        old_env = {"HERMES_HOME": home, "BH_RUNTIME_DIR": str(old_runtime), "BU_NAME": "work"}
+        new_env = {"HERMES_HOME": home, "BH_RUNTIME_DIR": str(new_runtime), "BU_NAME": "work"}
+        old_id, new_id = browser_use_cli.daemon_identity(old_env), browser_use_cli.daemon_identity(new_env)
+        assert old_id != new_id
+        assert browser_use_cli._owned_daemon_key(old_env) == browser_use_cli._owned_daemon_key(new_env)
+
+        assert browser_use_cli._own_harness_daemon(old_env) is True
+        assert browser_use_cli._own_harness_daemon(new_env) is True
+
+        assert reloads == [old_id]  # stopped through the harness's own --reload for its old identity
+        old_proc.wait(timeout=10)
+        assert old_proc.returncode is not None
+        assert not _group_alive(old_proc.pid)
+        assert new_proc.poll() is None  # the replacement keeps running
+        assert browser_use_cli._owned_daemon_groups == {new_id: new_proc.pid}
+        assert browser_use_cli._owned_daemon_by_owner == {browser_use_cli._owned_daemon_key(new_env): new_id}
+        assert [c for c in registered if c[0] == "register"] == [
+            ("register", [old_proc.pid]), ("register", [new_proc.pid])]
+        assert ("unregister", [old_proc.pid]) in registered
+    finally:
+        _reap_daemon(old_proc)
+        _reap_daemon(new_proc)
+
+
+def test_replacement_leaves_another_profiles_or_sessions_daemon_alone(tmp_path, registered, monkeypatch):
+    """Ownership is keyed on profile + BU_NAME: a daemon for another profile, or another session name in
+    the same profile, is a different owner and must not be stopped or re-keyed."""
+    work_proc, work_runtime = _standin_daemon(tmp_path, "work")
+    other_profile_proc, other_profile_runtime = _standin_daemon(tmp_path, "other-profile")
+    other_name_proc, other_name_runtime = _standin_daemon(tmp_path, "other-name")
+    reloads = []
+    monkeypatch.setattr(browser_use_cli, "_reload_daemons", lambda daemons: reloads.extend(daemons) or True)
+    try:
+        for runtime, stem, proc in ((work_runtime, "bu-work", work_proc),
+                                    (other_profile_runtime, "bu-work", other_profile_proc),
+                                    (other_name_runtime, "bu-other", other_name_proc)):
+            _publish(runtime, stem, proc.pid)
+        profile_a, profile_b = str(tmp_path / "profile-a"), str(tmp_path / "profile-b")
+        envs = [
+            {"HERMES_HOME": profile_a, "BH_RUNTIME_DIR": str(work_runtime), "BU_NAME": "work"},
+            {"HERMES_HOME": profile_b, "BH_RUNTIME_DIR": str(other_profile_runtime), "BU_NAME": "work"},
+            {"HERMES_HOME": profile_a, "BH_RUNTIME_DIR": str(other_name_runtime), "BU_NAME": "other"},
+        ]
+        assert len({browser_use_cli._owned_daemon_key(env) for env in envs}) == 3
+        for env in envs:
+            assert browser_use_cli._own_harness_daemon(env) is True
+
+        assert reloads == []
+        for proc in (work_proc, other_profile_proc, other_name_proc):
+            assert proc.poll() is None  # every daemon still owned and running
+        assert set(browser_use_cli._owned_daemon_groups.values()) == {
+            work_proc.pid, other_profile_proc.pid, other_name_proc.pid}
+        assert len(browser_use_cli._owned_daemon_by_owner) == 3
+    finally:
+        for proc in (work_proc, other_profile_proc, other_name_proc):
+            _reap_daemon(proc)
 
 
 def test_a_pid_file_naming_something_else_is_never_registered(tmp_path, registered):

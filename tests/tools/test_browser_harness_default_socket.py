@@ -128,6 +128,26 @@ def test_bot_desktop_screen_keeps_the_profiles_daemon_identity(tmp_path, monkeyp
     assert seen[0] == seen[1] == seen[2]
 
 
+def test_daemon_ownership_key_ignores_the_harness_dirs(tmp_path, monkeypatch):
+    """The harness dirs move when the profile's harness home changes (e.g. the Bot Desktop's
+    XDG_CONFIG_HOME starts applying), which gives a new ``daemon_identity``; the same profile and
+    BU_NAME still name one session's daemon, so the ownership key stays the same."""
+    from hermes_constants import hermes_home_key
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hh"))
+    monkeypatch.setattr(bs, "build_browser_env", lambda: {"HOME": str(tmp_path / "u")})
+    identities, owners = [], []
+    for xdg in (tmp_path / "xdg-old", tmp_path / "xdg-new"):
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+        env = bu_cli._base_subprocess_env()
+        env["BU_NAME"] = "work"
+        identities.append(harness_dirs.daemon_identity(env))
+        owners.append(bu_cli._owned_daemon_key(env))
+    assert identities[0] != identities[1]  # the dirs changed: a different on-disk daemon identity
+    assert owners[0] == owners[1] == (hermes_home_key(), "work")
+    assert bu_cli._owned_daemon_key({"HERMES_HOME": str(tmp_path / "other"), "BU_NAME": "work"}) != owners[0]
+    assert bu_cli._owned_daemon_key({**env, "BU_NAME": "other"}) != owners[0]
+
+
 @pytest.mark.platforms("posix")
 def test_runtime_root_is_the_users_private_xdg_dir_else_none(tmp_path, monkeypatch):
     monkeypatch.setattr(harness_dirs, "claim_private_dir", _REAL_CLAIM)
