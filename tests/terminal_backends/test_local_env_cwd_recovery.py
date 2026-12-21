@@ -79,7 +79,10 @@ class TestRunBashCwdRecovery:
 
     @pytest.fixture(autouse=True)
     def _no_supervisor(self, monkeypatch):
+        import contextlib
+
         # The faked Popen must see only the command, not the owner-death supervisor's spawn.
+        monkeypatch.setattr("terminal_backends.local.registering_spawn", lambda: contextlib.nullcontext({}))
         monkeypatch.setattr("terminal_backends.local.own_process_groups", lambda pgids: None)
         monkeypatch.setattr("terminal_backends.local.release_process_groups", lambda pgids: None)
 

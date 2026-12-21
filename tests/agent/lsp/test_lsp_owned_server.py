@@ -54,7 +54,10 @@ def _client(workspace: Path, script: str, **extra_env: str) -> LSPClient:
 
 @pytest.fixture
 def recorded(monkeypatch):
+    import contextlib
+
     calls: list = []
+    monkeypatch.setattr(lsp_client, "registering_spawn", lambda: contextlib.nullcontext({}))
     monkeypatch.setattr(lsp_client, "own_process_groups", lambda pgids: calls.append(("own", list(pgids))))
     monkeypatch.setattr(process_identity, "release_process_groups", lambda pgids: calls.append(("release", list(pgids))))
 
