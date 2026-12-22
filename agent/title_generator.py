@@ -453,8 +453,10 @@ def _title_from_reasoning(message: Any) -> str:
 
 
 # Code pages a model's UTF-8 bytes have come back through (``à`` = C3 A0 read as cp1250 gives ``Ă`` plus
-# a no-break space, which the whitespace collapse below would then make permanent).
-_MOJIBAKE_CODECS = ("cp1252", "cp1250", "latin-1")
+# a no-break space, which the whitespace collapse below would then make permanent). iso8859_16 is the
+# Romanian/Latin-10 page French accents land in (``è`` = C3 A8 as ``Ăş``); cp874 is the Thai page
+# (``é`` = C3 A9 as ``รฉ``).
+_MOJIBAKE_CODECS = ("cp1252", "cp1250", "latin-1", "iso8859_16", "cp874")
 
 
 def _repair_mojibake(text: str, typed: Optional[set[str]] = None) -> str:
@@ -479,7 +481,8 @@ def _typed_chars(source: str) -> set[str]:
 
 def _byte_spellings() -> dict[str, tuple[int, ...]]:
     """Each glyph a UTF-8 byte >= 0x80 shows as under the code pages models echo: cp1252/cp1250/latin-1
-    plus Greek cp1253 and Turkish cp1254 (#149025's ``ArkadaμƒΔ±ΕŸ`` mixes cp1252 and cp1253 glyphs)."""
+    plus Greek cp1253 and Turkish cp1254 (#149025's ``ArkadaμƒΔ±ΕŸ`` mixes cp1252 and cp1253 glyphs),
+    and the iso8859_16 / cp874 pages from ``_MOJIBAKE_CODECS``."""
     table: dict[str, list[int]] = {}
     for codec in (*_MOJIBAKE_CODECS, "cp1253", "cp1254"):
         for byte in range(0x80, 0x100):
@@ -493,17 +496,23 @@ def _byte_spellings() -> dict[str, tuple[int, ...]]:
 _BYTE_SPELLINGS = _byte_spellings()
 
 
-def _decode_spelled(glyphs: str) -> str:
-    """The single character whose UTF-8 bytes ``glyphs`` spell, one glyph per byte; ``""`` otherwise."""
+def _decode_spelled(glyphs: str, typed: Optional[set[str]] = None) -> str:
+    """The single character whose UTF-8 bytes ``glyphs`` spell, one glyph per byte; ``""`` otherwise.
+    A glyph pair can spell more than one character (``Ăş`` is cp1250 for ``ú`` and iso8859_16 for ``è``),
+    so with ``typed`` the first decoding that lands on a character the user typed wins."""
     options = [_BYTE_SPELLINGS.get(glyph) for glyph in glyphs]
     if not all(options):
         return ""
+    first = ""
     for combo in itertools.product(*options):
         with suppress(UnicodeDecodeError):
             decoded = bytes(combo).decode("utf-8")
             if len(decoded) == 1:
-                return decoded
-    return ""
+                if typed is None or decoded in typed:
+                    return decoded
+                if not first:
+                    first = decoded
+    return first
 
 
 def _repair_spelled_chars(text: str, typed: set[str]) -> Optional[str]:
@@ -517,7 +526,7 @@ def _repair_spelled_chars(text: str, typed: set[str]) -> Optional[str]:
     out: list[str] = []
     i, repaired = 0, False
     while i < len(text):
-        char = next((c for n in (2, 3, 4) if (c := _decode_spelled(text[i:i + n])) in typed), "")
+        char = next((c for n in (2, 3, 4) if (c := _decode_spelled(text[i:i + n], typed)) in typed), "")
         if char:
             i += len(char.encode("utf-8"))
             out.append(char)

@@ -1,6 +1,6 @@
 import pytest
 
-from agent.title_generator import _clean_title, _repair_mojibake, auto_title_session, generate_title
+from agent.title_generator import _clean_title, _decode_spelled, _repair_mojibake, auto_title_session, generate_title
 from tests.fakes.fake_llm_provider import Text
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import storage_handle
@@ -56,3 +56,39 @@ def test_rejected_damaged_title_falls_back_to_the_users_words(tmp_path, fake_llm
 def test_correct_non_latin_titles_are_untouched(title, fake_llm):
     fake_llm.push_aux(Text(title))
     assert generate_title(TURKISH + " Привет мир Ελληνικά 日本語 à Paul Ăştia pașii") == title
+
+
+@pytest.mark.parametrize(("source", "model_output", "expected"), [
+    # UTF-8 read through iso8859_16 (French è as the cp1250 pair, à as the cp1250 pair plus NBSP that
+    # the whitespace collapse turns into a space) and cp874 (Thai page, é as two Thai glyphs).
+    (
+        "Diagnostiquer accès serveur de mise à jour",
+        "Diagnostiquer acc\u0102\u0161s serveur de mise \u0102\u00a0 jour",
+        "Diagnostiquer accès serveur de mise à jour",
+    ),
+    (
+        "Concevoir système lumières connectées Home Assistant",
+        "Concevoir syst\u0102\u0161me lumi\u0102\u0161res connect\u0102\u00a9es Home Assistant",
+        "Concevoir système lumières connectées Home Assistant",
+    ),
+    (
+        "Télécharger manifest depuis lien dashboard extension",
+        "T\u0e23\u0e09l\u0e23\u0e09charger manifest depuis lien dashboard extension",
+        "Télécharger manifest depuis lien dashboard extension",
+    ),
+])
+def test_utf8_read_as_iso8859_16_or_cp874_is_restored(source, model_output, expected, fake_llm):
+    fake_llm.push_aux(Text(model_output))
+    assert generate_title(source) == expected
+
+
+def test_cp874_title_without_source_is_restored():
+    assert _repair_mojibake(
+        "T\u0e23\u0e09l\u0e23\u0e09charger manifest depuis lien dashboard extension"
+    ) == "Télécharger manifest depuis lien dashboard extension"
+
+
+def test_byte_spelled_pair_prefers_the_character_the_user_typed():
+    # The pair spells cp1252 ``Ú`` and iso8859_16 ``è``; the user typed French, so è wins.
+    assert _decode_spelled("\u0102\u0161", {"\u00e8"}) == "\u00e8"
+    assert _decode_spelled("\u0102\u0161") == "\u00da"
