@@ -312,6 +312,28 @@ def _next_provider_chunk(callback: Callable[..., Any], raw_iterator: Any) -> tup
         return None, True
 
 
+def _shutdown_provider_reader_socket(raw_stream: Any) -> None:
+    """Wake a reader thread still parked in an abandoned attempt's provider socket (#174256).
+
+    ``_provider_stream`` reads every provider chunk through ``asyncio.to_thread``; asyncio cannot
+    interrupt a thread blocked in a C-level ``ssl.read``, so an attempt that errors or is closed
+    mid-read leaves the borrowed worker thread on the connection's socket for the life of the
+    process (one core pinned, no log line). ``shutdown(SHUT_RDWR)`` is FD-safe from any thread
+    and wakes the reader without releasing the descriptor, which stays with the owner's close.
+    """
+    response = getattr(raw_stream, "response", None)
+    if response is None:
+        return
+    try:
+        from agent.agent_runtime_helpers import _shutdown_socket, _socket_from_response
+        sock = _socket_from_response(response)
+    except Exception:  # health: allow BLE001 -- best-effort wakeup must not mask the stream error
+        logger.debug("Provider stream response lookup failed", exc_info=True)
+        return
+    if sock is not None:
+        _shutdown_socket(sock)
+
+
 class ManagedLlmStream(Iterator[Any]):
     """Synchronous view of one Relay-managed provider stream, driven from the worker thread."""
 
@@ -391,6 +413,9 @@ class ManagedLlmStream(Iterator[Any]):
             self._callback_error = exc
             raise
         finally:
+            if self._callback_error is not None:
+                # An error or a close abandons the in-flight chunk read; unblock its thread.
+                _shutdown_provider_reader_socket(raw_stream)
             close = getattr(raw_stream, "close", None)
             if callable(close):
                 try:
