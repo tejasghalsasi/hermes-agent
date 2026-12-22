@@ -6,6 +6,7 @@ from functools import cached_property
 import contextlib
 import json
 import logging
+import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from persistence.core.errors import AuthorityRefusal
@@ -497,6 +498,12 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
         _refuse('model', 'must be a non-empty string')
     cwd_named = 'cwd' in params
     cwd = params['cwd'] if cwd_named else str(resolve_agent_cwd())
+    if isinstance(cwd, str):
+        # A project's stored ``primary_path`` can be home-relative (``~/x``) and a client sends that
+        # spelling verbatim as the session cwd: expand ``~`` against the gateway's home, as
+        # gateway.local_desktop_ui._move_workspace and terminal.cwd already do, before the
+        # absolute-path contract below is applied.
+        cwd = os.path.expanduser(cwd)
     if params.get('cwd_explicit') is False and cwd_named:
         if not isinstance(cwd, str) or not _stored_cwd_is_absolute(cwd):
             _refuse('cwd', 'must be an absolute path to an existing directory')
