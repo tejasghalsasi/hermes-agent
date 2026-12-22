@@ -479,6 +479,10 @@ _CONTENT_POLICY_BLOCKED_PATTERNS = (
     "prompt was flagged by our safety", "responses cannot be generated due to safety",
     "content_filter", "responsibleaipolicyviolation", "new_sensitive",
     "content exists risk", "data may contain inappropriate content", "data_inspection_failed",
+    # OpenAI Responses policy templates: "This content was flagged for possible
+    # biological risk ... Please rephrase the request." (the cyber wording above
+    # is the same template). Relays sometimes drop the structured code.
+    "content was flagged for possible",
 )
 
 # Aggregator prompt-injection guardrails (OpenRouter Guardrails' regex detector): the platform
@@ -1050,6 +1054,14 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     # Deterministic for this context: another provider would receive the same connector result.
     if c.code == "data_policy_denied":
         return _v(_R.data_policy_denied, retryable=False, should_fallback=False)
+    # OpenAI's documented safety-refusal code (Responses API / codex_responses 400:
+    # error.code "content_policy_violation"). The refusal wording varies by policy
+    # (e.g. "This content was flagged for possible biological risk. Please rephrase
+    # the request.") and may not match a message pattern, so the structured code is
+    # the reliable signal; without it the 400 falls to format_error and the user is
+    # told the request was malformed and to reset the session (#174186).
+    if c.code == "content_policy_violation":
+        return _V_CONTENT_BLOCKED
     welcome = _nous_welcome_tier(c)
     if welcome is not None:
         return welcome
