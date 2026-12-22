@@ -714,4 +714,6 @@ def _classic_cli_fields(authority, ref, live, agent, policy):
             'last_active_at': (row.last_activity_at if row is not None else None) or started, 'yolo': yolo,
             'archived': bool(row.archived) if row is not None else False,
             'api_mode': api_mode or None, 'tool_count': len(tools) if isinstance(tools, list) else None,
-            'credential_hint': hint}
+            'credential_hint': hint,
+            # The durable session id every admission receipt names as ``target_session_id``.
+            'stored_session_id': stored_id}

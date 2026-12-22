@@ -878,6 +878,17 @@ def test_fallback_session_info_always_emits_branch(monkeypatch):
     assert info["branch"] == ""
 
 
+def test_fallback_session_info_carries_the_durable_session_id(monkeypatch):
+    """An agent-less info reply must name the durable session id receipts reference
+    (``target_session_id``), not leave clients to shape-sniff it from the routing key."""
+    monkeypatch.setattr(server.git_probe, "branch", lambda cwd: "")
+    monkeypatch.setattr(server, "_project_info_for_cwd", lambda cwd: None)
+
+    info = server._fallback_session_info({"cwd": "/projects/x", "session_key": "local-abc123"})
+
+    assert info["stored_session_id"] == "local-abc123"
+
+
 BRANCH_REASONING = "the parent's chain of thought"
 
 

@@ -247,6 +247,9 @@ class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
     desktop_protocol: str
     profile_name: str
     cwd: str | None = None
+    # The durable session id admission receipts name as ``target_session_id`` (the routing
+    # ``session_key`` is a different shape). Absent from an owner that predates it.
+    stored_session_id: str | None = None
     # An ACP session's edit approval policy (``session.mutate edit_policy``): ask / workspace_session / session.
     edit_approval_policy: Literal["ask", "workspace_session", "session"] | None = None
     launch_request: dict[str, JsonValue] | None = None

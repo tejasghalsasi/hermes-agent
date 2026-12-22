@@ -29,9 +29,29 @@ async def test_session_info_carries_the_classic_cli_fields(tmp_path, monkeypatch
     assert isinstance(info['started_at'], float) and isinstance(info['last_active_at'], float)
     assert info['yolo'] is False and info['api_mode'] == 'chat_completions' and info['tool_count'] == 3
     assert info['credential_hint'] == 'sk-a...1234' and 'abcdefgh' not in str(info)
+    assert info['stored_session_id'] == 's'
     from tui_gateway.contracts.registry import CANONICAL_METHODS
     CANONICAL_METHODS['session.info'].result.model_validate(
         {**info, 'profile_name': 'default', 'desktop_protocol': 'hermes-gateway-v1', 'lazy': False})
+
+
+@pytest.mark.asyncio
+async def test_session_info_reports_the_stored_id_a_receipt_binding_names(tmp_path, monkeypatch):
+    """A bound local session's info names the target its admission receipts name, not the
+    runtime id the caller happened to hold."""
+    from gateway.session_contract import SessionRef
+    from gateway.session_local import local_session_info
+    from tests.gateway.test_surface_admission import _authority
+
+    async def answer(event):
+        return 'ok'
+    authority = await _authority(tmp_path, monkeypatch, answer)
+    authority.runner._cached_agent_for = lambda route: SimpleNamespace(
+        model='m', provider='custom', api_mode='chat_completions', api_key=None, tools=[])
+    monkeypatch.setattr(authority.persistence, 'bindings',
+                        SimpleNamespace(receipt=lambda sid: SimpleNamespace(entry={'session_id': 'stored-xyz'})))
+    info = local_session_info(authority, SessionRef('p', 's'))
+    assert info['stored_session_id'] == 'stored-xyz'
 
 
 def test_lazy_session_info_uses_the_policy_route_provider(tmp_path):

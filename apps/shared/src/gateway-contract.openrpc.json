@@ -11841,6 +11841,18 @@
             "default": null,
             "title": "Cwd"
           },
+          "stored_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stored Session Id"
+          },
           "edit_approval_policy": {
             "anyOf": [
               {
@@ -12796,6 +12808,18 @@
             ],
             "default": null,
             "title": "Cwd"
+          },
+          "stored_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stored Session Id"
           },
           "terminal_backend": {
             "anyOf": [

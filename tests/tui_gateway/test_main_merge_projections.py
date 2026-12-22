@@ -13,5 +13,6 @@ def test_live_message_count_tracks_serialized_projection(monkeypatch):
     session = {'history_lock': threading.Lock(), 'history': [{}, {}], 'session_key': 'owned'}
     payload = server._live_session_payload('owned', session)
     assert payload['message_count'] == len(payload['messages']) == 1
+    assert payload['stored_session_id'] == 'owned'
     omitted = server._live_session_payload('owned', session, omit_messages=True)
     assert omitted['messages'] == [] and omitted['message_count'] == 2

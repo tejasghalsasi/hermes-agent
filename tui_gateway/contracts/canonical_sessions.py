@@ -160,6 +160,9 @@ class CanonicalSnapshotInfo(SessionInventoryFields):
     profile_id: str | None = None
     profile_name: str | None = None
     cwd: str | None = None
+    # The durable session id admission receipts name as ``target_session_id``. Absent from an
+    # owner that predates it.
+    stored_session_id: str | None = None
     # The session's frozen terminal backend (``local``, ``docker``, ``ssh``, ...), as the dashboard reports it.
     terminal_backend: str | None = None
     edit_approval_policy: Literal['ask', 'workspace_session', 'session'] | None = None
