@@ -76,13 +76,18 @@ def _runs_here(entry) -> bool:
 
 
 def _core_still_ships(entry) -> bool:
-    """A platform plugin taking over a platform this core still bundles stands down on it: its
+    """A plugin taking over a platform or model provider this core still bundles stands down on it: its
     ``register()`` returns early while ``plugins/platforms/<name>`` is a package here (the check below
-    is that same test), so installing it by default only costs a clone and a dependency generation.
-    It becomes a default on the core that drops the platform."""
+    is that same test), and a bundled model provider is already loaded from
+    ``plugins/model-providers/<name>`` by discovery, so installing either by default only costs a clone
+    and a dependency generation. It becomes a default on the core that drops the plugin."""
     from hermes_cli.plugins import get_bundled_plugins_dir
-    return entry.category == "platform" and (
-        get_bundled_plugins_dir() / "platforms" / entry.name / "__init__.py").is_file()
+    bundled = get_bundled_plugins_dir()
+    if entry.category == "platform":
+        return (bundled / "platforms" / entry.name / "__init__.py").is_file()
+    if entry.category == "models":
+        return (bundled / "model-providers" / entry.name / "__init__.py").is_file()
+    return False
 
 
 def start_waits_for(entry) -> bool:

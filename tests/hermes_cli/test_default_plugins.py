@@ -368,6 +368,25 @@ def test_a_platform_core_still_bundles_is_not_a_default_until_core_drops_it(tmp_
     assert [entry.name for entry in default_plugins.default_entries()] == ["weixin", "brand-new-chat", "tools"]
 
 
+def test_a_model_provider_core_still_bundles_is_not_a_default_until_core_drops_it(tmp_path, monkeypatch):
+    """A build that ships a model provider under its bundled plugins root already loads it: a default
+    install would only fetch a second copy of a plugin that is present (#174687)."""
+    import dataclasses
+
+    import hermes_cli.plugin_catalog as catalog
+    from hermes_cli import plugins
+    bundled = tmp_path / "plugins" / "model-providers" / "google"
+    bundled.mkdir(parents=True)
+    (bundled / "__init__.py").write_text("", encoding="utf-8")
+    entries = [dataclasses.replace(_entry("google"), category="models"),
+               dataclasses.replace(_entry("acme-models"), category="models"), _entry("tools")]
+    monkeypatch.setattr(catalog, "load_catalog_live", lambda: entries)
+    monkeypatch.setattr(plugins, "get_bundled_plugins_dir", lambda: tmp_path / "plugins")
+    assert [entry.name for entry in default_plugins.default_entries()] == ["acme-models", "tools"]
+    (bundled / "__init__.py").unlink()
+    assert [entry.name for entry in default_plugins.default_entries()] == ["google", "acme-models", "tools"]
+
+
 def test_an_unreadable_config_keeps_the_home_owed_and_a_repinned_leftover_is_replaced(tmp_path, monkeypatch):
     """The leftover is replaced by removing that dir, never by forcing over the destination (Greptile)."""
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)

@@ -173,9 +173,20 @@ def _home_env(home: Path, name: str, *, process_env: bool) -> str:
     return value
 
 
+def bundled_provider_present(plugin: str) -> bool:
+    """This build ships *plugin* as a bundled model provider (``$HERMES_BUNDLED_PLUGINS/model-providers/<plugin>``).
+
+    A packaged install (Nix, a release bundle) keeps the official provider plugins in the bundled
+    plugins root rather than the profile: ``providers`` discovery imports them from there, so the
+    profile's ``plugins/`` dir is the wrong place to look for one (#174687).
+    """
+    from hermes_cli.plugins import get_bundled_plugins_dir
+    return (get_bundled_plugins_dir() / "model-providers" / plugin / "__init__.py").is_file()
+
+
 def plugin_present(plugin: str, home: Path) -> bool:
-    """Installed in *home* (enabled or not: a user who disabled it chose to). Read-only."""
-    return (home / "plugins" / plugin).is_dir()
+    """Installed in *home* (enabled or not: a user who disabled it chose to), or bundled by this build. Read-only."""
+    return (home / "plugins" / plugin).is_dir() or bundled_provider_present(plugin)
 
 
 def _placed(home: Path, plugin: str) -> Path:
