@@ -201,6 +201,25 @@ def test_startup_list_and_hand_files_fail_only_the_check(repo):
     assert "oldtop.py: hand-written file (required_names kind 'hand') is missing" in _generate(repo, "--check").stdout
 
 
+def test_check_accepts_a_crlf_checkout_of_the_attributes_file(repo):
+    # Windows checks .gitattributes out with CRLF (`* text=auto` converts on checkout); the
+    # generator writes LF, so the check compares the text, not the line endings.
+    attrs = repo / ".gitattributes"
+    attrs.write_bytes(attrs.read_bytes().replace(b"\n", b"\r\n"))
+    assert _generate(repo, "--check").returncode == 0
+    assert "wrote .gitattributes" not in _generate(repo).stdout
+    assert b"\r\n" in attrs.read_bytes()
+
+
+def test_check_still_fails_on_a_missing_block_entry_in_a_crlf_file(repo):
+    attrs = repo / ".gitattributes"
+    text = attrs.read_text(encoding="utf-8").replace("/oldpkg/tool.py linguist-generated=true\n", "")
+    attrs.write_bytes(text.replace("\n", "\r\n").encode())
+    result = _generate(repo, "--check")
+    assert result.returncode == 1
+    assert ".gitattributes: differs from what" in result.stdout
+
+
 def test_check_rejects_in_tree_imports_of_moved_and_compat_only_modules(repo):
     # Top-level, lazy, spaced-dotted, and spaced-relative imports of moved names or COMPAT_ONLY shims
     # fail --check in production code, while canonical imports and tests/ remain allowed.

@@ -303,6 +303,19 @@ def old_name_importers(tracked: list[str] | None = None, read_text: Callable[[Pa
     return found
 
 
+def _differs(path: Path, data: bytes) -> bool:
+    """Whether the file on disk is not what the generator writes.
+
+    Git can check a text file out with CRLF on Windows (``* text=auto`` converts on checkout when
+    ``core.eol`` is native), while the generator writes LF. A CRLF copy of the same text is a
+    checkout detail, not drift; the text has to match line for line.
+    """
+    if not path.is_file():
+        return True
+    on_disk = path.read_bytes()
+    return on_disk != data and on_disk.replace(b"\r\n", b"\n") != data
+
+
 def run_check(tracked: list[str] | None = None, read_text: Callable[[Path], str | None] | None = None,
               parse_ast: Callable[[Path], ast.Module | None] | None = None) -> tuple[int, str]:
     files = generated()
@@ -311,7 +324,7 @@ def run_check(tracked: list[str] | None = None, read_text: Callable[[Path], str 
     hand = hand_written_problems()
     importers = old_name_importers(tracked, read_text, parse_ast, frozenset(files))
     files[ATTRIBUTES] = attributes([p for p in files if p != ATTRIBUTES])
-    changed = [rel for rel, data in files.items() if not (ROOT / rel).is_file() or (ROOT / rel).read_bytes() != data]
+    changed = [rel for rel, data in files.items() if _differs(ROOT / rel, data)]
     out: list[str] = []
     for rel in missing:
         out.append(
@@ -341,7 +354,7 @@ def main(argv: list[str] | None = None) -> int:
     missing = missing_startup_files(files)
     hand = hand_written_problems()
     files[ATTRIBUTES] = attributes([p for p in files if p != ATTRIBUTES])
-    changed = [rel for rel, data in files.items() if not (ROOT / rel).is_file() or (ROOT / rel).read_bytes() != data]
+    changed = [rel for rel, data in files.items() if _differs(ROOT / rel, data)]
     for rel in missing:
         print(f"{rel}: listed in [tool.hermes] update-startup-files but not in the tree, so updaters refuse "
               f"the update; fix the list or add the old path to hermes_agent/compat/required_names.py")

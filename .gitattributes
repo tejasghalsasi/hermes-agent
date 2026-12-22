@@ -14,6 +14,8 @@ docker/entrypoint.sh text eol=lf
 
 # Every file git detects as text is stored with LF; the rules below also pin the checkout.
 * text=auto
+# This file pins its own checkout too: scripts/move/generate_shims.py --check compares its bytes.
+.gitattributes text eol=lf
 
 # Enforce LF for all source/text files. Windows editors and tools default to
 # CRLF; without normalization a Windows contributor's edit turns into a
