@@ -372,6 +372,42 @@ def test_get_delegation(backend, scope_a, monkeypatch, delegation_id):
     assert_same(before, after, project)
 
 
+# ── corrupt JSON columns ──────────────────────────────────────────────────────
+
+def test_corrupt_event_json_skips_the_row_and_keeps_its_neighbours(backend, scope_a):
+    seed_rows(store_for(scope_a), [row("good-a"), row("bad-event", event_json="{bad"), row("good-b")])
+    coord = backend.open(scope_a).coordination
+    assert [item.delegation_id for item in coord.take_replayable_completions()] == ["good-a", "good-b"]
+    dead = frozenset({RecordedOwner(pid=DEAD_PID, started_at=11)})
+    assert [item.delegation_id for item in coord.sweep_orphaned_completions(now=NOW, dead_owners=dead)] == [
+        "good-a", "good-b"]
+
+
+def test_corrupt_admitted_event_offers_nothing(backend, scope_a):
+    seed_rows(store_for(scope_a), [row("bad-admitted", delivery_state="delivered", event_json="{bad")])
+    coord = backend.open(scope_a).coordination
+    assert coord.get_admitted_completion(delegation_id="bad-admitted") is None
+    assert coord.reopen_admitted_completion(delegation_id="bad-admitted") is None
+
+
+def test_corrupt_result_and_task_json_do_not_abort_reads(backend, scope_a):
+    seed_rows(store_for(scope_a), [row("bad-result", result_json="{bad"),
+                                   row("bad-task", state="running", task_json="{bad", result_json="{bad")])
+    coord = backend.open(scope_a).coordination
+    assert coord.get_delegation(delegation_id="bad-result").result is None
+    inflight = {item.delegation_id: item for item in coord.list_inflight_delegations()}
+    assert inflight["bad-task"].task == {}
+    assert inflight["bad-task"].result is None
+
+
+def test_record_unit_child_replaces_a_corrupt_partial(backend, scope_a):
+    seed_rows(store_for(scope_a), [row("unit", state="running", result_json="{bad")])
+    coord = backend.open(scope_a).coordination
+    assert coord.record_unit_child(delegation_id="unit", entry={"task_index": 0, "status": "completed"}) is not None
+    assert coord.get_delegation(delegation_id="unit").result == {
+        "results": [{"task_index": 0, "status": "completed"}], "partial": True}
+
+
 # ── transaction shape ─────────────────────────────────────────────────────────
 
 class _Forbidden:
