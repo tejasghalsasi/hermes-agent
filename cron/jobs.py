@@ -1195,6 +1195,31 @@ def get_timezone_migration_catchup_stats() -> dict[str, Any]:
     }
 
 
+def _next_cron_instant(expr: str, base_wall: datetime, zone: Any, base_ts: float) -> str:
+    """croniter's next wall-clock instant after *base_wall* that is strictly after *base_ts*.
+
+    Strictly-after guard for the DST fall-back hour (qwen-code#11723 class): attaching the zone
+    to a naive wall clock resolves the repeated autumn hour to its EARLIER occurrence (fold=0),
+    so a base inside the second occurrence got a "next run" up to an hour in the PAST — the fire
+    path would re-fire immediately and re-anchor, looping. Try both folds of each candidate wall
+    clock and return the earliest instant strictly after the base; a repeated hour has two
+    instants, so two candidates always suffice.
+
+    Split out of :func:`compute_next_run` so the parse can be retried after ``re.purge()``
+    (#174196: a poisoned ``re`` pattern cache fails every croniter parse in the process)."""
+    if croniter is None:
+        raise RuntimeError("croniter is not available")
+    it = croniter(expr, base_wall)
+    next_wall = it.get_next(datetime)
+    for _ in range(2):
+        for fold in (0, 1):
+            candidate = next_wall.replace(tzinfo=zone, fold=fold)
+            if candidate.timestamp() > base_ts:
+                return candidate.isoformat()
+        next_wall = it.get_next(datetime)
+    return next_wall.replace(tzinfo=zone).isoformat()
+
+
 def compute_next_run(
     schedule: dict[str, Any], last_run_at: Optional[str] = None, *, timezone: Any = None,
 ) -> Optional[str]:
@@ -1247,23 +1272,18 @@ def compute_next_run(
         if croniter is None:
             return None
         base_wall = base_time.astimezone(zone).replace(tzinfo=None)
-        it = croniter(expr, base_wall)
-        # Strictly-after guard for the DST fall-back hour (qwen-code#11723 class):
-        # attaching the zone to a naive wall clock resolves the repeated autumn hour
-        # to its EARLIER occurrence (fold=0), so a base inside the second occurrence
-        # got a "next run" up to an hour in the PAST — the fire path would re-fire
-        # immediately and re-anchor, looping. Try both folds of each candidate wall
-        # clock and return the earliest instant strictly after the base; a repeated
-        # hour has two instants, so two candidates always suffice.
         base_ts = base_time.timestamp()
-        next_wall = it.get_next(datetime)
-        for _ in range(2):
-            for fold in (0, 1):
-                candidate = next_wall.replace(tzinfo=zone, fold=fold)
-                if candidate.timestamp() > base_ts:
-                    return candidate.isoformat()
-            next_wall = it.get_next(datetime)
-        return next_wall.replace(tzinfo=zone).isoformat()
+        try:
+            return _next_cron_instant(expr, base_wall, zone, base_ts)
+        except AttributeError:
+            # A poisoned ``re`` pattern cache (#174196: re._compile returned a coroutine for a
+            # croniter expansion pattern) fails every croniter parse in this process until the
+            # cache is cleared. Purge once and retry; a second failure is a real bug.
+            logger.warning(
+                "Cron expression %r failed to parse (AttributeError); purging the re pattern "
+                "cache and retrying once", expr, exc_info=True)
+            re.purge()
+            return _next_cron_instant(expr, base_wall, zone, base_ts)
     return None
 
 
@@ -2682,10 +2702,15 @@ def clear_run_claim(job_id: str) -> bool:
     return _with_job(job_id, apply, False)
 
 
-def advance_next_runs(job_ids) -> int:
+def advance_next_runs(job_ids, *, skipped: Optional[set[str]] = None) -> int:
     """Batch form of :func:`advance_next_run`: one load + at most one save for the whole due set;
     one-shot/unknown ids are skipped. Returns the count advanced. Persisted once at the end, so a
-    crash mid-batch re-fires the whole set on restart rather than a prefix (sub-10ms window)."""
+    crash mid-batch re-fires the whole set on restart rather than a prefix (sub-10ms window).
+
+    Per-job fault isolation: a job whose next run cannot be computed (malformed expression, or a
+    temporarily broken parse environment) must not abort the advance for its siblings. It keeps
+    its stored ``next_run_at`` and its id is added to *skipped* when the caller passes a set, so
+    the tick can drop it instead of firing it without a durable advance."""
     ids = set(job_ids)
     if not ids:
         return 0
@@ -2701,8 +2726,16 @@ def advance_next_runs(job_ids) -> int:
                 or extra_fire.queued(job)  # the claim restores its slot; advancing erases the intent
             ):
                 continue
-            new_next = compute_next_run(
-                job["schedule"], now, timezone=job.get("timezone"))
+            try:
+                new_next = compute_next_run(
+                    job["schedule"], now, timezone=job.get("timezone"))
+            except Exception:  # health: allow BLE001 -- boundary: one job's compute failure must not abort the whole due-set advance
+                logger.exception(
+                    "Failed to compute the next run for job %r; skipping it this tick",
+                    job.get("name") or job.get("id") or "?")
+                if skipped is not None:
+                    skipped.add(job["id"])
+                continue
             if new_next and new_next != job.get("next_run_at"):
                 job["next_run_at"] = new_next
                 advanced += 1

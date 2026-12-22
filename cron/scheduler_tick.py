@@ -70,13 +70,22 @@ def _acquire_tick_lock_or_degrade(_sched):
 def _advance_or_drop_recurring(_sched, due_jobs: list) -> list:
     """Persist the recurring jobs' advance before any runs; when the store refuses it, drop them
     (no durable advance -> a crash mid-run would re-fire them, so skipping is the at-most-once
-    side). One-shots still go through their own fire claim."""
+    side). One-shots still go through their own fire claim. A job whose next run cannot be
+    computed is dropped the same way: firing it without a durable advance would re-fire it every
+    tick, and one such job must not hold back its siblings."""
+    skipped: set = set()
     try:
-        _sched.advance_next_runs([job["id"] for job in due_jobs])
-        return due_jobs
+        _sched.advance_next_runs([job["id"] for job in due_jobs], skipped=skipped)
+        if not skipped:
+            return due_jobs
+        dropped = [j for j in due_jobs if j.get("id") in skipped]
+        _sched.logger.error(
+            "Skipping %d due job(s) whose next run could not be computed: %s",
+            len(dropped), ", ".join(str(j.get("name") or j.get("id")) for j in dropped))
+        return [j for j in due_jobs if j.get("id") not in skipped]
     except OSError as exc:
-        skipped = [j for j in due_jobs if is_recurring(j)]
-        store_health.note_unwritable(exc, f"skipped {len(skipped)} recurring job(s)", "advance", skipped)
+        skipped_jobs = [j for j in due_jobs if is_recurring(j)]
+        store_health.note_unwritable(exc, f"skipped {len(skipped_jobs)} recurring job(s)", "advance", skipped_jobs)
         return [j for j in due_jobs if not is_recurring(j)]
 
 
