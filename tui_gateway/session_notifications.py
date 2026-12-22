@@ -231,6 +231,39 @@ def _notif_refusal_backoff(session: dict) -> None:
     time.sleep(delay)
 
 
+# Every live session runs its own poller over one shared completion queue, so an event another
+# session owns is dequeued and re-queued by each of them. A fixed 0.1s sleep retried at 10 Hz per
+# poller (O(N^2) attempts, each proving ownership by opening a store) while the owner was slow to
+# claim it (#174469). Remember the delay per event in the dequeuer, doubling to a cap below the
+# kanban/loop poll period so a repeat requeue never delays this poller's own polls by more than that.
+_NOTIF_REQUEUE_BACKOFF_S = 0.1
+_NOTIF_REQUEUE_BACKOFF_MAX_S = 2.0
+_NOTIF_REQUEUE_TRACKED_MAX = 64
+
+
+def _notif_requeue_backoff(session: dict, evt: dict) -> float:
+    """Delay before re-queueing ``evt`` from this session again: doubles per event, to a cap."""
+    key = _notification_event_dedup_key(evt)
+    delays = session.get("_notif_requeue_delays")
+    if delays is None:
+        delays = session["_notif_requeue_delays"] = {}
+    delay = delays.pop(key, _NOTIF_REQUEUE_BACKOFF_S)
+    delays[key] = min(delay * 2, _NOTIF_REQUEUE_BACKOFF_MAX_S)
+    while len(delays) > _NOTIF_REQUEUE_TRACKED_MAX:
+        del delays[next(iter(delays))]
+    return delay
+
+
+def _notif_requeue_backoff_done(session: dict, evt: dict) -> None:
+    """Forget an event's retry delay once this session routed or parked it, so a later requeue of
+    the same event (it may come back from another consumer) starts from the floor again."""
+    delays = session.get("_notif_requeue_delays")
+    if delays is not None:
+        delays.pop(_notification_event_dedup_key(evt), None)
+        if not delays:
+            session.pop("_notif_requeue_delays", None)
+
+
 def _notif_submit(rid: str, sid: str, session: dict, text: str, what: str, **kwargs) -> bool:
     """Only the execution gate can acknowledge a claimed notification turn. Every caller claimed ``running`` just
     before, so the token read here is its own; nothing else can claim while ``running`` stays True."""
@@ -714,8 +747,10 @@ def _notif_handle_event(sid, session, evt, emitted, registry, fmt, deferred, com
             deferred.append(evt)
         else:  # otherwise a process started in session A surfaces in whichever poller wakes first
             queue.put(evt)
-            time.sleep(0.1)
+            time.sleep(_notif_requeue_backoff(session, evt))  # ty: ignore[unresolved-reference]
         return True
+    if session.get("_notif_requeue_delays"):
+        _notif_requeue_backoff_done(session, evt)
     if not owned and _notification_event_requires_owner(evt) and not _session_owns_notification_event(sid, session, evt):
         _notif_unowned_event(sid, evt, deferred)
         return True
