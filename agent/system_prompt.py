@@ -559,9 +559,12 @@ def _timestamp_line(agent: Any) -> str:
     rebuild days (the cache prefix is already invalidated at that boundary)."""
     from hermes_time import get_timezone as _hermes_tz, now as _hermes_now, safe_strftime
     now = _hermes_now()
-    _bits = _zone_bits(now, _hermes_tz())
-    _zone_suffix = f" ({', '.join(_bits)})" if _bits else ""
+    tz = _hermes_tz()
     _start = _session_start_like(agent, now)
+    # The zone bits describe the START instant: a session that began before a DST change must
+    # not be labelled with today's abbreviation and offset (#174442).
+    _bits = _zone_bits(_start, tz)
+    _zone_suffix = f" ({', '.join(_bits)})" if _bits else ""
     timestamp_line = f"Conversation started: {safe_strftime(_start, '%A, %B %d, %Y')}{_zone_suffix}"
     # Second line (maintainer design, salvaging #96224's anchor): long-lived sessions — Bot Mode
     # forever-chats, messenger channels people never close — span many days and many compactions. A lone
@@ -574,7 +577,8 @@ def _timestamp_line(agent: Any) -> str:
         timestamp_line += (f"\nToday's date (as of the last context rebuild): {safe_strftime(now, '%A, %B %d, %Y')} "
                            "— trust this over the start date for what day it is now; query tools for exact time.")
     if getattr(agent, "_bot_chat_timeless_prompt", False):
-        timestamp_line = f"Timezone: {', '.join(_bits)}" if _bits else ""
+        _now_bits = _zone_bits(now, tz)
+        timestamp_line = f"Timezone: {', '.join(_now_bits)}" if _now_bits else ""
     trailer = (("Session ID", agent.session_id if agent.pass_session_id else None), ("Model", agent.model),
                ("Provider", agent.provider), ("Platform", agent.platform))
     return timestamp_line + "".join(f"\n{label}: {value}" for label, value in trailer if value)

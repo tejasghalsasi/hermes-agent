@@ -1037,3 +1037,26 @@ class TestSessionReadsThroughTheStorageInterface:
             assert agent._session_db.method_calls == []
         finally:
             handle.close()
+
+
+def test_conversation_start_zone_uses_the_start_instant(monkeypatch):
+    """A session that started before a DST change keeps the START half's abbreviation (#174442)."""
+    from datetime import datetime
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+
+    import hermes_time
+    from agent import system_prompt
+
+    chicago = ZoneInfo("America/Chicago")
+    monkeypatch.setattr(hermes_time, "now", lambda: datetime(2026, 3, 9, 12, 0, tzinfo=chicago))
+    monkeypatch.setattr(hermes_time, "get_timezone", lambda: chicago)
+
+    agent = SimpleNamespace(
+        session_id="20260307_090000_dst", pass_session_id=False, model="m", provider="p",
+        platform="tui", _bot_chat_timeless_prompt=False,
+    )
+    line = system_prompt._timestamp_line(agent).splitlines()[0]
+    assert line.startswith("Conversation started: Saturday, March 07, 2026")
+    assert "(America/Chicago, CST, UTC-06:00)" in line
+    assert "CDT" not in line
