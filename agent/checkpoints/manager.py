@@ -165,6 +165,16 @@ _GIT_TIMEOUT: int = max(10, min(60, env_int("HERMES_CHECKPOINT_TIMEOUT", 30)))
 # Max files to snapshot — skip huge directories to avoid slowdowns.
 _MAX_FILES = 50_000
 
+# How long a below-limit `_dir_file_count` verdict is reused (seconds).  The walk is a
+# full tree scan that used to run before every checkpoint take; the guard only needs to
+# be roughly right, so one walk per TTL per working directory is enough.
+_DIR_COUNT_TTL: float = float(max(0, env_int("HERMES_CHECKPOINT_COUNT_TTL", 60)))
+
+# working dir -> (expires_at_monotonic, root_mtime_ns, within_limit)
+_dir_count_verdicts: dict[str, tuple[float, int, bool]] = {}
+_DIR_COUNT_CACHE_MAX = 64
+_monotonic = time.monotonic
+
 # Valid git commit hash pattern: 4–40 hex chars (short or full SHA-1/SHA-256).
 _COMMIT_HASH_RE = re.compile(r'^[0-9a-fA-F]{4,64}$')
 
@@ -854,6 +864,40 @@ def _dir_file_count(path: str) -> int:
     except OSError:
         pass
     return count
+
+
+def _dir_within_file_limit(path: str) -> bool:
+    """``_dir_file_count(path) <= _MAX_FILES``, reusing a recent verdict.
+
+    ``_dir_file_count`` walks the whole tree, and the guard ran before every
+    checkpoint take (i.e. before every file-mutating tool call).  When the
+    directory's own mtime is unchanged and the short TTL has not expired, the
+    last below-limit verdict stands.  A changed mtime (a top-level add/delete)
+    or an expired verdict forces a fresh walk.  Over-limit verdicts are never
+    cached: a directory that shrinks should be snapshotted again immediately.
+    """
+    root = _normalize_path(path)
+    key = str(root)
+    now = _monotonic()
+    try:
+        mtime_ns = root.stat().st_mtime_ns
+    except OSError:
+        mtime_ns = -1
+    cached = _dir_count_verdicts.get(key)
+    if cached is not None and cached[0] > now and cached[1] == mtime_ns:
+        return cached[2]
+    within = _dir_file_count(key) <= _MAX_FILES
+    if not within:
+        _dir_count_verdicts.pop(key, None)
+        return False
+    if len(_dir_count_verdicts) >= _DIR_COUNT_CACHE_MAX:
+        for stale_key in [k for k, v in _dir_count_verdicts.items() if v[0] <= now]:
+            _dir_count_verdicts.pop(stale_key, None)
+        if len(_dir_count_verdicts) >= _DIR_COUNT_CACHE_MAX:
+            oldest = min(_dir_count_verdicts, key=lambda k: _dir_count_verdicts[k][0])
+            _dir_count_verdicts.pop(oldest, None)
+    _dir_count_verdicts[key] = (now + _DIR_COUNT_TTL, mtime_ns, True)
+    return True
 
 
 def _too_broad(abs_dir: str) -> bool:
@@ -1561,7 +1605,7 @@ class CheckpointManager:
         _touch_project(store, working_dir)
 
         # Quick size guard — don't try to snapshot enormous directories
-        if _dir_file_count(working_dir) > _MAX_FILES:
+        if not _dir_within_file_limit(working_dir):
             logger.debug("Checkpoint skipped: >%d files in %s", _MAX_FILES, working_dir)
             return False
 

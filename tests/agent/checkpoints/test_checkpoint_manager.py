@@ -811,6 +811,76 @@ class TestDirFileCount:
         assert mgr.ensure_checkpoint(work_dir, "before_edit") is False
 
 
+class TestDirFileCountCache:
+    """The breadth guard reuses a fresh verdict instead of walking on every take."""
+
+    def _install_counter(self, monkeypatch):
+        from agent.checkpoints import manager as checkpoint_manager
+
+        real_count = checkpoint_manager._dir_file_count
+        calls: list[str] = []
+
+        def counting(path):
+            calls.append(path)
+            return real_count(path)
+
+        monkeypatch.setattr(checkpoint_manager, "_dir_file_count", counting)
+        monkeypatch.setattr(checkpoint_manager, "_DIR_COUNT_TTL", 60.0)
+        monkeypatch.setattr(checkpoint_manager, "_monotonic", lambda: 1000.0)
+        checkpoint_manager._dir_count_verdicts.clear()
+        return checkpoint_manager, calls
+
+    def test_under_limit_verdict_is_reused_across_takes(self, mgr, work_dir, monkeypatch):
+        _, calls = self._install_counter(monkeypatch)
+
+        assert mgr.ensure_checkpoint(work_dir, "before_edit") is True
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(work_dir, "before_edit") is False
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(work_dir, "before_edit") is False
+
+        assert len(calls) == 1
+
+    def test_expired_verdict_is_recomputed(self, mgr, work_dir, monkeypatch):
+        checkpoint_manager, calls = self._install_counter(monkeypatch)
+        clock = {"now": 1000.0}
+        monkeypatch.setattr(checkpoint_manager, "_monotonic", lambda: clock["now"])
+
+        assert mgr.ensure_checkpoint(work_dir, "before_edit") is True
+        clock["now"] += 61.0
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(work_dir, "before_edit") is False
+
+        assert len(calls) == 2
+
+    def test_top_level_change_forces_a_fresh_walk(self, mgr, work_dir, monkeypatch):
+        _, calls = self._install_counter(monkeypatch)
+
+        assert mgr.ensure_checkpoint(work_dir, "before_edit") is True
+        (Path(work_dir) / "new_module.py").write_text("pass\n")
+        later = Path(work_dir).stat().st_mtime + 2
+        os.utime(work_dir, (later, later))
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(work_dir, "before_edit") is True
+
+        assert len(calls) == 2
+
+    def test_over_limit_verdict_is_not_cached(self, mgr, work_dir, monkeypatch):
+        checkpoint_manager, calls = self._install_counter(monkeypatch)
+        monkeypatch.setattr(checkpoint_manager, "_MAX_FILES", 2)
+
+        assert mgr.ensure_checkpoint(work_dir, "before_edit") is True
+        (Path(work_dir) / "extra.py").write_text("pass\n")
+        later = Path(work_dir).stat().st_mtime + 2
+        os.utime(work_dir, (later, later))
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(work_dir, "before_edit") is False
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(work_dir, "before_edit") is False
+
+        assert len(calls) == 3
+
+
 class TestSnapshotScopeGuards:
     def test_home_ancestors_are_never_snapshotted(self, mgr, fake_home, monkeypatch):
         nested_home = fake_home / "users" / "me"
