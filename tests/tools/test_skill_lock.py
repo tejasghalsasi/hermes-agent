@@ -4,6 +4,7 @@ skill_manage's side lives in test_skill_manager_tool.py::TestLockedGuard.
 """
 
 import json
+import os
 
 import pytest
 
@@ -89,6 +90,48 @@ def test_lock_resolves_by_display_name_as_well_as_directory(locked_home):
     assert is_locked_skill("huggingface-accelerate")
     assert is_locked_skill("training/accelerate")
     assert not is_locked_skill("free-skill")
+
+
+@pytest.fixture
+def symlinked_locked_home(tmp_path, monkeypatch):
+    """A profile whose locked skill lives outside the skills tree, reached through a symlink."""
+    home = tmp_path / "hh"
+    skills = home / "skills"
+    (skills / "ops").mkdir(parents=True)
+    external = tmp_path / "external"
+    for name in ("linked-skill", "free-skill"):
+        (external / name / "scripts").mkdir(parents=True)
+        (external / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: x\n---\nbody\n")
+        os.symlink(external / name, skills / "ops" / name)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    from tools import skill_usage
+    assert skill_usage.set_locked("linked-skill", True)
+    return home, external / "linked-skill", external / "free-skill"
+
+
+def test_lock_covers_a_symlinked_skill_directory(symlinked_locked_home):
+    """#174552: the guard walk follows symlinked skill dirs, as the skill index does."""
+    from tools.builtin.files.tool import patch_tool, write_file_tool
+    from tools.skill_lock import _guard_state, command_refusal, path_refusal
+
+    home, external, free_external = symlinked_locked_home
+    link = home / "skills/ops/linked-skill"
+    assert _guard_state() == ([("linked-skill", os.path.realpath(external))], None)
+    for path in (link / "SKILL.md", external / "SKILL.md", external / "scripts/run.py"):
+        assert "locked" in (path_refusal([str(path)]) or ""), path
+    for command in (f"echo x > {link}/SKILL.md", f"sed -i s/body/x/ {external}/SKILL.md"):
+        assert "locked" in (command_refusal(command, str(home)) or ""), command
+    unlock = command_refusal("hermes curator unlock linked-skill", str(home))
+    assert unlock and "Only the user can unlock" in unlock, unlock
+    before = (external / "SKILL.md").read_text()
+    refused = json.loads(write_file_tool(str(link / "SKILL.md"), "replaced\n"))
+    assert "locked" in refused["error"], refused
+    assert (external / "SKILL.md").read_text() == before
+    assert path_refusal([str(home / "skills/ops/free-skill/SKILL.md")]) is None
+    allowed = json.loads(patch_tool(path=str(home / "skills/ops/free-skill/SKILL.md"),
+                                    old_string="body", new_string="changed"))
+    assert "error" not in allowed, allowed
+    assert "changed" in (free_external / "SKILL.md").read_text()
 
 
 @pytest.fixture(params=['{"locked-skill": ', "[]", "null", '"x"'], ids=["truncated", "list", "null", "string"])

@@ -56,15 +56,17 @@ def _skill_usage():
 def _skill_dirs(names: set[str] | None) -> list[tuple[str, str]]:
     """``(name, realpath)`` of skills in the active profile from ONE walk of the skills dirs; *names*
     limits the result to them (None = every skill). Locks are keyed by directory name, so no
-    frontmatter is read."""
+    frontmatter is read. The walk is the skill index's own (symlinked skill dirs included, loops
+    pruned), so a lock covers a skill reached through a symlink the same as a real directory."""
     if names is not None and not names:
         return []
-    from agent.skill_utils import get_all_skills_dirs, is_excluded_skill_path
+    from agent.skill_utils import (  # health: allow PLC0415 -- keep the agent package off the guard import path
+        get_all_skills_dirs, is_excluded_skill_path, iter_skill_index_files)
     found: dict[str, str] = {}
     for base in get_all_skills_dirs():
         if not base.is_dir():
             continue
-        for skill_md in base.rglob("SKILL.md"):
+        for skill_md in iter_skill_index_files(base, "SKILL.md"):
             name = skill_md.parent.name
             if names is not None and name not in names:
                 continue
