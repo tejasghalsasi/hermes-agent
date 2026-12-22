@@ -179,10 +179,12 @@ def _disconnect(held, scope):
 
 
 @contextmanager
-def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
-    """Yield ``(schemas, connected indexes)`` inside the session's tool scope. Only ``partial`` (a
-    selection being frozen) may leave a server out; an execution needs every server its manifest
-    was frozen with. A held connection is reused; the last borrower closes it unless a viewer remains."""
+def _borrowed(authority, scope, servers, names, cwd):
+    """Yield ``(schemas, connected indexes)`` inside the session's tool scope. A server that cannot
+    connect is left out and reported through ``connected``: a selection being frozen skips it, and
+    an execution runs without it, since one failed reconnect must not lose an admitted turn
+    (#174123). Each caller holds the servers that did connect to its own contract.
+    A held connection is reused; the last borrower closes it unless a viewer remains."""
     from tools.registry import registry, session_tool_scope
     from tools.mcp.manager import register_mcp_servers
     from tools.mcp.models import session_owned_registration
@@ -206,8 +208,6 @@ def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
             held.fingerprint = wanted
             held.users += 1
         try:
-            if len(connected) != len(names) and not partial:
-                raise AuthorityRefusal('acp_mcp_discovery_failed')
             toolsets = {f'mcp-{names[i]}' for i in connected}
             tools = [n for n in registry.get_all_tool_names() if registry.get_toolset_for_tool(n) in toolsets]
             yield {n: registry.get_schema(n) for n in sorted(tools)}, connected
@@ -248,7 +248,7 @@ def rebind_editor_mcp(authority, sid, policy, servers):
             # Fresh discovery: a held connection keeps the schemas it was first frozen with.
             _disconnect(held, scope)
         names = _server_names(scope, servers)
-        with _borrowed(authority, scope, servers, names, policy.cwd, partial=True) as (schemas, connected):
+        with _borrowed(authority, scope, servers, names, policy.cwd) as (schemas, connected):
             for i in sorted(set(names) - set(connected)):
                 logger.warning("Editor MCP server %r failed discovery; session %s continues without it",
                                servers[i].get('name'), sid)
@@ -422,7 +422,7 @@ async def _refreeze(authority, ref):
 
     def probe():
         names = _frozen_names(data, servers)
-        with _borrowed(authority, data['scope'], servers, names, policy.cwd, partial=True) as (schemas, connected):
+        with _borrowed(authority, data['scope'], servers, names, policy.cwd) as (schemas, connected):
             complete = len(connected) == len(names)
             # A held connection keeps the registry schemas it was discovered with: ask the server.
             return schemas, complete, complete and _live_tools_changed(data['scope'], names)
@@ -494,6 +494,22 @@ async def prepare_branch_editor(authority, ref, servers, gate):
             'config_secret_ref': policy.config_secret_ref}, servers
 
 
+def _connected_frozen_schemas(data, names, connected):
+    """The manifest's schemas for the servers that connected. The whole frozen manifest when none
+    is missing; otherwise only the entries owned by the connected server names, so a server that
+    could not reconnect is skipped while a connected server is still held to the manifest. A tool
+    name is ``mcp__<sanitized server>__<tool>``; one the registry clamped (hash suffix past 64
+    chars) is still owned when its toolset names a connected server."""
+    if len(connected) == len(names):
+        return data['schemas']
+    from tools.mcp.schema import sanitize_mcp_name_component
+    from tools.registry import registry
+    prefixes = tuple(f'mcp__{sanitize_mcp_name_component(names[i])}__' for i in connected)
+    toolsets = {f'mcp-{names[i]}' for i in connected}
+    return {k: v for k, v in data['schemas'].items()
+            if (prefixes and k.startswith(prefixes)) or registry.get_toolset_for_tool(k) in toolsets}
+
+
 @contextmanager
 def editor_mcp_scope(authority, policy):
     if not policy.editor_mcp_json:
@@ -503,8 +519,19 @@ def editor_mcp_scope(authority, policy):
     servers = getattr(authority, '_local_editor_mcp', {}).get(data['scope'])
     if servers is None:
         raise AuthorityRefusal('launch_credentials_unavailable')
-    with _borrowed(authority, data['scope'], servers, _frozen_names(data, servers), policy.cwd) as (schemas, _):
-        if schemas != data['schemas']:
+    names = _frozen_names(data, servers)
+    with _borrowed(authority, data['scope'], servers, names, policy.cwd) as (schemas, connected):
+        missing = sorted(set(names) - set(connected))
+        if missing:
+            # The frozen server whose reconnect failed is left out of this execution, as bind
+            # leaves out a server whose first discovery fails (#174123): one transient network
+            # error must not lose the admitted turn. Its schemas stay in the manifest, so a later
+            # execution that reaches it again serves them unchanged.
+            logger.warning("Editor MCP server%s %s failed to reconnect; the turn continues without %s",
+                           's' if len(missing) > 1 else '',
+                           ', '.join(repr(servers[i].get('name')) for i in missing),
+                           'them' if len(missing) > 1 else 'it')
+        if schemas != _connected_frozen_schemas(data, names, connected):
             # Drift is re-frozen by the drain before a claim; inside an execution the manifest never changes.
             raise AuthorityRefusal('acp_mcp_schema_changed')
         yield
