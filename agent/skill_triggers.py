@@ -1,9 +1,9 @@
-"""Skill event triggers: a skill whose SKILL.md frontmatter declares ``triggers:`` is loaded into the
-next turn's context when the matching event fires.
+"""Skill event triggers: a skill whose SKILL.md frontmatter declares ``event_triggers:`` is loaded
+into the next turn's context when the matching event fires.
 
 v0 supports one event path: ``pre_llm_call`` (turn start), the hook whose returned context
 ``agent.turn_context._collect_pre_llm_call_context`` already injects into the user message. A skill
-fires once per session; later turns skip it. Skills without ``triggers:`` are unaffected.
+fires once per session; later turns skip it. Skills without ``event_triggers:`` are unaffected.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ class TriggeredSkill:
 
 
 def normalize_triggers(raw: Any) -> list[str]:
-    """Event names from a frontmatter ``triggers:`` value.
+    """Event names from a frontmatter ``event_triggers:`` value.
 
     Accepts a list of event-name strings, a list of ``{event: <name>}`` dicts (other keys ignored), or
     a single string. Lowercased, stripped, deduped, order kept; junk entries dropped.
@@ -56,7 +56,7 @@ def skill_triggers(frontmatter: Any) -> list[str]:
     """The known event names a skill's frontmatter declares."""
     if not isinstance(frontmatter, dict):
         return []
-    return [event for event in normalize_triggers(frontmatter.get("triggers")) if event in SKILL_TRIGGER_EVENTS]
+    return [event for event in normalize_triggers(frontmatter.get("event_triggers")) if event in SKILL_TRIGGER_EVENTS]
 
 
 def _skill_roots() -> list[Path]:
@@ -153,7 +153,7 @@ def render_trigger_context(
         if fired is not None and skill.name in fired:
             continue
         header = (
-            f'[SKILL TRIGGER] The skill "{skill.name}" declares triggers: {event}. '
+            f'[SKILL TRIGGER] The skill "{skill.name}" declares event_triggers: {event}. '
             "Its instructions follow."
         )
         block = f"{header}\n\n{skill.body}"

@@ -37,7 +37,7 @@ class TestNormalizeTriggers(unittest.TestCase):
         self.assertEqual(skill_triggers.normalize_triggers([1, None, {}, {"event": 5}, ""]), [])
 
     def test_skill_triggers_filters_unknown_events(self):
-        fm = {"triggers": ["pre_llm_call", "turn:end", "agent:end"]}
+        fm = {"event_triggers": ["pre_llm_call", "turn:end", "agent:end"]}
         self.assertEqual(skill_triggers.skill_triggers(fm), ["pre_llm_call"])
         self.assertEqual(skill_triggers.skill_triggers({}), [])
         self.assertEqual(skill_triggers.skill_triggers(None), [])
@@ -47,9 +47,9 @@ class TestDiscovery(unittest.TestCase):
     def test_finds_only_triggered_skills(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _write_skill(root, "triggered", "name: triggered\ntriggers:\n  - pre_llm_call")
+            _write_skill(root, "triggered", "name: triggered\nevent_triggers:\n  - pre_llm_call")
             _write_skill(root, "plain", "name: plain\ndescription: no triggers here")
-            _write_skill(root, "other", "name: other\ntriggers:\n  - on_session_end")
+            _write_skill(root, "other", "name: other\nevent_triggers:\n  - on_session_end")
             found = skill_triggers.iter_triggered_skills("pre_llm_call", roots=[root], disabled=set())
             self.assertEqual([s.name for s in found], ["triggered"])
             self.assertEqual(found[0].body, "Do the thing.")
@@ -57,20 +57,20 @@ class TestDiscovery(unittest.TestCase):
     def test_disabled_skill_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _write_skill(root, "triggered", "name: triggered\ntriggers: [pre_llm_call]")
+            _write_skill(root, "triggered", "name: triggered\nevent_triggers: [pre_llm_call]")
             found = skill_triggers.iter_triggered_skills("pre_llm_call", roots=[root], disabled={"triggered"})
             self.assertEqual(found, [])
 
     def test_unknown_dispatched_event_returns_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _write_skill(root, "triggered", "name: triggered\ntriggers: [pre_llm_call]")
+            _write_skill(root, "triggered", "name: triggered\nevent_triggers: [pre_llm_call]")
             self.assertEqual(skill_triggers.iter_triggered_skills("nope", roots=[root], disabled=set()), [])
 
     def test_long_body_truncated_with_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _write_skill(root, "long", "name: long\ntriggers: [pre_llm_call]", body="x" * 5000)
+            _write_skill(root, "long", "name: long\nevent_triggers: [pre_llm_call]", body="x" * 5000)
             found = skill_triggers.iter_triggered_skills("pre_llm_call", roots=[root], disabled=set())
             self.assertEqual(len(found), 1)
             self.assertTrue(found[0].body.endswith("[truncated]"))
@@ -81,13 +81,13 @@ class TestRenderContext(unittest.TestCase):
     def test_header_and_latch_once_per_session(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _write_skill(root, "triggered", "name: triggered\ntriggers: [pre_llm_call]")
+            _write_skill(root, "triggered", "name: triggered\nevent_triggers: [pre_llm_call]")
             agent = SimpleNamespace()
             with patch.object(skill_triggers, "_skill_roots", return_value=[root]), \
                     patch("agent.skill_utils.get_disabled_skill_names", return_value=set()):
                 first = skill_triggers.render_trigger_context("pre_llm_call", agent=agent)
                 second = skill_triggers.render_trigger_context("pre_llm_call", agent=agent)
-            self.assertIn('[SKILL TRIGGER] The skill "triggered" declares triggers: pre_llm_call', first)
+            self.assertIn('[SKILL TRIGGER] The skill "triggered" declares event_triggers: pre_llm_call', first)
             self.assertIn("Do the thing.", first)
             self.assertEqual(second, "")
             self.assertEqual(agent._skill_triggers_fired, {"triggered"})
@@ -95,7 +95,7 @@ class TestRenderContext(unittest.TestCase):
     def test_stateless_call_without_agent_repeats(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _write_skill(root, "triggered", "name: triggered\ntriggers: [pre_llm_call]")
+            _write_skill(root, "triggered", "name: triggered\nevent_triggers: [pre_llm_call]")
             with patch.object(skill_triggers, "_skill_roots", return_value=[root]), \
                     patch("agent.skill_utils.get_disabled_skill_names", return_value=set()):
                 first = skill_triggers.render_trigger_context("pre_llm_call")
@@ -106,8 +106,8 @@ class TestRenderContext(unittest.TestCase):
     def test_total_cap_notes_omitted_skill(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _write_skill(root, "a_skill", "name: a_skill\ntriggers: [pre_llm_call]", body="a" * 300)
-            _write_skill(root, "b_skill", "name: b_skill\ntriggers: [pre_llm_call]", body="b" * 300)
+            _write_skill(root, "a_skill", "name: a_skill\nevent_triggers: [pre_llm_call]", body="a" * 300)
+            _write_skill(root, "b_skill", "name: b_skill\nevent_triggers: [pre_llm_call]", body="b" * 300)
             with patch.object(skill_triggers, "_skill_roots", return_value=[root]), \
                     patch("agent.skill_utils.get_disabled_skill_names", return_value=set()):
                 out = skill_triggers.render_trigger_context("pre_llm_call", max_total_chars=350)
@@ -130,7 +130,7 @@ class TestTurnContextIntegration(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _write_skill(root, "triggered", "name: triggered\ntriggers: [pre_llm_call]")
+            _write_skill(root, "triggered", "name: triggered\nevent_triggers: [pre_llm_call]")
             agent = SimpleNamespace(
                 _persist_disabled=False, session_id="s1", model="m", platform="cli",
                 _parent_session_id=None, _user_id=None,

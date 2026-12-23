@@ -257,12 +257,12 @@ A skill can state that its instructions load automatically when a lifecycle even
 ---
 name: turn-checklist
 description: Bring a review checklist into the first turn of a session
-triggers:
+event_triggers:
   - pre_llm_call
 ---
 ```
 
-When `pre_llm_call` fires at the start of a turn, the skill's body is appended to that turn's context (the same place a `pre_llm_call` plugin hook puts its context: the user message, never the system prompt). Each triggered skill fires once per session, so it does not repeat on every turn. `triggers:` accepts event-name strings or `{event: <name>}` entries; unknown event names are ignored. Skills without `triggers:` are unaffected, and the usual filters still apply (disabled skills, `platforms:`, `environments:`, `requires_apps:`). Long bodies are truncated to keep the injected context small.
+When `pre_llm_call` fires at the start of a turn, the skill's body is appended to that turn's context (the same place a `pre_llm_call` plugin hook puts its context: the user message, never the system prompt). Each triggered skill fires once per session, so it does not repeat on every turn. `event_triggers:` accepts event-name strings or `{event: <name>}` entries; unknown event names are ignored. Skills without `event_triggers:` are unaffected, and the usual filters still apply (disabled skills, `platforms:`, `environments:`, `requires_apps:`). Long bodies are truncated to keep the injected context small.
 
 ## Skill output and media delivery
 
