@@ -1,0 +1,145 @@
+"""Tests for the shared delegation board (agent/delegation_board.py)."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from agent import delegation_board as board
+
+
+@pytest.fixture(autouse=True)
+def _board_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    return tmp_path
+
+
+def test_board_path_is_scoped_and_sanitized(tmp_path):
+    path = board.board_path("batch/../weird id")
+    assert path.parent == tmp_path / "delegation-boards"
+    assert path.name == "batch_.._weird_id.jsonl"
+    with pytest.raises(ValueError):
+        board.board_path("")
+
+
+def test_post_numbers_entries_and_lists_newest_last():
+    one = board.post("first note", batch_id="b1", author="alpha", kind="finding")
+    two = board.post("second note", batch_id="b1", author="beta")
+    assert (one["n"], two["n"]) == (1, 2)
+    assert board.entry_label(one) == "G1"
+    assert one["kind"] == "finding" and two["kind"] == "note"
+    assert one["ts"].endswith("+00:00")
+    listed = board.entries("b1")
+    assert [entry["text"] for entry in listed] == ["first note", "second note"]
+    assert [entry["text"] for entry in board.entries("b1", limit=1)] == ["second note"]
+    assert board.entries("b1", limit=0) == []
+    assert board.entries("other-batch") == []
+
+
+def test_post_dedupes_identical_kind_and_text_per_board():
+    first = board.post("same finding", batch_id="b1", author="alpha", kind="finding")
+    again = board.post("same finding", batch_id="b1", author="beta", kind="finding")
+    other_kind = board.post("same finding", batch_id="b1", author="alpha", kind="note")
+    assert again["n"] == first["n"] == 1
+    assert other_kind["n"] == 2
+    assert len(board.entries("b1")) == 2
+    # The same text on another batch's board is a different board.
+    assert board.post("same finding", batch_id="b2", kind="finding")["n"] == 1
+
+
+def test_post_caps_text_and_rejects_blank_and_unknown_kind():
+    long_entry = board.post("x" * 600, batch_id="b1")
+    assert len(long_entry["text"]) == board.MAX_TEXT_CHARS == 500
+    with pytest.raises(ValueError):
+        board.post("   ", batch_id="b1")
+    with pytest.raises(ValueError):
+        board.post("text", batch_id="b1", kind="rant")
+
+
+def test_board_drops_oldest_beyond_the_entry_cap_without_reusing_numbers(monkeypatch):
+    monkeypatch.setattr(board, "MAX_ENTRIES", 3)
+    for index in range(5):
+        board.post(f"entry {index}", batch_id="b1")
+    remaining = board.entries("b1")
+    assert [entry["n"] for entry in remaining] == [3, 4, 5]
+    assert [entry["text"] for entry in remaining] == ["entry 2", "entry 3", "entry 4"]
+    assert board.post("entry 5", batch_id="b1")["n"] == 6
+
+
+def test_search_matches_all_terms_case_insensitively_newest_last():
+    board.post("Roof leak on the north slope", batch_id="b1", kind="finding")
+    board.post("The leak is near the roof drain", batch_id="b1", kind="finding")
+    board.post("Unrelated gutter note", batch_id="b1")
+    hits = board.search("b1", "LEAK roof")
+    assert [hit["n"] for hit in hits] == [1, 2]
+    assert [hit["n"] for hit in board.search("b1", "leak roof", limit=1)] == [2]
+    assert board.search("b1", "  ") == []
+    assert board.search("b1", "leak missingterm") == []
+
+
+def test_claim_returns_entry_and_conflicts_with_other_authors():
+    entry, conflicts = board.claim("b1", "north slope leak", "alpha", ttl_minutes=30)
+    assert entry["kind"] == "claim" and entry["text"] == "north slope leak"
+    assert entry["ttl_minutes"] == 30 and conflicts == []
+
+    mine, conflicts = board.claim("b1", "North Slope Leak", "alpha", ttl_minutes=45)
+    assert conflicts == []  # same author re-claiming is not a conflict
+    _, conflicts = board.claim("b1", "north slope leak", "beta")
+    assert conflicts and conflicts[0]["author"] == "alpha"
+    assert conflicts[0]["subject"] == "North Slope Leak"  # alpha's latest wording
+    assert conflicts[0]["expires"] == (
+        datetime.fromisoformat(mine["ts"]) + timedelta(minutes=45)
+    ).astimezone(UTC).isoformat(timespec="seconds")
+
+    claims = {claim["author"]: claim for claim in board.active_claims("b1")}
+    assert set(claims) == {"alpha", "beta"}  # re-claim by alpha deduped to one
+    assert claims["beta"]["subject"] == "north slope leak"
+
+
+def test_claims_expire_outside_their_ttl_and_expired_ones_do_not_conflict():
+    board.claim("b1", "south slope", "alpha", ttl_minutes=30)
+    before = board.active_claims("b1")
+    assert [claim["author"] for claim in before] == ["alpha"]
+    expired_at = datetime.now(UTC) + timedelta(minutes=31)
+    assert board.active_claims("b1", now=expired_at) == []
+    still_short = board.claim("b1", "other subject", "alpha", ttl_minutes=300)
+    assert still_short[1] == []
+    later = datetime.now(UTC) + timedelta(minutes=60)
+    active = board.active_claims("b1", now=later)
+    assert [claim["subject"] for claim in active] == ["other subject"]
+
+
+def test_claim_validates_author_ttl_and_subject():
+    with pytest.raises(ValueError):
+        board.claim("b1", "subject", "")
+    with pytest.raises(ValueError):
+        board.claim("b1", "subject", "alpha", ttl_minutes=0)
+    with pytest.raises(ValueError):
+        board.claim("b1", "   ", "alpha")
+    with pytest.raises(ValueError):
+        board.claim("b1", "subject", "alpha", ttl_minutes="soon")
+
+
+def test_corrupt_lines_are_skipped_and_board_stays_readable():
+    path = board.board_path("b1")
+    board.post("good entry", batch_id="b1")
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write("{not json\n")
+    assert [entry["text"] for entry in board.entries("b1")] == ["good entry"]
+    assert board.post("after corrupt", batch_id="b1")["n"] == 2
+
+
+def test_parallel_posts_do_not_lose_entries_or_reuse_numbers():
+    from concurrent.futures import ThreadPoolExecutor
+
+    def write(index: int) -> int:
+        return board.post(f"worker {index}", batch_id="b1", author=f"w{index}")["n"]
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        numbers = list(pool.map(write, range(12)))
+    assert sorted(numbers) == list(range(1, 13))
+    stored = board.entries("b1", limit=100)
+    assert len(stored) == 12
+    assert json.loads(json.dumps(stored)) == stored

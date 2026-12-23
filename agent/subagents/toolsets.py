@@ -90,7 +90,7 @@ def _resolve_child_toolsets(
     inherited. Blocked tools are stripped twice — whole blocked toolsets here, and exact one-tool deny toolsets via
     ``disabled_toolsets`` so blocked names inside mixed bundles (hermes-cli) are subtracted AFTER composite
     expansion and survive registry refreshes. Orchestrators get ``delegation`` re-added unconditionally
-    (role-granted, not inherited)."""
+    (role-granted, not inherited); every child (leaf or orchestrator) gets ``delegation_board`` the same way."""
     # enabled_toolsets=None means "all tools", so derive from loaded tool names.
     parent_enabled = getattr(parent_agent, "enabled_toolsets", None)
     if parent_enabled is not None:
@@ -125,6 +125,12 @@ def _resolve_child_toolsets(
         inherited_disabled = [name for name in inherited_disabled if name != "delegation"]
         if "delegation" not in child_toolsets:
             child_toolsets.append("delegation")
+    # The shared delegation board is role-granted to every delegate child (leaf and orchestrator):
+    # siblings of one batch coordinate through it. It is not inherited from the parent (a parent
+    # session never sees the tool) and the handler refuses sessions without a delegation batch id.
+    inherited_disabled = [name for name in inherited_disabled if name != "delegation_board"]
+    if "delegation_board" not in child_toolsets:
+        child_toolsets.append("delegation_board")
     child_disabled_toolsets = list(
         dict.fromkeys(inherited_disabled + _blocked_toolsets_for_role(effective_role) + ["kanban"])
     )

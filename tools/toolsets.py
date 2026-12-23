@@ -171,6 +171,12 @@ TOOLSETS = {
     "clarify": _ts("Ask the user clarifying questions (multiple-choice or open-ended)", ["clarify"]),
     "code_execution": _ts("Run Python scripts that call tools programmatically (reduces LLM round trips)", ["execute_code"]),
     "delegation": _ts("Spawn subagents with isolated context for complex subtasks", ["delegate_task"]),
+    # Role-granted to delegate_task children only (agent/subagents/toolsets.py); never a platform
+    # toolset or a user toggle. The handler refuses sessions outside a delegation batch.
+    "delegation_board": _ts(
+        "Shared context board for the sibling children of one delegate_task batch (children only)",
+        ["delegate_board"],
+    ),
     "kanban": _ts(
         "Kanban multi-agent coordination — only active when the agent is spawned by "
         "the kanban dispatcher (HERMES_KANBAN_TASK env set). The dispatcher runs "
@@ -757,8 +763,9 @@ _DEFAULT_OFF_TOOLSETS = {"spotify", "discord", "discord_admin", "video", "video_
 # Configurable for resolution (saved lists, platform bundles) but never offered to users as a toggle:
 # ``context_engine`` carries the tools of the engine chosen in ``context.engine`` and is on whenever a
 # plugin engine is (see _get_platform_tools); ``discord``/``discord_admin`` serve the Discord adapter's
-# own sessions. ``hermes tools``, the dashboard/Desktop toolset list and enable/disable leave them out.
-UNLISTED_TOOLSETS = frozenset({"context_engine", "discord", "discord_admin"})
+# own sessions; ``delegation_board`` is granted to delegate_task children only. ``hermes tools``, the
+# dashboard/Desktop toolset list and enable/disable leave them out.
+UNLISTED_TOOLSETS = frozenset({"context_engine", "discord", "discord_admin", "delegation_board"})
 
 
 def _xai_credentials_present() -> bool:

@@ -1,0 +1,129 @@
+"""Tests for the delegate_board tool (tools/delegate_board_tool.py)."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from tools.delegate_board_tool import _handle_delegate_board
+
+BATCH = "dlg-batch-0001"
+
+
+@pytest.fixture(autouse=True)
+def _board_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    return tmp_path
+
+
+def _child(subagent_id: str, batch_id: str = BATCH) -> SimpleNamespace:
+    return SimpleNamespace(_subagent_id=subagent_id, _delegation_id=batch_id, session_id="sess-1")
+
+
+def _call(agent, **args) -> dict:
+    return json.loads(_handle_delegate_board(args, parent_agent=agent))
+
+
+def test_handler_is_registered_under_the_children_only_board_toolset():
+    from tools.registry import registry
+
+    entry = registry.get_entry("delegate_board")
+    assert entry is not None
+    assert entry.toolset == "delegation_board"
+
+
+def test_outside_a_delegation_the_handler_returns_a_tool_error():
+    for agent in (None, SimpleNamespace(session_id="parent-session")):
+        out = _call(agent, action="list")
+        assert "error" in out
+        assert "children only" in out["error"]
+
+
+def test_siblings_of_one_batch_post_list_search_and_see_each_other():
+    alpha, beta = _child("sa-0-aaaa1111"), _child("sa-1-bbbb2222")
+    posted = _call(alpha, action="post", text="North slope leak near the drain", kind="finding")
+    assert posted["ok"] is True
+    assert posted["entry"]["id"] == "G1"
+    assert posted["entry"]["author"] == "sa-0-aaaa1111"
+    assert posted["entry"]["kind"] == "finding"
+    assert _call(beta, action="post", text="Gutter note")["entry"]["id"] == "G2"
+
+    listed = _call(beta, action="list")
+    assert listed["count"] == 2
+    assert [entry["id"] for entry in listed["entries"]] == ["G1", "G2"]
+    assert [entry["text"] for entry in listed["entries"]] == [
+        "North slope leak near the drain",
+        "Gutter note",
+    ]
+
+    found = _call(beta, action="search", query="LEAK north")
+    assert found["count"] == 1 and found["entries"][0]["id"] == "G1"
+    assert _call(beta, action="search", query="leak missingterm")["entries"] == []
+    assert _call(beta, action="list", limit=1)["entries"][0]["id"] == "G2"
+
+
+def test_identical_posts_dedupe_on_the_batch_board_only():
+    alpha, beta = _child("sa-0-aaaa1111"), _child("sa-1-bbbb2222", batch_id="other-batch")
+    first = _call(alpha, action="post", text="same finding", kind="finding")
+    again = _call(alpha, action="post", text="same finding", kind="finding")
+    assert first["entry"]["n"] == again["entry"]["n"] == 1
+    other_batch = _call(beta, action="post", text="same finding", kind="finding")
+    assert other_batch["entry"]["n"] == 1
+    assert _call(beta, action="list")["count"] == 1
+
+
+def test_claim_reports_conflicts_with_siblings_and_defaults_ttl():
+    alpha, beta = _child("sa-0-aaaa1111"), _child("sa-1-bbbb2222")
+    mine = _call(alpha, action="claim", subject="north slope leak")
+    assert mine["ok"] is True and mine["conflict"] is False and mine["conflicts"] == []
+    assert mine["entry"]["kind"] == "claim" and mine["entry"]["ttl_minutes"] == 30
+
+    refreshed = _call(alpha, action="claim", subject="north slope leak", ttl_minutes=10)
+    assert refreshed["conflicts"] == []
+
+    theirs = _call(beta, action="claim", subject="North Slope Leak", ttl_minutes="45")
+    assert theirs["conflict"] is True
+    assert [claim["author"] for claim in theirs["conflicts"]] == ["sa-0-aaaa1111"]
+    assert theirs["conflicts"][0]["subject"] == "north slope leak"
+
+    # Now both siblings hold the subject, so either one sees the other as a conflict.
+    seen_by_alpha = _call(alpha, action="claim", subject="north slope leak")
+    assert [claim["author"] for claim in seen_by_alpha["conflicts"]] == ["sa-1-bbbb2222"]
+
+
+def test_invalid_arguments_become_tool_errors_without_writing_the_board():
+    child = _child("sa-0-aaaa1111")
+    assert "action must be one of" in _call(child, action="shout")["error"]
+    assert "text is required" in _call(child, action="post", text="   ")["error"]
+    assert "kind for action='post'" in _call(child, action="post", text="x", kind="claim")["error"]
+    assert "ttl_minutes must be a positive integer" in _call(
+        child, action="claim", subject="s", ttl_minutes=0
+    )["error"]
+    assert "limit must be a positive integer" in _call(child, action="list", limit="many")["error"]
+    assert "subject is required" in _call(child, action="claim", subject=" ")["error"]
+    assert _call(child, action="list")["count"] == 0
+
+
+def test_delegate_children_get_the_board_toolset_while_the_parent_and_leaf_cap_stay_clean():
+    from agent.subagents.toolsets import _resolve_child_toolsets
+    from tools import schemas
+    from tools.toolsets import _get_platform_tools, _select_tool_names
+
+    parent = SimpleNamespace(enabled_toolsets=["hermes-cli"], disabled_toolsets=[])
+    enabled, disabled = _resolve_child_toolsets(parent, None, "leaf")
+    assert "delegation_board" in enabled and "delegation" not in enabled
+    definitions = schemas.get_tool_definitions(
+        enabled, disabled_toolsets=disabled, quiet_mode=True, skip_tool_search_assembly=True
+    )
+    names = {item["function"]["name"] for item in definitions}
+    assert "delegate_board" in names
+    assert "delegate_task" not in names
+
+    # The parent's own session never selects the board toolset.
+    assert "delegate_board" not in _select_tool_names(["hermes-cli"], None, quiet_mode=True)
+    platform_toolsets = _get_platform_tools(
+        {"platform_toolsets": {"cli": ["hermes-cli"]}}, "cli", include_default_mcp_servers=False
+    )
+    assert "delegation_board" not in platform_toolsets
