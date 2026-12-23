@@ -249,6 +249,21 @@ platforms: [macos, linux]     # macOS and Linux
 
 When set, the skill is automatically hidden from the system prompt, `skills_list()`, and slash commands on incompatible platforms. If omitted, the skill loads on all platforms.
 
+### Event Triggers
+
+A skill can state that its instructions load automatically when a lifecycle event fires:
+
+```yaml
+---
+name: turn-checklist
+description: Bring a review checklist into the first turn of a session
+triggers:
+  - pre_llm_call
+---
+```
+
+When `pre_llm_call` fires at the start of a turn, the skill's body is appended to that turn's context (the same place a `pre_llm_call` plugin hook puts its context: the user message, never the system prompt). Each triggered skill fires once per session, so it does not repeat on every turn. `triggers:` accepts event-name strings or `{event: <name>}` entries; unknown event names are ignored. Skills without `triggers:` are unaffected, and the usual filters still apply (disabled skills, `platforms:`, `environments:`, `requires_apps:`). Long bodies are truncated to keep the injected context small.
+
 ## Skill output and media delivery
 
 When a skill response (or any agent response) includes a bare absolute path to a media file — for example `/home/user/screenshots/diagram.png` — the gateway auto-detects it, strips it from the visible text, and delivers the file natively to the user's chat (Telegram photo, Discord attachment, etc.) instead of leaving the raw path in the message.

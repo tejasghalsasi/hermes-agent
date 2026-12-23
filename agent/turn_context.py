@@ -1091,6 +1091,14 @@ def _collect_pre_llm_call_context(
                 except Exception as _spill_exc:
                     logger.warning("hook context spill failed: %s", _spill_exc)
             _ctx_parts.append(_piece)
+        try:
+            from agent.skill_triggers import render_trigger_context as _skill_trigger_context
+            _skill_ctx = _skill_trigger_context("pre_llm_call", agent=agent)
+        except Exception:  # health: allow BLE001 -- a triggered skill must never break a turn
+            logger.warning("skill trigger context failed", exc_info=True)
+            _skill_ctx = ""
+        if _skill_ctx:
+            _ctx_parts.append(_skill_ctx)
         return "\n\n".join(_ctx_parts)
     except Exception as exc:
         logger.warning("pre_llm_call hook failed: %s", exc)
