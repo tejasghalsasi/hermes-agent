@@ -9,6 +9,8 @@ from typing import Any, Dict, Iterator, List, NamedTuple, Optional
 from utils import base_url_hostname, is_truthy_value, same_base_url_origin
 from hermes_cli.config import resolve_turn_limit
 from hermes_cli.fallback_config import scoped_fallback_chain
+from agent.delegation_budget import resolve_token_budget
+from agent.iteration_budget import normalize_budget_warning_ratio
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -17,6 +19,8 @@ logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with th
 _RUNTIME_PROVIDER_CUSTOM = "custom"
 
 _DEFAULT_MAX_CONCURRENT_CHILDREN = 10
+# Share of delegation.token_budget at which a child gets its one-shot warning when the key is absent.
+DEFAULT_TOKEN_BUDGET_WARN_RATIO = 0.8
 # One-shot guard: _get_max_concurrent_children() runs on every get_definitions()
 # schema rebuild, so the >10 cost advisory would otherwise log on every turn.
 _HIGH_CONCURRENCY_WARNED = False
@@ -81,6 +85,19 @@ def _get_max_iterations() -> int:
     (``TURN_LIMIT_UNLIMITED``), a positive int caps each child. A finite default truncated long delegated work
     mid-task; ``child_timeout_seconds`` and the heartbeat staleness monitor stop a stuck child instead."""
     return resolve_turn_limit(_load_config().get("max_iterations"))
+
+
+def _get_token_budget() -> int:
+    """delegation.token_budget: positive int token cap shared by every child of one delegate_task batch
+    (the ledger lives in agent/delegation_budget.py). 0 = off (the default)."""
+    return resolve_token_budget(_load_config().get("token_budget"))
+
+
+def _get_token_budget_warn_ratio() -> Optional[float]:
+    """delegation.token_budget_warn_ratio: fraction of the batch budget at which a child gets its
+    one-shot warning (default 0.8; anything outside 0 < ratio < 1 leaves only the hard cap)."""
+    raw = _load_config().get("token_budget_warn_ratio")
+    return normalize_budget_warning_ratio(DEFAULT_TOKEN_BUDGET_WARN_RATIO if raw is None else raw)
 
 def _get_oneshot_max_children() -> int:
     """delegation.oneshot_max_children (total children per finite one-shot session; 0 = unlimited)."""

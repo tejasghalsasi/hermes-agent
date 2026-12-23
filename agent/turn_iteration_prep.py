@@ -103,6 +103,40 @@ def _maybe_inject_iteration_budget_warning(agent: Any, messages: Any) -> bool:
     return True
 
 
+DELEGATION_BUDGET_WARNING_TEMPLATE = (
+    "[SYSTEM NOTICE - delegation token budget] This delegate_task batch has used {used} of {cap} "
+    "tokens. Wrap up the task and return your result; once the budget is spent no further model "
+    "calls are made for this batch."
+)
+
+
+def _maybe_inject_delegation_budget_warning(agent: Any, messages: Any) -> bool:
+    """Append the one-shot shared-batch token budget warning to the newest tool result.
+
+    Off unless the agent carries a positive ``_delegation_token_budget`` and a batch id;
+    the latch (``_delegation_budget_warned``) lives in agent/delegation_budget.py."""
+    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.delegation_budget import budget_warning_due, resolve_token_budget, tokens_used
+
+    if (not messages or messages[-1].get("role") != "tool"
+            or messages[-1].get(_DB_PERSISTED_MARKER)):
+        return False
+    content = messages[-1].get("content", "")
+    if not isinstance(content, (str, list)) and content is not None:
+        return False
+    if not budget_warning_due(agent, getattr(agent, "_delegation_token_budget_warn_ratio", None)):
+        return False
+    notice = DELEGATION_BUDGET_WARNING_TEMPLATE.format(
+        used=f"{tokens_used(agent._delegation_id):,}",
+        cap=f"{resolve_token_budget(agent._delegation_token_budget):,}",
+    )
+    if isinstance(content, str):
+        messages[-1]["content"] = content + f"\n\n{notice}"
+    else:
+        messages[-1]["content"] = [*(content or []), {"type": "text", "text": notice}]
+    return True
+
+
 @dataclass
 class IterationPrep:
     """Always ``action == "fallthrough"``. ``messages`` is the (possibly filtered) transcript
@@ -189,6 +223,7 @@ def prepare_iteration(
 
     # Appended to the newest tool result; never a synthetic user/system row.
     _maybe_inject_iteration_budget_warning(agent, messages)
+    _maybe_inject_delegation_budget_warning(agent, messages)
 
     request_logger = getattr(agent, "logger", None) or logger  # same name as the origin module
     # Per-agent validation cursor skips re-parsing tool_call args already validated.
@@ -369,6 +404,7 @@ def begin_iteration(
     from agent.conversation_loop import (
         _apply_active_turn_redirect, _review_input_budget_exhausted
     )
+    from agent.delegation_budget import delegation_budget_exhausted, resolve_token_budget, tokens_used
 
     def _verdict(action: str) -> IterationStart:
         return IterationStart(
@@ -417,6 +453,19 @@ def begin_iteration(
                 f"\n⏹️  Review input budget exhausted "
                 f"({int(agent.session_input_tokens):,} tokens) — stopping "
                 f"the review tool loop before the next provider call.", diagnostic=True,
+            )
+        return _verdict("break")
+
+    # Shared delegation token budget (delegation.token_budget): the ledger the batch's
+    # children write on every reply. Checked between iterations, so the request that
+    # crossed the cap completes (and is counted) before the next provider call is refused.
+    if delegation_budget_exhausted(agent):
+        _turn_exit_reason = "delegation_token_budget_exhausted"
+        if not agent.quiet_mode:
+            agent._safe_print(
+                f"\nDelegation token budget exhausted ({tokens_used(agent._delegation_id):,} of "
+                f"{resolve_token_budget(agent._delegation_token_budget):,} tokens) - stopping this "
+                f"child before the next provider call.", diagnostic=True,
             )
         return _verdict("break")
 

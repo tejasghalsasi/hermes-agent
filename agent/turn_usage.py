@@ -40,6 +40,20 @@ def add_session_usage(agent: Any, usage: Any, *, prompt_tokens: int, completion_
     agent.session_cache_read_tokens += usage.cache_read_tokens
     agent.session_cache_write_tokens += usage.cache_write_tokens
     agent.session_reasoning_tokens += usage.reasoning_tokens
+    _record_delegation_budget(agent, total_tokens)
+
+
+def _record_delegation_budget(agent: Any, total_tokens: int) -> None:
+    """Add a delegate_task child's reply tokens to its batch's shared ledger (agent/delegation_budget.py).
+
+    The parent carries no ``_delegation_id`` and is never counted. The ledger is bookkeeping
+    beside the session totals: a write failure must not abort usage accounting."""
+    batch_id = getattr(agent, "_delegation_id", None)
+    if not batch_id:
+        return
+    from agent.delegation_budget import record_tokens
+    with suppress(OSError, ValueError):
+        record_tokens(batch_id, total_tokens)
 
 
 def agent_session_source(agent: Any) -> str:

@@ -1285,17 +1285,16 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # runtime/parent overrides (extra_body deep-merged 1 level).
         "request_overrides": {},
         # compression_threshold_tokens: optional absolute cap on a subagent's compaction TRIGGER
-        # (not the request payload), applied as the lower of this and the child's ratio threshold.
-        # 0 (default) = no subagent-specific cap; children compact where the parent does — the lower
-        # of 0.50 x window and the global compression.threshold_tokens cap. A replay of a 1,393-agent
-        # run showed 200K-400K caps within 5% of each other in cost once cache prefixes are intact,
-        # and every compaction is a chance to lose detail, so the default stays off. A token count >= 16000 enables it;
+        # (not the request payload), the lower of this and the child's ratio threshold. 0 (default) =
+        # no subagent cap: children compact where the parent does. A 1,393-agent replay showed
+        # 200K-400K caps within 5% in cost, so the default stays off. A count >= 16000 enables it;
         # other values (true, "200k") are config errors: warned and ignored.
         "compression_threshold_tokens": 0,
         # Narrowed child toolsets keep the parent's MCP toolsets (toolsets=["web"] keeps MCP); false = strict
         "inherit_mcp_toolsets": True,
-        # Per-child iteration cap, parsed like agent.max_turns: None = unlimited (250 truncated work), int caps.
-        "max_iterations": None,
+        # Per-child iteration cap, parsed like agent.max_turns (None = unlimited, int caps); the next
+        # line also carries the batch-wide token cap (0 = off) and its one-shot warn ratio (see docs).
+        "max_iterations": None, "token_budget": 0, "token_budget_warn_ratio": 0.8,
         # Hard per-summary char ceiling on subagent results, layered on the dynamic budget (each
         # summary is sized to the parent's remaining context headroom; trimmed text spills to
         # ~/.hermes/cache/delegation/ with a head+tail window + read_file offset footer, nothing

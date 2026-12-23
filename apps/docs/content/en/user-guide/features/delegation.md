@@ -441,6 +441,22 @@ delegation:
 
 A capped child that exhausts its budget returns with `exit_reason: max_iterations` and `truncated: true`, so the parent can tell a budget stop from a completed task.
 
+## Token Budget
+
+`delegation.token_budget` caps the **total tokens one `delegate_task` batch may spend**, across every child the call spawns. A single child already tracks its own `session_total_tokens`; without this setting a batch of N children has no shared ceiling. Set it in `config.yaml`:
+
+```yaml
+# In ~/.hermes/config.yaml
+delegation:
+  token_budget: 500000            # shared across the batch; 0 (default) = off
+  token_budget_warn_ratio: 0.8    # one-shot warning at 80% of the cap
+```
+
+- Every child of a batch adds its prompt + completion tokens to a per-batch ledger at `~/.hermes/delegation-boards/<batch>.budget.json` as each reply is accounted. The parent is not counted.
+- Once the batch total reaches the cap, a child's turn loop stops **before its next provider call** (the request that crossed the cap completes and is counted first). The turn ends with exit reason `delegation_token_budget_exhausted` and the child returns the work it has done so far.
+- At `token_budget_warn_ratio` of the cap, each child gets a one-line `[SYSTEM NOTICE - delegation token budget]` notice appended to its newest tool result, so it can wrap up and return its summary before calls are refused. The notice fires once per child.
+- `0` (the default) turns the feature off and leaves every existing delegation path unchanged.
+
 ## Child Timeout
 
 By default there is **no wall-clock timeout** on subagents, and no iteration cap either. Children fail only from what they're actually doing — API errors, tool errors, or an iteration cap you configured — never from a delegation-level stopwatch. Earlier releases shipped a hard cap (300s, later 600s), which kept killing legitimately busy children mid-task: deep code reviews, large research fan-outs, and slow reasoning models routinely need more than 10 minutes while making steady progress the whole time.

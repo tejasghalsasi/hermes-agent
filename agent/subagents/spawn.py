@@ -378,6 +378,11 @@ def _build_child_agent(
     child._delegate_context = context  # rides the first user turn, not the system prompt
     child._inherited_cache_scope = sibling_cache_scope(parent_agent)
     child._subagent_id, child._parent_subagent_id = subagent_id, parent_subagent_id
+    # Shared batch token budget (delegation.token_budget): the child adds its tokens to the batch
+    # ledger (agent/turn_usage.add_session_usage) and the turn loop gates on it (begin_iteration).
+    # 0 = off; the attributes exist either way so the gate never has to guess.
+    child._delegation_token_budget = delegate_tool_config._get_token_budget()  # ty: ignore[missing-attribute] -- set on every child here; read via getattr in agent/delegation_budget.py
+    child._delegation_token_budget_warn_ratio = delegate_tool_config._get_token_budget_warn_ratio()  # ty: ignore[missing-attribute] -- same dynamic child attribute
     _apply_child_compression_cap(child, delegation_cfg)
     # Ownership chain for action=list/steer/stop; weakref so a finished parent
     # can be collected while a detached child record lingers in the registry.
