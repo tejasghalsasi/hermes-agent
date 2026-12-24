@@ -11,6 +11,15 @@ import sqlite3
 from persistence.core.errors import AuthorityRefusal
 
 
+def _event_payload(raw):
+    """Decode a task_events.payload column; a corrupt row is no evidence ({}), as kanban_db._json_or."""
+    try:
+        value = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def build_kanban_policy(connection, params, config):
     from hermes_cli import kanban_db as kb
     from hermes_cli.profiles import resolve_profile_env
@@ -132,7 +141,7 @@ async def run_task(connection, params):
             marker = conn.execute("SELECT payload FROM task_events WHERE task_id=? AND run_id=? AND kind='owner_admitted' ORDER BY id DESC LIMIT 1",
                                   (params['task_id'], params['run_id'])).fetchone()
             if marker:
-                if json.loads(marker[0])['session_id'] != ref.session_id:
+                if _event_payload(marker[0]).get('session_id') != ref.session_id:
                     raise AuthorityRefusal('stale_kanban_claim')
             else:
                 task = kb.get_task(conn, params['task_id'])
@@ -207,7 +216,7 @@ def bind_worker_context(frame):
                                    (task.id, context['run_id'])).fetchone()
     # Heartbeats extend the claim by the TTL the dispatcher claimed it with (a spawned worker
     # inherited it from the dispatcher's environment); this daemon's own default is not that.
-    expires = json.loads(claimed[0]).get('expires') if claimed else None
+    expires = _event_payload(claimed[0]).get('expires') if claimed else None
     if isinstance(expires, int) and claimed[1]:
         env['HERMES_KANBAN_CLAIM_TTL_SECONDS'] = str(max(1, expires - int(claimed[1])))
     _watch_submitter(Path(context['db']), context['run_id'])
@@ -374,7 +383,7 @@ def _bound_worker_matches(conn, context):
     import os
     row = conn.execute("SELECT payload FROM task_events WHERE task_id=? AND run_id=? AND kind='worker_bound' ORDER BY id DESC LIMIT 1",
         (context['task_id'], context['run_id'])).fetchone()
-    bound = json.loads(row[0]) if row else {}
+    bound = _event_payload(row[0]) if row else {}
     return (bound.get('pid'), bound.get('claim_lock')) == (os.getpid(), context['claim_lock'])
 
 
@@ -398,7 +407,7 @@ def worker_result(path, params):
     with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)) as conn:
         row = conn.execute("SELECT payload FROM task_events WHERE run_id=? AND task_id=? AND kind='worker_result' ORDER BY id DESC LIMIT 1",
             (params['run_id'], params['task_id'])).fetchone()
-        result = json.loads(row[0]) if row else {}
+        result = _event_payload(row[0]) if row else {}
         return result if result.get('claim_lock') == params['claim_lock'] else {}
 
 
