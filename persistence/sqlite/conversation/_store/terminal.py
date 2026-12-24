@@ -2,6 +2,8 @@
 
 
 import json
+
+from persistence.core.errors import AuthorityRefusal
 from persistence.sqlite._state.keys import admission_fingerprint
 
 
@@ -53,10 +55,17 @@ def encode_result(result):
 def load_result(text):
     """Decode a stored result row. Only a row carrying ``encode_result``'s exact envelope is
     decoded (to the dict it encoded, key order included); every other row, including all rows
-    written before it, is returned as stored."""
+    written before it, is returned as stored. A row that is not valid JSON or not a JSON object
+    is corrupt storage: it raises ``AuthorityRefusal('storage_unavailable')`` instead of a bare
+    decode error or a non-dict leaking into callers (#175635)."""
     # Decodes in place: safe only because each call parses its own copy. A cache in front of this
     # must hand out copies, never the decoded dict itself.
-    result = json.loads(text)
+    try:
+        result = json.loads(text)
+    except (TypeError, ValueError) as exc:
+        raise AuthorityRefusal('storage_unavailable') from exc
+    if not isinstance(result, dict):
+        raise AuthorityRefusal('storage_unavailable')
     if not isinstance(result, dict) or not isinstance(envelope := result.get(_STORED), dict):
         return result
     if envelope.keys() == {'v', 'raw'} and type(envelope['v']) is int and envelope['v'] == 1:

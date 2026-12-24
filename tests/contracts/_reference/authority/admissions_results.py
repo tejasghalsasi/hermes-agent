@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import time
+
+from persistence.core.errors import AuthorityRefusal
 from typing import Any, Mapping
 
 from persistence.conversation.messages import NewMessage
@@ -79,7 +81,12 @@ def encode_result(result: Any) -> Any:
 
 def load_result(text: str) -> Any:
     """Decode a stored result; only ``encode_result``'s exact envelope is decoded."""
-    result = json.loads(text)
+    try:
+        result = json.loads(text)
+    except (TypeError, ValueError) as exc:
+        raise AuthorityRefusal("storage_unavailable") from exc
+    if not isinstance(result, dict):
+        raise AuthorityRefusal("storage_unavailable")
     if not isinstance(result, dict) or not isinstance(envelope := result.get(_STORED), dict):
         return result
     if envelope.keys() == {"v", "raw"} and type(envelope["v"]) is int and envelope["v"] == 1:
