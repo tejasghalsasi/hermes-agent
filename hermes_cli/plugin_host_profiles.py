@@ -132,7 +132,8 @@ def _cached_extraction(plugin_dir: Path, module_name: str) -> dict[str, Any]:
 
 def _extract(plugin_dir: Path, module_name: str) -> dict[str, Any]:
     """Import the plugin in a throwaway host process with no credentials and read its profiles."""
-    from hermes_cli.plugin_isolation import HOST_PROCESS_ENV, extraction_launcher, home_moved_refusal
+    from hermes_cli.plugin_isolation import (
+        HOST_PROCESS_ENV, extraction_launcher, home_moved_refusal, runtime_site_packages_paths)
     from hermes_constants import get_hermes_home
     repo_root = project_root_str()
     # Absolute: the child starts in the home, so a relative HERMES_HOME or plugin dir would resolve twice.
@@ -143,7 +144,8 @@ def _extract(plugin_dir: Path, module_name: str) -> dict[str, Any]:
     env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL", "TZ", "SYSTEMROOT") if key in os.environ}
     # Windows resolves Path.home() from USERPROFILE, never HOME: without it the child cannot start.
     env.update(HOME=str(Path.home()), USERPROFILE=str(Path.home()), HERMES_HOME=home,
-               PYTHONPATH=repo_root,
+               PYTHONPATH=os.pathsep.join([repo_root, *[p for p in runtime_site_packages_paths()
+                                                         if p != repo_root]]),
                **{HOST_PROCESS_ENV: "1"})
     # -P and a trusted cwd: ``-m`` otherwise puts the launch directory ahead of PYTHONPATH, so a
     # ``hermes_cli/`` package in the directory Hermes was started from would run instead of ours.

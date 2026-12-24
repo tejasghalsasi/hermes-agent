@@ -197,6 +197,30 @@ def is_launch_home(home: Path) -> bool:
     return hermes_home_key(home) == hermes_home_key(get_routing_process_hermes_home())
 
 
+_SITE_DIR_NAMES = frozenset({"site-packages", "dist-packages"})
+
+
+def runtime_site_packages_paths() -> list[str]:
+    """Absolute ``site-packages``/``dist-packages`` directories on this interpreter's ``sys.path``.
+
+    The host child re-execs the same interpreter (``sys.executable``, same ABI) but a routed profile's child
+    env drops the launch PYTHONPATH. On a packaged install that boots a bare interpreter with the payload
+    venv's site-packages only on the parent's sys.path, the child then sees the repo root alone and dies on
+    its first third-party import (``No module named 'ruamel'`` on the Windows MSIX payload). Only directories
+    named like a site tree are kept, never the profile home or a launch cwd, so -P isolation holds.
+    """
+    entries: list[str] = []
+    for raw in sys.path:
+        if not isinstance(raw, str) or not raw or not os.path.isabs(raw):
+            continue
+        path = os.path.normpath(raw)
+        if os.path.basename(path).casefold() not in _SITE_DIR_NAMES:
+            continue
+        if path not in entries:
+            entries.append(path)
+    return entries
+
+
 def home_moved_refusal(home: Path) -> Optional[str]:
     """Why plugin code must not start for *home* now, or None: its name leads to another directory than the one
     this process remembered it by (``hermes_home_key``), so ``is_launch_home`` and the launcher it picks would

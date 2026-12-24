@@ -212,9 +212,15 @@ class PluginHost:
         # (``PYTHONPATH=:/x``) would put that home back on the import path that -P keeps it off.
         inherited = env.get("PYTHONPATH")
         entries = [os.path.abspath(p or os.curdir) for p in inherited.split(os.pathsep)] if inherited else []
-        env["PYTHONPATH"] = os.pathsep.join([repo_root, *entries])
+        from hermes_cli.plugin_isolation import HOST_PROCESS_ENV, runtime_site_packages_paths
+        # Same interpreter, same ABI: keep its site trees so a routed profile's child env (which drops the
+        # launch PYTHONPATH) still imports its dependencies on a packaged bare-interpreter install.
+        path_entries = [repo_root]
+        for entry in [*entries, *runtime_site_packages_paths()]:
+            if entry not in path_entries:
+                path_entries.append(entry)
+        env["PYTHONPATH"] = os.pathsep.join(path_entries)
         env.setdefault("HERMES_PLUGIN_HOST_LOG_LEVEL", "WARNING")
-        from hermes_cli.plugin_isolation import HOST_PROCESS_ENV
         env[HOST_PROCESS_ENV] = "1"
         return env
 
