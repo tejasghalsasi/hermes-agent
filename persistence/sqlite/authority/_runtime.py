@@ -91,6 +91,14 @@ def _text(value):
     return value
 
 
+def _stored_json(text):
+    """Decode a ledger JSON column; a corrupt or unreadable row is ``storage_unavailable`` (#175634)."""
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError) as exc:
+        raise AuthorityRefusal('storage_unavailable') from exc
+
+
 # The contract package keeps the one copy.
 _json = canonical_json
 
@@ -163,7 +171,7 @@ def _retire_admission_workers(conn, row, owner_epoch):
     """Retire the worker rows this admission's generation owns on BOTH the logical
     FIFO owner and its current physical transcript (reset/compression move the private
     worker assignment to the child while target_session_id stays the logical ID)."""
-    lineage = json.loads(row['lineage_json'])
+    lineage = _stored_json(row['lineage_json'])
     targets = list({row['target_session_id'], lineage[-1] if lineage else row['target_session_id']})
     scope = f"session_id IN ({','.join('?' * len(targets))}) AND generation=? AND owner_epoch=?"
     # Settlement closes an execution that never wrote execution.finish: its read copies go too.
@@ -180,7 +188,7 @@ def _row(row):
     if row is None:
         return None
     result = dict(row)
-    result['payload'] = json.loads(result.pop('payload_json'))
+    result['payload'] = _stored_json(result.pop('payload_json'))
     result.pop('payload_digest')
     result.pop('lineage_json')
     result.pop('retired_at', None)  # tombstone retention stamp, not admission state

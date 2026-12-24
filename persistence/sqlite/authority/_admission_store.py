@@ -38,6 +38,7 @@ from ._runtime import (
     _text,
     _sqlite_payload_json,
     _sqlite_text,
+    _stored_json,
     check_replaced_input,
     compact_result,
     encode_result,
@@ -300,7 +301,7 @@ def return_session_claim(holder, *, epoch: int, admission_id: str, generation: i
                 or type(generation) is not int or row['generation'] != generation):
             raise AuthorityRefusal('stale_generation')
         session = _session(conn, row['target_session_id'])
-        lineage = json.loads(row['lineage_json'])
+        lineage = _stored_json(row['lineage_json'])
         targets = list({row['target_session_id'], lineage[-1] if lineage else row['target_session_id']})
         if (session['runtime_generation'] != generation
                 or conn.execute(f"SELECT 1 FROM worker_executions WHERE session_id IN ({','.join('?' * len(targets))}) "
@@ -353,7 +354,9 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
 def _store_result(conn, row, result) -> None:
     """``result`` stored for ``row``: compacted against the row's own text, encoded, under its result key."""
     from ._runtime import RESULT_PREFIX
-    encoded = _json(encode_result(compact_result(result, user_message=json.loads(row['payload_json']).get('text'))))
+    payload = _stored_json(row['payload_json'])
+    user_message = payload.get('text') if isinstance(payload, dict) else None
+    encoded = _json(encode_result(compact_result(result, user_message=user_message)))
     conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                  (RESULT_PREFIX + row['admission_id'], _sqlite_text(encoded)))
 
@@ -491,7 +494,7 @@ def rehome_queued_inputs(holder, *, epoch: int, old_session_id: str, new_session
                             (old_session_id, len(principal_prefix), principal_prefix)).fetchall()
         for row in rows:
             digest = admission_fingerprint(canonical_target=new_session_id, payload={
-                'input': retry_input(json.loads(row['payload_json'])), 'intent': row['intent']})
+                'input': retry_input(_stored_json(row['payload_json'])), 'intent': row['intent']})
             conn.execute("UPDATE session_admissions SET target_session_id=?,lineage_json=?,payload_digest=? "
                          "WHERE admission_id=? AND status='queued'",
                          (new_session_id, json.dumps([new_session_id]), digest, row['admission_id']))
@@ -526,7 +529,7 @@ def retarget_local_automation(holder, *, epoch: int, session_id: str, principal_
         moved = []
         for row in conn.execute("SELECT * FROM session_admissions WHERE target_session_id=? AND status='queued' "
                                 "AND principal_id=? ORDER BY seq", (session_id, principal_id)).fetchall():
-            payload = json.loads(row['payload_json'])
+            payload = _stored_json(row['payload_json'])
             descriptor = payload.get('local_automation_v1') if isinstance(payload, dict) else None
             if not isinstance(descriptor, dict) or descriptor.get('target') not in old_targets:
                 continue
