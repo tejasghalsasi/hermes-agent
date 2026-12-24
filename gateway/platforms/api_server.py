@@ -2382,31 +2382,29 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         payload["has_model_config"] = bool(session.get("model_config"))
         raw_model_config = session.get("model_config")
         try:
-            model_config = (
-                json.loads(raw_model_config)
-                if isinstance(raw_model_config, str)
-                else raw_model_config
-            )
+            model_config = json.loads(raw_model_config) if isinstance(raw_model_config, str) else raw_model_config
         except (TypeError, json.JSONDecodeError):
             model_config = None
         # Exact-id consumers may inspect/resume delegate children even though
         # list endpoints intentionally omit them. Project only the provenance
         # bit the client needs so it cannot accidentally promote such a row
         # into an ordinary session list; never expose the model snapshot.
-        payload["is_internal_child"] = bool(
-            isinstance(model_config, dict)
-            and model_config.get("_delegate_from") is not None
-        )
+        payload["is_internal_child"] = bool(isinstance(model_config, dict) and model_config.get("_delegate_from") is not None)
         return payload
 
     @staticmethod
     def _message_response(message: dict[str, Any]) -> dict[str, Any]:
         message = _project_client_message(message)
-        safe_keys = (
-            "id", "session_id", "role", "content", "tool_call_id", "tool_calls", "tool_name",
-            "timestamp", "token_count", "finish_reason", "reasoning", "reasoning_content",
-            "display_kind", "content_truncated", "content_bytes", "content_chars")
-        return {key: message.get(key) for key in safe_keys if key in message}
+        safe_keys = ("id", "session_id", "role", "content", "tool_call_id", "tool_calls", "tool_name",
+                     "timestamp", "token_count", "finish_reason", "reasoning", "reasoning_content",
+                     "display_kind", "content_truncated", "content_bytes", "content_chars")
+        payload = {key: message.get(key) for key in safe_keys if key in message}
+        metadata = message.get("display_metadata")
+        if message.get("display_kind") == "failed_turn" and isinstance(metadata, dict):
+            # Stored failed-turn reason (agent.conversation_loop._failed_turn_display_metadata) so a
+            # reloaded transcript can redraw the error card; other metadata stays private.
+            payload.update({k: metadata[k] for k in ("error", "error_surface") if k in metadata})
+        return payload
 
     async def _read_json_body(self, request: web.Request) -> tuple[dict[str, Any], Optional[web.Response]]:
         try:
