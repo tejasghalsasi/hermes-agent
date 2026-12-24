@@ -47,7 +47,13 @@ class AdmissionQueued(AuthorityRefusal):
 
 def api_settings(authority, ref):
     saved = authority_persistence(authority).state_meta.get(_SETTINGS_PREFIX + ref.session_id)
-    return json.loads(saved) if saved else {}
+    if not saved:
+        return {}
+    try:
+        settings = json.loads(saved)
+    except (TypeError, ValueError):
+        return {}
+    return settings if isinstance(settings, dict) else {}
 
 
 def check_api_turn(authority, ref, payload):
