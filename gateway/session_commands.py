@@ -464,6 +464,28 @@ def _refuse_unsupported(connection, ref, verdict, canonical, arg, definition):
             f'{canonical} {_first_word(arg)}') or refusal_hint(canonical, definition))
 
 
+def _command_source_denial(local, command, source):
+    """The refusal for a viewer whose command cannot run on this session, else None (#153927).
+
+    ``authorize_local_source`` answers True (this runtime's live local route), False (a LOCAL
+    source naming a profile this runtime does not serve, so a real denial) or None (no local
+    route at all). None is the reported case: the session belongs to a messaging chat, so the
+    attached viewer is in the wrong chat rather than unauthorized. ``execute_command`` runs a
+    command against the session's own local policy, which such a session has none of here, so
+    the refusal names where the command does run instead of the bare ``permission_denied`` the
+    CLI printed verbatim (it reads as an unexplained authorization failure).
+    """
+    if local is False:
+        return AuthorityRefusal('permission_denied')
+    if local is None:
+        platform = getattr(getattr(source, 'platform', None), 'value', None)
+        where = (f'the {platform} chat that owns this session' if platform
+                 else 'the surface that owns this session')
+        return AuthorityRefusal('unsupported_command', field='session_source',
+                                detail=f'/{command} runs in {where}, not from this viewer')
+    return None
+
+
 def _notice_only(name):
     """The rename line for a retired name (no quick alias may claim it), else None."""
     from hermes_cli.commands import retired_command_notice
@@ -550,8 +572,10 @@ async def execute_command(connection, ref, params, *, dispatch=False):
     if is_history_mount(live):
         raise read_only()  # no policy or agent to run even a read command against
     from gateway.session_local import authorize_local_source
-    if authorize_local_source(authority.runner, live.source) is not True:
-        raise AuthorityRefusal('permission_denied')
+    denial = _command_source_denial(
+        authorize_local_source(authority.runner, live.source), canonical, live.source)
+    if denial is not None:
+        raise denial
     if capability != 'session:read':
         authority._require_admission_open()
     # Checked before ``pre_command`` fires: a refused attachment runs nothing.
