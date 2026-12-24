@@ -326,7 +326,15 @@ def webhook_ingress_payloads(holder, chat_id):
         WHERE json_extract(payload_json, '$.native_text_v1.source.chat_id')=?
           AND json_extract(payload_json, '$.native_text_v1.source.platform')='webhook'
           AND json_extract(payload_json, '$.native_text_v1.automation') IS NULL"""
-    return [json.loads(row['payload_json']) for row in holder._read_all(query, (chat_id,))]
+    payloads = []
+    for row in holder._read_all(query, (chat_id,)):
+        try:
+            payload = json.loads(row['payload_json'])
+        except (TypeError, ValueError):
+            continue
+        if isinstance(payload, dict):
+            payloads.append(payload)
+    return payloads
 
 
 # Settled webhook ingress admissions whose session is still open.
@@ -389,7 +397,13 @@ def compact_api_payloads(holder, ids):
                                + ' AND admission_id=?', (row_id,)).fetchone()
             if row is None:
                 continue
-            payload = compacted_api_payload(json.loads(row[0]), row[1])
+            try:
+                decoded = json.loads(row[0])
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(decoded, dict):
+                continue
+            payload = compacted_api_payload(decoded, row[1])
             if payload is not None:
                 conn.execute('UPDATE session_admissions SET payload_json=? WHERE admission_id=?',
                              (_sqlite_payload_json(payload), row_id))
