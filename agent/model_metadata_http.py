@@ -74,6 +74,7 @@ def resolve_verify(base_url: str = ""):
 def stream(url: str, *, headers=None, params=None, timeout=10.0, verify=None):
     import httpx
     from agent.deadline import DeadlineExpired, run_bounded_sync
+    from agent.proxy_bypass import is_loopback_host
     from hermes_cli.urllib_security import url_origin
 
     origin = url_origin(url)
@@ -85,7 +86,17 @@ def stream(url: str, *, headers=None, params=None, timeout=10.0, verify=None):
         # resolver search list and NO_PROXY, so it is another recipient than ``h``.
         return hop_url.scheme, hop_url.raw_host, hop_url.port
 
-    first_origin = hop_origin(httpx.URL(url))
+    request_url = httpx.URL(url)
+    first_origin = hop_origin(request_url)
+
+    # httpx's trust_env proxy map is built from the environment and, on macOS, the system proxy,
+    # whose bypass list urllib never sees: a loopback probe was sent to the local proxy and
+    # answered 502 (#175623). An explicit None mount for the loopback host dials it direct.
+    loopback_host = request_url.host
+    direct_mounts = None
+    if is_loopback_host(loopback_host):
+        mount_key = f"all://[{loopback_host}]" if ":" in loopback_host else f"all://{loopback_host}"
+        direct_mounts = {mount_key: None}
 
     def scope_credentials(request):
         if hop_origin(request.url) != first_origin:
@@ -100,6 +111,7 @@ def stream(url: str, *, headers=None, params=None, timeout=10.0, verify=None):
         timeout=timeout,
         follow_redirects=True,
         event_hooks={"request": [scope_credentials]},
+        mounts=direct_mounts,
     ) as client:
         def fetch():
             response = client.send(client.build_request("GET", url, headers=headers, params=params), stream=True)

@@ -171,3 +171,81 @@ def test_metadata_auth_failure_closes_without_reading_body(servers, monkeypatch,
         assert requests == ["/v1/models"]
     assert all(response.is_closed for response in responses)
     assert not responses[0].is_stream_consumed, "rejection read the absent body"
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+def test_loopback_probe_bypasses_env_proxy(servers, monkeypatch, host):
+    """A loopback ``/v1/models`` probe dials direct even with a proxy configured.
+
+    httpx's trust_env proxy map comes from ``urllib.request.getproxies()``, which on macOS reads
+    the system proxy WITHOUT its bypass list (ExceptionsList), so a loopback probe was answered
+    502 by the local proxy (#175623).
+    """
+    origin_hits = []
+    proxy_hits = []
+
+    class Origin(BaseHTTPRequestHandler):
+        def do_GET(self):
+            origin_hits.append(self.path)
+            body = b'{"data":[]}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    class Proxy(BaseHTTPRequestHandler):
+        def do_GET(self):
+            proxy_hits.append(self.path)
+            self.send_response(502)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    origin_url = servers(Origin)
+    proxy_url = servers(Proxy)
+    for key in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(key, proxy_url)
+    for key in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(key, raising=False)
+    port = origin_url.rsplit(":", 1)[1]
+    assert model_metadata_http.get(f"http://{host}:{port}/v1/models").status_code == 200
+    assert origin_hits == ["/v1/models"]
+    assert proxy_hits == []
+
+
+def test_loopback_metadata_probe_resolves_context_length_with_proxy_env(servers, monkeypatch):
+    """End to end: the context window comes from the loopback gateway, not the 256K fallback."""
+    class Origin(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'{"data":[{"id":"gpt-6.3-astra","context_length":1050000}]}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    class Proxy(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(502)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    origin_url = servers(Origin)
+    proxy_url = servers(Proxy)
+    for key in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(key, proxy_url)
+    for key in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(model_metadata, "detect_local_server_type", lambda *args, **kwargs: None)
+    result = model_metadata.fetch_endpoint_model_metadata(origin_url + "/v1", force_refresh=True)
+    assert result["gpt-6.3-astra"]["context_length"] == 1050000
