@@ -94,6 +94,9 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     old_model, old_provider, old_base_url = agent.model, agent.provider, agent.base_url
     old_client = getattr(agent, "client", None)
     pre_swap = None if getattr(agent, "_fallback_activated", False) else _capture_pre_swap_route(agent)
+    # The snapshot undo needs ``pre_swap``; record the direct fields too, so the paths with no
+    # snapshot (already on a fallback, or the capture failed) still roll back on a failed install.
+    direct_rollback = _record_direct_route(agent)
     # Remember an explicitly configured key so the pre-request Anthropic refresh does not replace it.
     from hermes_cli.fallback_config import resolve_entry_api_key
     agent._explicit_route_api_key = resolve_entry_api_key(entry) or None
@@ -121,6 +124,8 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     except Exception:
         if pre_swap is not None:
             _undo_failed_install(agent, pre_swap)
+        else:
+            _restore_direct_route(agent, direct_rollback)
         raise
     # Only once the fallback client is installed: ``try_recover_primary_transport`` skips an
     # "active" fallback, so a failed install must leave the primary's deferred rebuild owed.
@@ -149,12 +154,70 @@ _INSTALL_ROLLBACK_FIELDS = (
 )
 
 
+# Every field a fallback install writes before or inside its try. The snapshot undo covers the
+# same fields; this wider tuple is the direct record kept for the paths that have no snapshot.
+_DIRECT_ROLLBACK_FIELDS = (
+    "model", "provider", "requested_provider", "base_url", "api_mode", "api_key", "client",
+    "_client_kwargs", "_route_visit", "_transport_cache",
+    "_anthropic_api_key", "_anthropic_base_url", "_anthropic_client", "_is_anthropic_oauth",
+    "_bedrock_region", "_bedrock_guardrail_config",
+    *_INSTALL_ROLLBACK_FIELDS,
+)
+_MISSING = object()
+
+
+def _route_verdict_fields() -> tuple[str, ...]:
+    """``ROUTE_VERDICT_FIELDS``, or no fields when the module does not expose it (a stub)."""
+    try:
+        from agent.route_verdicts import ROUTE_VERDICT_FIELDS
+    except ImportError:
+        return ()
+    return tuple(ROUTE_VERDICT_FIELDS)
+
+
+def _record_direct_route(agent: Any) -> dict[str, Any]:
+    """The direct fields ``bind_route_entry`` writes, read before any of them change."""
+    values = {name: getattr(agent, name, _MISSING) for name in _DIRECT_ROLLBACK_FIELDS}
+    cache = values.pop("_transport_cache")
+    verdicts = {name: getattr(agent, name, _MISSING) for name in _route_verdict_fields()}
+    return {"values": values, "transport_cache": dict(cache) if isinstance(cache, dict) else cache,
+            "verdicts": verdicts}
+
+
+def _restore_direct_route(agent: Any, record: dict[str, Any]) -> None:
+    """Put the fields a failed fallback install wrote back on the route they were read on."""
+    for name, value in record["values"].items():
+        if value is _MISSING:
+            try:
+                delattr(agent, name)
+            except AttributeError:
+                pass
+        else:
+            setattr(agent, name, value)
+    cache = record["transport_cache"]
+    if cache is not _MISSING:
+        current = getattr(agent, "_transport_cache", None)
+        if isinstance(current, dict):
+            current.clear()
+            current.update(cache)
+        else:
+            agent._transport_cache = dict(cache)
+    for name, value in record["verdicts"].items():
+        if value is _MISSING:
+            try:
+                delattr(agent, name)
+            except AttributeError:
+                pass
+        else:
+            setattr(agent, name, value)
+
+
 def _capture_pre_swap_route(agent: Any) -> Optional[dict[str, Any]]:
     """The live route a fallback install leaves (not the startup ``_primary_runtime``: a pool
     rotation since then moved the key), or None when it cannot be recorded."""
-    from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
-    from agent.route_verdicts import ROUTE_VERDICT_FIELDS
     try:
+        from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
+        from agent.route_verdicts import ROUTE_VERDICT_FIELDS
         snapshot = _build_primary_runtime_snapshot(agent, agent.api_mode)
     except Exception:  # health: allow BLE001 -- no record only loses the rollback, never the bind
         logger.debug("Could not record the pre-swap route", exc_info=True)
