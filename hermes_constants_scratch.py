@@ -182,6 +182,24 @@ def _entry_gone(path: str, root: str) -> bool:
     return top != os.curdir and not os.path.lexists(os.path.join(root, top))
 
 
+def _cwd_is_here(pid: int, cwd_path: str, root: str) -> bool:
+    """Whether a cwd names a directory of the filesystem that holds *root*. A process spells
+    its cwd in its own mount namespace: a sandbox with a private tmpfs there (bwrap, a
+    container) shows an entry this host never had. /proc/<pid>/cwd leads to the directory
+    itself, which must be the one *cwd_path* names, or one deleted from the filesystem that
+    holds *root* (#175668)."""
+    if not _HAS_PROC:
+        return True  # no mount namespaces to tell apart
+    link = f"/proc/{pid}/cwd"
+    try:
+        theirs = os.stat(link)
+        if os.readlink(link).endswith(" (deleted)"):
+            return theirs.st_dev == os.stat(root).st_dev
+        return os.path.samestat(theirs, os.stat(cwd_path))
+    except OSError:
+        return False
+
+
 # The ancestry of the Hermes command that launched a detached pass (hermes_constants_scratch_detach),
 # as ``(pid, create_time)`` pairs the launcher computed before it spawned the pass: the pass is
 # reparented once that command exits, so its own ancestry no longer reaches the user's shell.
@@ -349,7 +367,7 @@ def reap_processes_rooted_in(scratch_root: Path, doomed: list[Path], audit: logg
             continue
         deleted = cwd.endswith(" (deleted)")
         cwd_path = cwd[: -len(" (deleted)")] if deleted else cwd
-        if not _under(cwd_path, root):
+        if not _under(cwd_path, root) or not _cwd_is_here(proc.pid, cwd_path, root):
             continue
         gone = (deleted or not os.path.exists(cwd_path)) and _entry_gone(cwd_path, root)
         if gone or any(_under(cwd_path, t) for t in targets):
