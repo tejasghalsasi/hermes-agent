@@ -39,7 +39,7 @@ class _Store:
     def lookup_by_session_key(self, key):
         return self.entries.get(key)
 
-    def load_transcript(self, session_id):
+    def load_transcript(self, session_id, *, session_key=None):
         return list(self.history)
 
     def _named_profile_for_key(self, key):

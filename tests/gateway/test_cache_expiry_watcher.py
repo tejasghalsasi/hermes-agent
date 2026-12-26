@@ -40,7 +40,7 @@ class _Store:
     def lookup_by_session_key(self, key):
         return self.entries.get(key)
 
-    def load_transcript(self, session_id):
+    def load_transcript(self, session_id, *, session_key=None):
         return list(HISTORY)
 
     def _named_profile_for_key(self, key):
@@ -255,7 +255,7 @@ async def test_claimed_job_rechecks_running_state_and_minimum_history(make_runne
     runner = make_runner({"k1": entry}, ["k1"])
     loaded = []
 
-    async def load(session_id):
+    async def load(session_id, session_key=None):
         loaded.append(session_id)
         if state == "started_during_read":
             runner._session_state("k1").turn.agent = object()

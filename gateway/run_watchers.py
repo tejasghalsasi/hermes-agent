@@ -210,7 +210,7 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         from agent.compaction.conversation_compression_manual import MIN_MESSAGES, CompressRequest
         if self._is_session_running(key):
             return
-        history = await self.async_session_store.load_transcript(entry.session_id)
+        history = await self.async_session_store.load_transcript(entry.session_id, session_key=key)
         if len(history or ()) < MIN_MESSAGES or self._is_session_running(key):
             return
         if action == "offload":

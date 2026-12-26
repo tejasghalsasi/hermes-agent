@@ -786,7 +786,7 @@ class GatewayStartupMixin:
             if started < cutoff:
                 continue
             decision = await self.async_session_store.get_session_metadata(key, "room_silence_decision", {})
-            text = self._crash_left_reply(await self.async_session_store.load_transcript(session_id),
+            text = self._crash_left_reply(await self.async_session_store.load_transcript(session_id, session_key=key),
                                           started, origin, silence_decision=decision, active_token=token)
             if text is None or (text and not ledger_on):
                 continue  # no final reply to deliver: the turn resumes
