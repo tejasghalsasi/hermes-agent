@@ -1906,12 +1906,20 @@ def _plugins_update_all(rid, params):
 
 
 def _plugins_auto_update(rid, params):
-    """Read ``plugins.auto_apply`` for the scoped profile, or set it when ``enable`` is given."""
+    """Read ``plugins.auto_apply``/``plugins.auto_update_notifications`` for the scoped profile, or
+    set what the params carry: ``enable`` for auto_apply, ``notifications`` (all|actionable|off)."""
     auto = _tools_mod("hermes_cli.plugins_auto_update")
-    if params.get("enable") is None:
+    enable = params.get("enable")
+    notifications = params.get("notifications")
+    if enable is None and notifications is None:
         return _ok(rid, auto.auto_update_state())
     try:
-        return _ok(rid, auto.set_auto_update(bool(params.get("enable"))))
+        state = None
+        if enable is not None:
+            state = auto.set_auto_update(bool(enable))
+        if notifications is not None:
+            state = auto.set_auto_update_notifications(str(notifications))
+        return _ok(rid, state if state is not None else auto.auto_update_state())
     except _tools_mod("hermes_cli.plugins_cmd").PluginOperationError as e:
         return _err(rid, 4021, str(e))
 

@@ -15,6 +15,7 @@ import {
   isPluginUpdateAllRunning,
   loadPluginAutoUpdate,
   setPluginAutoUpdate,
+  setPluginAutoUpdateNotifications,
   updateAllAgentPlugins
 } from '@/store/plugin-update-all'
 import { $gatewayState } from '@/store/session'
@@ -128,6 +129,22 @@ export function PluginUpdateAllActions({
 
   return (
     <>
+      {autoForScope && (
+        <Tip label={p.notifyOnSuccessTip}>
+          <span className="inline-flex items-center gap-1.5 text-xs text-(--ui-text-secondary)">
+            {p.notifyOnSuccess}
+            <CatalogSwitch
+              aria-label={p.notifyOnSuccess}
+              checked={autoForScope.notifications === 'all'}
+              onCheckedChange={notify =>
+                void setPluginAutoUpdateNotifications(requestGateway, scope, notify ? 'all' : 'actionable').catch(
+                  err => notifyError(err, p.notifyOnSuccessFailed)
+                )
+              }
+            />
+          </span>
+        </Tip>
+      )}
       {autoForScope && (
         <Tip label={p.autoUpdateTip(autoForScope.checkHours)}>
           <span className="inline-flex items-center gap-1.5 text-xs text-(--ui-text-secondary)">

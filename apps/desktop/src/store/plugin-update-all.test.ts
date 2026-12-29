@@ -6,6 +6,7 @@ import {
   $pluginUpdateAllRunning,
   isPluginUpdateAllRunning,
   loadPluginAutoUpdate,
+  setPluginAutoUpdateNotifications,
   updateAllAgentPlugins
 } from './plugin-update-all'
 
@@ -65,8 +66,37 @@ describe('plugin update-all running state', () => {
     expect($pluginAutoUpdate.get()).toEqual({
       autoApply: true,
       checkHours: 12,
+      notifications: 'all',
       profile: 'work',
       ownerKey: 'gateway-b/work'
+    })
+  })
+
+  it('reads the notification mode and defaults an older backend to all', async () => {
+    const request = vi.fn(async () => ({ auto_apply: true, check_hours: 24, notifications: 'actionable' })) as never
+    await loadPluginAutoUpdate(request, null)
+    expect($pluginAutoUpdate.get()?.notifications).toBe('actionable')
+
+    const older = vi.fn(async () => ({ auto_apply: false, check_hours: 24 })) as never
+    await loadPluginAutoUpdate(older, null)
+    expect($pluginAutoUpdate.get()?.notifications).toBe('all')
+  })
+
+  it('sets the notification mode without touching auto-apply', async () => {
+    const request = vi.fn(async () => ({ auto_apply: true, check_hours: 24, notifications: 'actionable' })) as never
+
+    await setPluginAutoUpdateNotifications(request, 'work', 'actionable')
+
+    expect(request).toHaveBeenCalledWith('plugins.manage', {
+      action: 'auto_update',
+      notifications: 'actionable',
+      profile: 'work'
+    })
+    expect($pluginAutoUpdate.get()).toEqual({
+      autoApply: true,
+      checkHours: 24,
+      notifications: 'actionable',
+      profile: 'work'
     })
   })
 })

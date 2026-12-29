@@ -17,5 +17,8 @@ export const jaPluginUpdateAll: PluginUpdateAllTranslations = {
   autoUpdate: '自動更新',
   autoUpdateTip: (hours: number) =>
     `ゲートウェイの確認時（${hours} 時間ごと）にプラグインの更新を自動で適用します。更新されたコードは新しいセッションで読み込まれます。`,
-  autoUpdateFailed: 'プラグインの自動更新を変更できませんでした'
+  autoUpdateFailed: 'プラグインの自動更新を変更できませんでした',
+  notifyOnSuccess: 'プラグインの更新成功を通知',
+  notifyOnSuccessTip: '更新の成功時に一度だけ表示される「Plugins updated automatically」の通知を表示します。レビュー、警告、エラーは常に表示されます',
+  notifyOnSuccessFailed: 'プラグイン更新通知を変更できませんでした'
 }

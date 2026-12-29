@@ -568,6 +568,9 @@ serves end users, use `"off"` instead. Operators can check the gateway logs for
 apply results and the plugin check receipts in `logs/update_receipts/` for the
 versions checked. Hermes does not forward these notices to a private chat.
 
+On the Desktop Plugins tab, the **Notify me about successful plugin updates** switch writes
+this setting: on sets `all`, off sets `actionable`. It leaves `plugins.auto_apply` unchanged.
+
 The setting covers every interface on the profile. A stricter setting holds
 previously queued notices until the mode allows them again. Sessions that
 ignore the profile config or use a frozen copy leave these notices for a turn

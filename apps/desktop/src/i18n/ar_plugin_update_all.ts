@@ -17,5 +17,8 @@ export const arPluginUpdateAll: PluginUpdateAllTranslations = {
   autoUpdate: 'التحديث التلقائي',
   autoUpdateTip: (hours: number) =>
     `تطبيق تحديثات الإضافات تلقائيًا عندما تفحصها البوابة (كل ${hours} ساعة). تُحمَّل الشيفرة المحدّثة في الجلسات الجديدة.`,
-  autoUpdateFailed: 'تعذّر تغيير التحديث التلقائي للإضافات'
+  autoUpdateFailed: 'تعذّر تغيير التحديث التلقائي للإضافات',
+  notifyOnSuccess: 'أبلغني عند نجاح تحديث الإضافات',
+  notifyOnSuccessTip: 'إظهار إشعار "Plugins updated automatically" مرة واحدة بعد نجاح التحديث. تظهر المراجعات والتحذيرات والإخفاقات دائمًا',
+  notifyOnSuccessFailed: 'تعذّر تغيير إشعارات تحديث الإضافات'
 }

@@ -130,9 +130,37 @@ def apply_unattended(name: str) -> bool:
 # ── the auto-update switch ────────────────────────────────────────────────────────────────────
 
 def auto_update_state() -> dict[str, Any]:
-    """``{"auto_apply", "check_hours"}`` for the active profile."""
-    from hermes_cli.plugins_cadence import auto_apply_enabled, check_interval_hours
-    return {"auto_apply": auto_apply_enabled(), "check_hours": check_interval_hours()}
+    """``{"auto_apply", "check_hours", "notifications"}`` for the active profile.
+
+    ``notifications`` is ``plugins.auto_update_notifications``: ``all`` (default), ``actionable``
+    (routine success notices hidden, reviews and failures still reported) or ``off``."""
+    from hermes_cli.plugins_cadence import auto_apply_enabled, auto_update_notifications, check_interval_hours
+    from hermes_constants import get_hermes_home
+    return {"auto_apply": auto_apply_enabled(), "check_hours": check_interval_hours(),
+            "notifications": auto_update_notifications(get_hermes_home())}
+
+
+_NOTIFICATION_MODES = ("all", "actionable", "off")
+
+
+def set_auto_update_notifications(mode: str) -> dict[str, Any]:
+    """Write ``plugins.auto_update_notifications`` for the active profile and return the new state.
+    ``all`` keeps every notice; ``actionable`` hides routine success notices only (reviews, required
+    Hermes upgrades and failures are still reported); ``"off"`` hides every automatic update notice.
+    Auto-apply itself is untouched: use :func:`set_auto_update` for that."""
+    from hermes_cli.config import get_config_path, is_managed
+    from hermes_cli.config_backend import write_config_key
+
+    choice = str(mode).strip().lower()
+    if choice not in _NOTIFICATION_MODES:
+        raise _pc().PluginOperationError(
+            'plugins.auto_update_notifications must be all, actionable or "off"')
+    if is_managed():
+        raise _pc().PluginOperationError(
+            "This Hermes install's configuration is managed by a package manager; "
+            "set plugins.auto_update_notifications there.")
+    write_config_key(get_config_path(), "plugins.auto_update_notifications", choice)
+    return auto_update_state()
 
 
 def set_auto_update(enabled: bool) -> dict[str, Any]:

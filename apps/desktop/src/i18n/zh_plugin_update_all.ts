@@ -16,5 +16,8 @@ export const zhPluginUpdateAll: PluginUpdateAllTranslations = {
   checkUnsupported: '此后端无法检查插件更新。请更新 Hermes 以启用',
   autoUpdate: '自动更新',
   autoUpdateTip: (hours: number) => `网关检查时（每 ${hours} 小时）自动应用插件更新。更新后的代码在新会话中加载。`,
-  autoUpdateFailed: '无法更改插件自动更新'
+  autoUpdateFailed: '无法更改插件自动更新',
+  notifyOnSuccess: '通知插件更新成功',
+  notifyOnSuccessTip: '更新成功后显示一次性的“Plugins updated automatically”通知。审查、警告和失败始终显示',
+  notifyOnSuccessFailed: '无法更改插件更新通知'
 }

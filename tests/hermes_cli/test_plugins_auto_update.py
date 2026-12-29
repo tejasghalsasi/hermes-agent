@@ -252,3 +252,22 @@ def test_installs_arriving_together_share_one_rebuild_unless_one_conflicts(home,
     assert answers == {name: "conflict" if name == conflicting else True for name in names}
     assert saved == set(names) - {conflicting}
     assert conflicting or published == [set(names)]
+
+
+def test_rpc_notification_mode_round_trip(home):
+    """The Desktop "Notify me about successful plugin updates" switch reads and writes
+    ``plugins.auto_update_notifications`` (all / actionable / off) without touching auto-apply."""
+    from tui_gateway import server
+
+    def rpc(**params):
+        return server.handle_request({"id": "1", "method": "plugins.manage", "params": params})["result"]
+
+    assert rpc(action="auto_update")["notifications"] == "all"  # default
+    assert rpc(action="auto_update", notifications="actionable")["notifications"] == "actionable"
+    assert "auto_update_notifications: actionable" in (home / "config.yaml").read_text(encoding="utf-8")
+    assert rpc(action="auto_update")["auto_apply"] is True  # the mode left auto_apply alone
+    assert rpc(action="auto_update", notifications="off")["notifications"] == "off"
+    assert rpc(action="auto_update", notifications="all")["notifications"] == "all"
+    bad = server.handle_request({"id": "2", "method": "plugins.manage",
+                                 "params": {"action": "auto_update", "notifications": "nope"}})
+    assert bad["error"]["code"] == 4021

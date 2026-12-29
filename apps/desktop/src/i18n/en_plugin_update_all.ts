@@ -17,5 +17,8 @@ export const enPluginUpdateAll: PluginUpdateAllTranslations = {
   autoUpdate: 'Auto-update',
   autoUpdateTip: (hours: number) =>
     `Apply plugin updates automatically when the gateway checks (every ${hours} h). Updated code loads in new sessions.`,
-  autoUpdateFailed: 'Could not change plugin auto-update'
+  autoUpdateFailed: 'Could not change plugin auto-update',
+  notifyOnSuccess: 'Notify me about successful plugin updates',
+  notifyOnSuccessTip: 'Show the one-time "Plugins updated automatically" notice after a successful update. Reviews, warnings and failures are always shown',
+  notifyOnSuccessFailed: 'Could not change plugin update notifications'
 }

@@ -10,9 +10,14 @@ import { type GatewayRequest, isCurrentAgentPluginRequest, loadAgentPlugins } fr
  * plugin's own Update button walks that review.
  */
 
+/** `plugins.auto_update_notifications`: `all` reports every auto-update, `actionable` hides routine
+ *  successes only (reviews and failures still show), `off` hides all automatic plugin notices. */
+export type PluginUpdateNoticeMode = 'actionable' | 'all' | 'off'
+
 export interface PluginAutoUpdateState {
   autoApply: boolean
   checkHours: number
+  notifications: PluginUpdateNoticeMode
   /** The profile this state was read for; a scope switch must not show another profile's switch. */
   profile: null | string
   ownerKey?: string
@@ -88,9 +93,13 @@ export async function updateAllAgentPlugins(
   }
 }
 
+const toNoticeMode = (mode: string | null | undefined): PluginUpdateNoticeMode =>
+  mode === 'actionable' || mode === 'off' ? mode : 'all'
+
 const toState = (result: PluginsManageResult | undefined, profile: null | string): PluginAutoUpdateState => ({
   autoApply: Boolean(result?.auto_apply),
   checkHours: result?.check_hours ?? 24,
+  notifications: toNoticeMode(result?.notifications),
   profile
 })
 
@@ -116,6 +125,25 @@ export async function setPluginAutoUpdate(
   const result = await request<PluginsManageResult>(
     'plugins.manage',
     scoped({ action: 'auto_update', enable }, profile)
+  )
+
+  if (generation === autoUpdateGeneration) {
+    $pluginAutoUpdate.set({ ...toState(result, profile), ...(request.ownerKey ? { ownerKey: request.ownerKey } : {}) })
+  }
+}
+
+/** Set `plugins.auto_update_notifications` for the profile without touching auto-apply itself: the
+ *  "Notify me about successful plugin updates" switch (on = `all`, off = `actionable`). */
+export async function setPluginAutoUpdateNotifications(
+  request: GatewayRequest,
+  profile: null | string,
+  notifications: PluginUpdateNoticeMode
+): Promise<void> {
+  const generation = ++autoUpdateGeneration
+
+  const result = await request<PluginsManageResult>(
+    'plugins.manage',
+    scoped({ action: 'auto_update', notifications }, profile)
   )
 
   if (generation === autoUpdateGeneration) {

@@ -680,12 +680,15 @@ class PluginsManageParams(ProfileParams):
     (+ ``force`` to remove a plugin that runs a profile elsewhere);
     ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);
     ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;
-    ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields."""
+    ``auto_update``: ``enable`` to set ``plugins.auto_apply`` and/or ``notifications``
+    (``all``/``actionable``/``"off"``) to set ``plugins.auto_update_notifications`` (omit both to
+    read them); ``check``: no fields."""
 
     action: PluginsAction = PluginsAction.list
     key: str | None = None
     name: str | None = None
     enable: bool | None = None
+    notifications: str | None = None
     identifier: str | None = None
     repo: str | None = None
     catalog_name: str | None = None
@@ -973,9 +976,11 @@ class PluginsManageResult(Result):
     current: int | None = None
     # ``check`` → one read-only check row per installed plugin; nothing was installed or applied.
     check_results: list[PluginCheckRow] | None = None
-    # ``auto_update`` → the profile's ``plugins.auto_apply`` and ``plugins.auto_update_check_hours``.
+    # ``auto_update`` → the profile's ``plugins.auto_apply``, ``plugins.auto_update_check_hours`` and
+    # ``plugins.auto_update_notifications`` (``all`` / ``actionable`` / ``"off"``).
     auto_apply: bool | None = None
     check_hours: float | None = None
+    notifications: str | None = None
 
 
 method("plugins.manage", params=PluginsManageParams, result=PluginsManageResult,

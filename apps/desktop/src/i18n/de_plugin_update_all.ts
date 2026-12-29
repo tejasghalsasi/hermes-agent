@@ -17,5 +17,8 @@ export const dePluginUpdateAll: PluginUpdateAllTranslations = {
   autoUpdate: 'Automatisch aktualisieren',
   autoUpdateTip: (hours: number) =>
     `Plugin-Updates automatisch anwenden, wenn das Gateway prüft (alle ${hours} h). Neuer Code wird in neuen Sitzungen geladen.`,
-  autoUpdateFailed: 'Automatische Plugin-Updates konnten nicht geändert werden'
+  autoUpdateFailed: 'Automatische Plugin-Updates konnten nicht geändert werden',
+  notifyOnSuccess: 'Bei erfolgreichen Plugin-Updates benachrichtigen',
+  notifyOnSuccessTip: 'Den einmaligen Hinweis "Plugins updated automatically" nach einem erfolgreichen Update anzeigen. Überprüfungen, Warnungen und Fehler werden immer angezeigt',
+  notifyOnSuccessFailed: 'Plugin-Update-Benachrichtigungen konnten nicht geändert werden'
 }

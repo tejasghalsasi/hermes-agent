@@ -52,6 +52,10 @@ export interface PluginUpdateAllTranslations {
   autoUpdate: string
   autoUpdateTip: (hours: number) => string
   autoUpdateFailed: string
+  /** The "Notify me about successful plugin updates" switch (`plugins.auto_update_notifications`). */
+  notifyOnSuccess: string
+  notifyOnSuccessTip: string
+  notifyOnSuccessFailed: string
 }
 
 /** Copy for an agent whose installed package differs from the app's one copy of its desktop half. */

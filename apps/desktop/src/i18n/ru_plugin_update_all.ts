@@ -19,5 +19,8 @@ export const ruPluginUpdateAll: PluginUpdateAllTranslations = {
   autoUpdate: 'Автообновление',
   autoUpdateTip: (hours: number) =>
     `Автоматически применять обновления плагинов при проверке шлюзом (каждые ${hours} ч). Новый код загружается в новых сессиях.`,
-  autoUpdateFailed: 'Не удалось изменить автообновление плагинов'
+  autoUpdateFailed: 'Не удалось изменить автообновление плагинов',
+  notifyOnSuccess: 'Сообщать об успешных обновлениях плагинов',
+  notifyOnSuccessTip: 'Показывать одноразовое уведомление «Plugins updated automatically» после успешного обновления. Проверки, предупреждения и ошибки показываются всегда',
+  notifyOnSuccessFailed: 'Не удалось изменить уведомления об обновлении плагинов'
 }

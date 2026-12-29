@@ -19,5 +19,8 @@ export const frPluginUpdateAll: PluginUpdateAllTranslations = {
   autoUpdate: 'Mise à jour automatique',
   autoUpdateTip: (hours: number) =>
     `Appliquer automatiquement les mises à jour des plugins lors de la vérification du gateway (toutes les ${hours} h). Le nouveau code se charge dans les nouvelles sessions.`,
-  autoUpdateFailed: 'Impossible de modifier la mise à jour automatique des plugins'
+  autoUpdateFailed: 'Impossible de modifier la mise à jour automatique des plugins',
+  notifyOnSuccess: 'Me notifier des mises à jour réussies des plugins',
+  notifyOnSuccessTip: "Afficher l'avis unique \"Plugins updated automatically\" après une mise à jour réussie. Les revues, avertissements et échecs restent toujours affichés",
+  notifyOnSuccessFailed: 'Impossible de modifier les notifications de mise à jour des plugins'
 }

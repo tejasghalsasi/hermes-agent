@@ -17,5 +17,8 @@ export const zhHantPluginUpdateAll: PluginUpdateAllTranslations = {
   autoUpdate: '自動更新',
   autoUpdateTip: (hours: number) =>
     `閘道檢查時（每 ${hours} 小時）自動套用外掛更新。更新後的程式碼會在新工作階段中載入。`,
-  autoUpdateFailed: '無法變更外掛自動更新'
+  autoUpdateFailed: '無法變更外掛自動更新',
+  notifyOnSuccess: '通知外掛更新成功',
+  notifyOnSuccessTip: '更新成功後顯示一次性的「Plugins updated automatically」通知。審查、警告與失敗永遠會顯示',
+  notifyOnSuccessFailed: '無法變更外掛更新通知'
 }
