@@ -247,6 +247,7 @@ export const CODICON_PIXEL: Readonly<Record<string, PixelMapping>> = {
   'debug-disconnect': 'unlink',
   'debug-pause': 'pause',
   'debug-restart': 'refresh',
+  'debug-step-back': 'arrow-bar-left',
   'debug-step-over': 'redo',
   'debug-stop': 'stop',
   'device-camera': 'camera',

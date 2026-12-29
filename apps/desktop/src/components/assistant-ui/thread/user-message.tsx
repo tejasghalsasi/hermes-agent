@@ -18,7 +18,7 @@ import { type RestoreMessageTarget } from '@/components/assistant-ui/thread/type
 import { useMessageReactions } from '@/components/assistant-ui/thread/use-message-reactions'
 import { UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
 import {
-  replyGate, replyTargetAttrs, startReplyToMessage, USER_ACTION_ICON_BUTTON_CLASS,
+  replyGate, replyTargetAttrs, startReplyToMessage, USER_ACTION_ICON_BUTTON_CLASS, USER_ACTION_ICON_SIZE,
   UserReplyActionButton, UserReplyHeader
 } from '@/components/assistant-ui/thread/user-reply-header'
 import { Button } from '@/components/ui/button'
@@ -356,7 +356,7 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
             }}
             type="button"
           >
-            <Codicon name="discard" size="0.875rem" />
+            <Codicon name="debug-step-back" size={USER_ACTION_ICON_SIZE} />
           </button>
         </Tip>
       ) : null}

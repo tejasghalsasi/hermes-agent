@@ -14,7 +14,7 @@ type ThreadCopy = Translations['assistant']['thread']
 export const USER_ACTION_ICON_BUTTON_CLASS =
   'grid place-items-center rounded-md bg-transparent text-(--ui-text-secondary) transition-colors hover:bg-(--ui-control-active-background) hover:text-foreground disabled:cursor-default disabled:text-(--ui-text-quaternary) disabled:opacity-70'
 
-export const USER_ACTION_ICON_SIZE = '0.6875rem'
+export const USER_ACTION_ICON_SIZE = '0.875rem'
 
 /** Attributes marking this bubble as a quote target for `setReplyTarget`/the thread's jump. The
  *  row anchor is unconditional: a persisted quote header in a watch window must still jump. */
@@ -131,7 +131,7 @@ export const UserReplyActionButton: FC<{ label: string; onReply: () => void; tou
   <Tip label={label}>
     <button
       aria-label={label}
-      className={cn('pointer-events-auto', touch ? 'size-8' : 'size-5', USER_ACTION_ICON_BUTTON_CLASS)}
+      className={cn('pointer-events-auto', touch ? 'size-8' : 'size-6', USER_ACTION_ICON_BUTTON_CLASS)}
       onClick={event => {
         event.preventDefault()
         event.stopPropagation()
