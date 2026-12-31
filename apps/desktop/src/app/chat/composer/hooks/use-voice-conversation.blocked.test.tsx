@@ -46,7 +46,7 @@ const mic = {
 }
 vi.mock('./use-mic-recorder', async () => ({
   openSharedMic: (await import('@/test/fake-shared-mic')).openFakeSharedMic,
-  useMicRecorder: () => ({ handle: mic, levelStore: { get: () => 0, listen: () => () => undefined } })
+  useMicRecorder: () => ({ handle: mic, levelStore: { get: () => 0, listen: () => () => undefined, set: () => {} } })
 }))
 
 let allowed = false

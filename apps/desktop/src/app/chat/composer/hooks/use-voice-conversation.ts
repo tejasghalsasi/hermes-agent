@@ -33,6 +33,7 @@ import { useComposerScope } from '../scope'
 
 import { type MicRecording, useMicRecorder } from './use-mic-recorder'
 import { useVoiceAcknowledgement, useVoiceThinkingSound } from './use-voice-acknowledgement'
+import { tapBargeLevel } from './voice-conversation-barge-level'
 import { type AskedCard, askedPrompt, cardToRead, hearsItself, readCard, stopsChat } from './voice-conversation-card'
 import { capturedWords, type HearsItself, isDoubtAnswered, takenWords } from './voice-conversation-heard'
 import { firstAcks, useConversationLanguage } from './voice-conversation-language'
@@ -1356,7 +1357,12 @@ export function useVoiceConversation({
           const take = listener.beginTake(conversation.owner)
           bargeTakeRef.current = take
           take.speechStarted()
-          stopBargePcmRef.current = mic.onPcm(take.pushPcm)
+          const stopPcm = mic.onPcm(take.pushPcm)
+          const stopLevel = tapBargeLevel(mic, levelStore)
+          stopBargePcmRef.current = () => {
+            stopPcm()
+            stopLevel()
+          }
         }
       },
       onUtterance: audio => {
@@ -1397,7 +1403,7 @@ export function useVoiceConversation({
         }
       }
     })
-  }, [cutReply, listener, onTranscribeAudio, pendingResponse, submitCapturedUtterance])
+  }, [cutReply, levelStore, listener, onTranscribeAudio, pendingResponse, submitCapturedUtterance])
 
   const reopenMicRef = useRef<() => Promise<void>>(async () => undefined)
 

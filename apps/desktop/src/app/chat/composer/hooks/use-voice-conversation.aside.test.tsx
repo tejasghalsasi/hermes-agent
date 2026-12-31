@@ -67,7 +67,7 @@ const micHandle = {
 
 vi.mock('./use-mic-recorder', async () => ({
   openSharedMic: (await import('@/test/fake-shared-mic')).openFakeSharedMic,
-  useMicRecorder: () => ({ handle: micHandle, levelStore: { get: () => 0, listen: () => () => undefined } })
+  useMicRecorder: () => ({ handle: micHandle, levelStore: { get: () => 0, listen: () => () => undefined, set: () => {} } })
 }))
 
 /** Longer than the loop waits for a stopped turn to settle. */
