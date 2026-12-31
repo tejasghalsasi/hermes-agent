@@ -306,6 +306,33 @@ describe('Terminal deck and multi-zone presets (HADESK-461)', () => {
     expect(demoApp.tree.$layoutTree.get()?.type).toBe('group')
   })
 
+  it('keeps the Quad preset after the boot repair: the Files tab the preset puts in the sessions group is not trapped', async () => {
+    const app = await bootHarness(true)
+    app.applyPreset('quad')
+
+    expect(app.devPanel.evacuateToolsFromSessions()).toBe(false)
+    expect(app.model.findGroupOfPane(app.tree.$layoutTree.get()!, 'sessions')?.panes).toEqual(
+      expect.arrayContaining(['sessions', 'files'])
+    )
+    expect(app.tree.$activePresetId.get()).toBe('quad')
+  })
+
+  it('still evacuates a tool the active preset did not place in the sessions group', async () => {
+    const app = await bootHarness(true)
+    app.applyPreset('quad')
+    app.tree.$layoutTree.set(
+      app.model.split('row', [
+        app.model.group(['sessions', 'terminal'], { active: 'sessions', id: 'grp-sessions' }),
+        app.model.group(['workspace'], { active: 'workspace', id: 'grp-main' }),
+        app.model.group([app.overview.OVERVIEW_PANE_ID, 'files'], { active: 'files', id: 'grp-right' })
+      ])
+    )
+
+    expect(app.tree.$activePresetId.get()).toBe('quad')
+    expect(app.devPanel.evacuateToolsFromSessions()).toBe(true)
+    expect(app.model.findGroupOfPane(app.tree.$layoutTree.get()!, 'sessions')?.panes).toEqual(['sessions'])
+  })
+
   it('hides the closed terminal rail in Simple mode and in the consolidated Portal side panel', async () => {
     const app = await bootHarness(true)
     app.applyPreset('terminal-deck')

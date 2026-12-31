@@ -10,6 +10,7 @@ import {
   findGroupOfPane,
   type GroupNode,
   insertAtGroup,
+  isLayoutNode,
   isOutsideChatRow,
   type LayoutNode,
   normalize,
@@ -18,7 +19,7 @@ import {
   type SplitNode
 } from '@/components/pane-shell/tree/model'
 import { provideSpotOwner, type SpotOwner } from '@/components/pane-shell/tree/own-column'
-import { registerPresetSizeSource } from '@/components/pane-shell/tree/presets'
+import { LAYOUTS_AREA, registerPresetSizeSource } from '@/components/pane-shell/tree/presets'
 import type { PaneSizing } from '@/components/pane-shell/tree/renderer/track-model'
 import {
   $activePresetId,
@@ -341,8 +342,20 @@ function dockPanesInRootPanel(paneIds: readonly string[], activeId: string): voi
   $userPlacedPanes.set(new Set([...$userPlacedPanes.get(), ...paneIds]))
 }
 
-const toolsTrappedInSessions = (tree: LayoutNode): string[] =>
-  findGroupOfPane(tree, 'sessions')?.panes.filter(isTool) ?? []
+/** The tools the ACTIVE layout preset itself places in the sessions group: Quad shows a Files tab
+ *  beside Chats there. The boot repair must leave a preset's own shape alone, or picking Quad could
+ *  never stick - its Files tab would be moved into the side panel and the layout marked custom. */
+const presetSessionsTools = (): readonly string[] => {
+  const preset = contributionById(registry.getArea(LAYOUTS_AREA), $activePresetId.get())?.data
+
+  return isLayoutNode(preset) ? (findGroupOfPane(preset, 'sessions')?.panes.filter(isTool) ?? []) : []
+}
+
+const toolsTrappedInSessions = (tree: LayoutNode): string[] => {
+  const placed = new Set(presetSessionsTools())
+
+  return findGroupOfPane(tree, 'sessions')?.panes.filter(pane => isTool(pane) && !placed.has(pane)) ?? []
+}
 
 // The panel's column stands right of the chat: the panel alone, or with tools the user stacked above or
 // below it.
@@ -474,7 +487,9 @@ function gatherTools(paneId: string): void {
     return
   }
 
-  const gatherable = (id: string) => Boolean(findGroupOfPane(tree, id)) && !keepsOwnSpot(tree, id)
+  const placedInSessions = new Set(presetSessionsTools())
+  const gatherable = (id: string) =>
+    Boolean(findGroupOfPane(tree, id)) && !keepsOwnSpot(tree, id) && !placedInSessions.has(id)
 
   if (panel && panelInRoot) {
     const inPanel = new Set(panel.panes)
