@@ -423,11 +423,14 @@ class LlmService(Protocol):
         purpose: str | None = None,
         temperature: float | None = None,
         timeout: float | None = None,
+        provider: str | None = None,
+        model: str | None = None,
     ) -> Completion:
         """Ask for one JSON value about *inputs* (text and pictures, at least one).
 
         With a JSON *schema* the answer is validated against it and a mismatch raises
-        `ValueError`. An answer that is not JSON leaves `data` None.
+        `ValueError`. An answer that is not JSON leaves `data` None. The host checks any
+        `provider` or `model` override against the plugin's LLM trust flags and allowlists.
         """
         ...
 
@@ -443,6 +446,8 @@ class LlmService(Protocol):
         purpose: str | None = None,
         temperature: float | None = None,
         timeout: float | None = None,
+        provider: str | None = None,
+        model: str | None = None,
     ) -> Completion:
         """`structured` without blocking the event loop."""
         ...

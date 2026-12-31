@@ -84,7 +84,7 @@ See [`Image`](./services.md#image).
 Record the call and return the stubbed completion. Raises `RuntimeError` without one.
 
 ```python
-FakeLlm.structured(instructions: str, inputs: Sequence[str | Image], *, schema: Mapping[str, object] | None = None, system: str | None = None, max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> Completion
+FakeLlm.structured(instructions: str, inputs: Sequence[str | Image], *, schema: Mapping[str, object] | None = None, system: str | None = None, max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None, provider: str | None = None, model: str | None = None) -> Completion
 ```
 
 See [`Image`](./services.md#image), [`Completion`](./services.md#completion).
@@ -94,7 +94,7 @@ See [`Image`](./services.md#image), [`Completion`](./services.md#completion).
 Async form of `structured`.
 
 ```python
-FakeLlm.astructured(instructions: str, inputs: Sequence[str | Image], *, schema: Mapping[str, object] | None = None, system: str | None = None, max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> Completion
+FakeLlm.astructured(instructions: str, inputs: Sequence[str | Image], *, schema: Mapping[str, object] | None = None, system: str | None = None, max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None, provider: str | None = None, model: str | None = None) -> Completion
 ```
 
 See [`Image`](./services.md#image), [`Completion`](./services.md#completion).

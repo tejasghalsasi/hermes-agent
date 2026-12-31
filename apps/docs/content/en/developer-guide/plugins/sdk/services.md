@@ -517,10 +517,11 @@ See [`Image`](./services.md#image).
 Ask for one JSON value about *inputs* (text and pictures, at least one).
 
 With a JSON *schema* the answer is validated against it and a mismatch raises
-`ValueError`. An answer that is not JSON leaves `data` None.
+`ValueError`. An answer that is not JSON leaves `data` None. The host checks any
+`provider` or `model` override against the plugin's LLM trust flags and allowlists.
 
 ```python
-LlmService.structured(instructions: str, inputs: Sequence[str | Image], *, schema: Mapping[str, object] | None = None, system: str | None = None, max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> Completion
+LlmService.structured(instructions: str, inputs: Sequence[str | Image], *, schema: Mapping[str, object] | None = None, system: str | None = None, max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None, provider: str | None = None, model: str | None = None) -> Completion
 ```
 
 See [`Image`](./services.md#image), [`Completion`](./services.md#completion).
@@ -530,7 +531,7 @@ See [`Image`](./services.md#image), [`Completion`](./services.md#completion).
 `structured` without blocking the event loop.
 
 ```python
-LlmService.astructured(instructions: str, inputs: Sequence[str | Image], *, schema: Mapping[str, object] | None = None, system: str | None = None, max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> Completion
+LlmService.astructured(instructions: str, inputs: Sequence[str | Image], *, schema: Mapping[str, object] | None = None, system: str | None = None, max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None, provider: str | None = None, model: str | None = None) -> Completion
 ```
 
 See [`Image`](./services.md#image), [`Completion`](./services.md#completion).

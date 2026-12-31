@@ -644,12 +644,14 @@ class FakeLlm(_Guarded):
         purpose: str | None = None,
         temperature: float | None = None,
         timeout: float | None = None,
+        provider: str | None = None,
+        model: str | None = None,
     ) -> Completion:
         """Record the call and return the stubbed completion. Raises `RuntimeError` without one."""
         self._check()
         record = deepcopy({"instructions": instructions, "inputs": list(inputs), **self._supplied(
             schema=schema, system=system, max_tokens=max_tokens, task=task, purpose=purpose,
-            temperature=temperature, timeout=timeout,
+            temperature=temperature, timeout=timeout, provider=provider, model=model,
         )})
         self.calls.append(record)
         if self._structured is None:
@@ -668,11 +670,13 @@ class FakeLlm(_Guarded):
         purpose: str | None = None,
         temperature: float | None = None,
         timeout: float | None = None,
+        provider: str | None = None,
+        model: str | None = None,
     ) -> Completion:
         """Async form of `structured`."""
         return self.structured(
             instructions, inputs, schema=schema, system=system, max_tokens=max_tokens, task=task, purpose=purpose,
-            temperature=temperature, timeout=timeout,
+            temperature=temperature, timeout=timeout, provider=provider, model=model,
         )
 
 

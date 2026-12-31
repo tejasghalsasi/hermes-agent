@@ -125,11 +125,14 @@ class _Llm:
         purpose: str | None = None,
         temperature: float | None = None,
         timeout: float | None = None,
+        provider: str | None = None,
+        model: str | None = None,
     ) -> "Completion":
         self._check()
         result = self._ctx.llm.complete_structured(**_structured_call(
             instructions, inputs, schema, system,
             max_tokens=max_tokens, task=task, purpose=purpose, temperature=temperature, timeout=timeout,
+            provider=provider, model=model,
         ))
         return self._completion(result)
 
@@ -145,11 +148,14 @@ class _Llm:
         purpose: str | None = None,
         temperature: float | None = None,
         timeout: float | None = None,
+        provider: str | None = None,
+        model: str | None = None,
     ) -> "Completion":
         self._check()
         result = await self._ctx.llm.acomplete_structured(**_structured_call(
             instructions, inputs, schema, system,
             max_tokens=max_tokens, task=task, purpose=purpose, temperature=temperature, timeout=timeout,
+            provider=provider, model=model,
         ))
         return await asyncio.to_thread(self._completion, result)
 
