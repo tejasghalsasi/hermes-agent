@@ -290,7 +290,7 @@ def _cmd_gc(args: argparse.Namespace) -> int:
     removed_ws = 0
     with kbc.connect_closing() as conn:
         rows = conn.execute(
-            "SELECT id, workspace_kind, workspace_path, branch_name FROM tasks "
+            "SELECT id, workspace_kind, workspace_path, branch_name, branch_owned FROM tasks "
             "WHERE status = 'archived'"
         ).fetchall()
         for row in rows:
@@ -301,7 +301,10 @@ def _cmd_gc(args: argparse.Namespace) -> int:
                 if wt_path and Path(wt_path).is_dir():
                     if kbw._defer_shared_worktree_cleanup(conn, row["id"], wt_path):
                         continue
-                    kbw._cleanup_worktree_workspace(row["id"], wt_path, row["branch_name"])
+                    kbw._cleanup_worktree_workspace(
+                        row["id"], wt_path, row["branch_name"],
+                        branch_owned=bool(row["branch_owned"]),
+                    )
                     if not Path(wt_path).is_dir():
                         removed_ws += 1
                 continue

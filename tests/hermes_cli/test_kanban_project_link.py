@@ -39,6 +39,7 @@ def test_project_linked_task_gets_deterministic_worktree_and_branch(kanban_conn)
     # Deterministic branch: <slug>/<task-id>-<title-slug>. NOT a random wt/...
     assert task.branch_name == f"{proj.slug}/{tid}-add-login"
     assert not task.branch_name.startswith("wt/")
+    assert task.branch_owned is True
 
 
 def test_explicit_branch_overrides_project_default(kanban_conn):
@@ -52,6 +53,7 @@ def test_explicit_branch_overrides_project_default(kanban_conn):
     )
     task = kb.get_task(kanban_conn, tid)
     assert task.branch_name == "feature/custom"
+    assert task.branch_owned is False
 
 
 def test_unlinked_task_unchanged(kanban_conn):

@@ -166,6 +166,24 @@ def test_custom_branch_survives_worktree_removal(repo: Path) -> None:
     assert _branch_exists(repo, "feature/custom")
 
 
+def test_owned_generated_project_branch_deleted_with_worktree(repo: Path) -> None:
+    """A project-linked task's Hermes-generated branch is retired with the worktree."""
+    wt = _make_worktree(repo, "t_pb11111111", branch="demo/t_pb11111111-example")
+    kbw._cleanup_worktree_workspace(
+        "t_pb11111111", str(wt), "demo/t_pb11111111-example", branch_owned=True
+    )
+    assert not wt.exists()
+    assert not _branch_exists(repo, "demo/t_pb11111111-example")
+
+
+def test_unowned_project_branch_survives_worktree_removal(repo: Path) -> None:
+    """An explicit or reused branch is kept even when it looks project-scoped."""
+    wt = _make_worktree(repo, "t_pb22222222", branch="demo/t_pb22222222-example")
+    kbw._cleanup_worktree_workspace("t_pb22222222", str(wt), "demo/t_pb22222222-example")
+    assert not wt.exists()
+    assert _branch_exists(repo, "demo/t_pb22222222-example")
+
+
 def test_main_checkout_never_removed(repo: Path) -> None:
     kbw._cleanup_worktree_workspace("t_eeee5555", str(repo))
     assert repo.is_dir()
@@ -228,6 +246,24 @@ def test_complete_task_reaps_clean_worktree(kanban_home: Path, repo: Path) -> No
         assert kb.claim_task(conn, tid, claimer="worker") is not None
         assert kb.complete_task(conn, tid, summary="done")
     assert not wt.exists()
+
+
+def test_complete_task_reaps_owned_project_branch(kanban_home: Path, repo: Path) -> None:
+    with kbc.connect_closing() as conn:
+        tid = kb.create_task(conn, title="prj-task", assignee="worker")
+        branch = f"demo/{tid}-prj-task"
+        wt = _make_worktree(repo, tid, branch)
+        with kb.write_txn(conn):
+            conn.execute(
+                "UPDATE tasks SET workspace_kind='worktree', workspace_path=?, "
+                "branch_name=?, branch_owned=1 WHERE id=?",
+                (str(wt), branch, tid),
+            )
+            conn.execute("UPDATE tasks SET status='ready' WHERE id=?", (tid,))
+        assert kb.claim_task(conn, tid, claimer="worker") is not None
+        assert kb.complete_task(conn, tid, summary="done")
+    assert not wt.exists()
+    assert not _branch_exists(repo, branch)
     assert not _branch_exists(repo, f"wt/{tid}")
 
 
