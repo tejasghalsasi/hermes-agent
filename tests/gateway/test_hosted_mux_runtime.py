@@ -73,7 +73,8 @@ def test_hosted_lifecycle_serves_and_stops_every_authority(mux):
                 for a in runner.session_authorities}
     assert all(services.values()), 'each served profile needs its own hosted service'
     assert len({id(s) for s in services.values()}) == len(homes)
-    assert all(s.runtime.status()['running'] for s in services.values())
+    # Lazy start (#180911): no served profile owns a hosted room yet, so none runs a supervisor.
+    assert not any(s.runtime.status()['running'] for s in services.values())
     assert call(runner._ensure_hosted_room_worker()) is runner.session_authority.hosted_room_service
     call(recover_gateway_native_sessions(runner))
     assert all(a.hosted_room_service is services[a.profile_id] for a in runner.session_authorities)

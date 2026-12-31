@@ -208,6 +208,28 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
             epoch=self.authority.epoch, room_id=room_id, actor=actor_subject, owner=owner_rule())
         return True
 
+    def _may_start_worker(self) -> bool:
+        """Startup keeps a room's queued work until the runtime is ready (publish starts it)."""
+        runner = getattr(self.authority, 'runner', None)
+        descriptor = getattr(runner, 'session_runtime_descriptor', None)
+        if not isinstance(descriptor, dict) or 'state' not in descriptor:
+            return True  # a bare authority (no gateway runtime): nothing to gate on
+        return descriptor.get('state') == 'ready' and not getattr(runner, '_draining', False)
+
+    def wakeup(self) -> None:
+        """Wake the room worker; a dormant service starts its first supervisor here (#180911).
+
+        Lazy start: a profile that owned no hosted room at readiness kept no
+        ``hosted-room-driver-supervisor`` thread. The first room created (create_room, the
+        groups.create owner path) or imported (``import_after_ready`` calls ``service.wakeup()``)
+        starts it on this path, once the runtime is ready.
+        """
+        status = self.runtime.status()
+        if (not status.get('running') and not status.get('stopping')
+                and self.bindings() and self._may_start_worker()):
+            self.start()
+        self.runtime.wakeup()
+
     def insert_room(self, *, room_id, name, members, owner=None):
         """Insert the room on the authority's ``state.db``. *owner*'s claim runs first in the
         same write, so owner and room commit or roll back together."""
@@ -228,7 +250,7 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
              'target': dict(member.target or {}),
              **({'display_name': member.display_name} if member.display_name else {})}
             for member in normalized])
-        self.runtime.wakeup()
+        self.wakeup()
         return room
 
     def _owner(self, room_id):
@@ -410,7 +432,14 @@ def start_ready_hosted_services(runner):
         return
     for service in services:
         # start() only releases its thread; preparation and disk access happened above.
-        service.start()
+        # Lazy start (#180911): a profile that owns no hosted room keeps no supervisor thread;
+        # the room-create/wake path starts it when a room appears. Checked once per service so
+        # the 1 s watcher's sweep stays attribute-only.
+        if service is None or getattr(service, '_room_start_checked', False):
+            continue
+        service._room_start_checked = True
+        if service.bindings():
+            service.start()
     from gateway.hosted_rooms_gateway_import import import_after_ready
     import_after_ready(serving_authorities(runner))
 

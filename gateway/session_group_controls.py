@@ -215,12 +215,16 @@ def _group(authority, actor, method, params, *, host_scope=False):
     store = _store(authority)
     gateway_id = rooms.local_authority_gateway_id()
     service = getattr(authority, 'hosted_room_service', None)
+    # A served profile whose room worker is lazily dormant (no room yet, #180911) still has a
+    # driver: `groups.capabilities` must keep advertising it so a first room can be created.
+    has_driver = service is not None
     room_authorizer = getattr(service, 'authorize_room', None)
     if service is not None:
         if service.placement != 'profile' or service.store.scope != store.scope:
             raise AuthorityRefusal('profile_mismatch')
         status = service.runtime.status()
         if not status.get('running') or status.get('stopping'):
+            has_driver = not status.get('stopping')
             service = None
 
     execution_methods = {'groups.send', 'groups.stop', 'groups.continue', 'groups.retry', 'groups.discard',
@@ -273,7 +277,7 @@ def _group(authority, actor, method, params, *, host_scope=False):
         # The roster groups.create will accept from THIS caller, so a picker never offers a bot
         # (parked, retiring, a sibling a profile-bound socket cannot seat) that create refuses.
         homes, refused = member_roster(authority, siblings=host_scope)
-        return {'protocol_version': rooms.PROTOCOL_VERSION, 'driver': service is not None,
+        return {'protocol_version': rooms.PROTOCOL_VERSION, 'driver': has_driver,
                 'persistent_process': True, 'authority_gateway_id': gateway_id,
                 'room_link': room_link(authority),
                 'features': ['room_identity', 'monotonic_log', 'replayable_disband', 'peer_renewal_horizon',
@@ -338,8 +342,13 @@ def _group(authority, actor, method, params, *, host_scope=False):
                        'target': dict(m.target or {}),
                        **({'display_name': m.display_name} if m.display_name else {})} for m in members]
         if owner is not None:
-            return {'room': authority.hosted_room_service.insert_room(
-                room_id=params.get('room_id'), name=params.get('name'), members=normalized, owner=owner)}
+            hosted = authority.hosted_room_service
+            room = hosted.insert_room(
+                room_id=params.get('room_id'), name=params.get('name'), members=normalized, owner=owner)
+            # A profile whose room worker is lazily dormant (no room at readiness, #180911)
+            # starts its supervisor for this first room.
+            hosted.wakeup()
+            return {'room': room}
         return {'room': rooms.create_room(store, placement='profile', room_id=params.get('room_id'),
                 name=params.get('name'), members=normalized, authority_gateway_id=gateway_id)}
 
