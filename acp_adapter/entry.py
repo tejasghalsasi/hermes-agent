@@ -195,7 +195,12 @@ def main(argv: list[str] | None = None) -> None:
     install_truststore()
 
     import acp
+    from acp_adapter.prompt_tolerance import install_lenient_prompt_blocks
     from .gateway_server import GatewayACPAgent
+
+    # A client that omits ResourceLink.name must not lose the whole prompt (#181008). The router
+    # validates session/prompt before the agent sees it, so the field is relaxed before serving.
+    install_lenient_prompt_blocks()
 
     # Windows: import the configured memory provider (and numpy) on the main thread before
     # the ACP stdin-reader thread starts. A first-time native-extension import racing another
