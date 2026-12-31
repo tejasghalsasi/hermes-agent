@@ -46,6 +46,7 @@ from agent.provider_error_resets import (
 from agent.retry_utils import in_flight_credit_hold, reset_delay_from_message, reset_envelope, retry_error_source
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
 from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, explicit_credential_route, live_pool_entry
+from agent.provider_client_supply import _ensure_route_client_headers, _provider_supplied_client
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
 logger = logging.getLogger(__name__)
 run_agent_logger = logging.getLogger("run_agent")  # records keep the origin module's logger name
@@ -1368,74 +1369,6 @@ def anthropic_prompt_cache_policy(
     return False, False
 
 
-def _provider_supplied_client(agent, client_kwargs: dict) -> Any | None:
-    """Ask the registered ProviderProfile for a custom client: by provider name, then by ``base_url``
-    prefix (``acp://…``). A raising HTTP profile is skipped; a process profile's error propagates (#139807)."""
-    try:
-        from providers import get_provider_profile
-    except Exception:
-        return None
-    profile = None
-    provider_name = (getattr(agent, "provider", "") or "").strip()
-    if provider_name:
-        try:
-            profile = get_provider_profile(provider_name)
-        except Exception:
-            profile = None
-    if profile is None:
-        base_url = str(client_kwargs.get("base_url", "") or "").strip()
-        if base_url:
-            profile = _profile_for_base_url(base_url)
-    if profile is None:
-        return None
-    try:
-        return profile.create_client(**client_kwargs)
-    except Exception:
-        if getattr(profile, "auth_type", "") == "external_process" or getattr(profile, "strict_client", False):
-            raise
-        run_agent_logger.warning(
-            "Provider profile %r failed to create a client; falling back to the standard client path",
-            getattr(profile, "name", provider_name) or "?", exc_info=True,
-        )
-        return None
-
-
-def _profile_for_base_url(base_url: str) -> Any | None:
-    """Registered profile whose own base_url is a prefix of ``base_url`` (provider name did not
-    resolve). Prefix, not equality: an ACP profile's ``acp://<vendor>`` root must also resolve a
-    path or user override under the same root."""
-    try:
-        from providers import list_providers
-        candidates = list_providers()
-    except Exception:
-        return None
-    target = base_url.rstrip("/").lower()
-    for candidate in candidates or []:
-        if getattr(candidate, "hidden", False):
-            continue
-        own = str(getattr(candidate, "base_url", "") or "").rstrip("/").lower()
-        if own and (target == own or target.startswith(own + "/")):
-            return candidate
-    return None
-
-
-def _ensure_route_client_headers(client_kwargs: dict, provider: str) -> None:
-    """Defense-in-depth: recovery/restore rebuild from a snapshot without re-running header
-    wiring, and a route whose provider requires its client headers (integration ids) 400s
-    without them. Only ADD missing keys, never override."""
-    from agent.provider_route_hooks import route_answer
-    required = route_answer("client_headers", provider=provider, base_url=str(client_kwargs.get("base_url", "")),
-                            api_key=str(client_kwargs.get("api_key", "") or ""))
-    if not required:
-        return
-    existing = dict(client_kwargs.get("default_headers") or {})
-    existing_lower = {k.lower() for k in existing}
-    for hk, hv in required.items():
-        if hk.lower() not in existing_lower:
-            existing[hk] = hv
-    client_kwargs["default_headers"] = existing
-
-
 def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: bool) -> Any:
     from agent.auxiliary_client import (
         _to_openai_base_url,
@@ -1569,7 +1502,7 @@ _SWITCH_SNAPSHOT_FIELDS = (
     "model", "provider", "requested_provider", "base_url", "api_mode", "api_key", "client",
     "_anthropic_client", "_anthropic_api_key", "_anthropic_base_url", "_is_anthropic_oauth",
     "_config_context_length", "_reasoning_echo_flag", "credential_source", "runtime_capabilities",
-    "_credential_pool", "_credential_pool_entry_id", *ROUTE_VERDICT_FIELDS,
+    "_credential_pool", "_credential_pool_entry_id", "acp_command", "acp_args", *ROUTE_VERDICT_FIELDS,
 )
 _MISSING = object()
 
@@ -1680,6 +1613,12 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
         return
     effective_base = base_url or agent.base_url
     agent._client_kwargs = {"api_key": api_key or agent.api_key, "base_url": effective_base}
+    # An external-process provider's client launches the CLI the runtime resolved (#181154); the
+    # profile's static command is only the fallback when no launch spec was resolved.
+    from hermes_cli.runtime_provider_backends import _is_external_process_provider
+    if _is_external_process_provider(new_provider):
+        agent._client_kwargs["command"] = agent.acp_command
+        agent._client_kwargs["args"] = list(agent.acp_args or [])
     try:
         from hermes_cli.config import (
             apply_custom_provider_tls_to_client_kwargs, get_compatible_custom_providers,
@@ -1699,6 +1638,26 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
     # rebuilt; otherwise attribution shows "Unknown".
     agent._apply_client_headers_for_base_url(effective_base)
     agent.client = agent._create_openai_client(dict(agent._client_kwargs), reason="switch_model", shared=True)
+
+
+def _refresh_switch_acp_launch(agent, new_provider: str) -> None:
+    """Re-resolve the ACP launch spec when a switch changes provider (#181154).
+
+    ``acp_command``/``acp_args`` are resolved at construction from the launch runtime and are read
+    by ``subagents/config.py`` for every delegate_task child. A provider switch never refreshed
+    them, so a chat moved from one external_process provider to another kept the old CLI binary:
+    the parent answered on the new provider while each child launched the previous one and exited
+    at once. Non-external providers carry no launch spec.
+    """
+    from hermes_cli.runtime_provider_backends import _is_external_process_provider
+    if not _is_external_process_provider(new_provider):
+        agent.acp_command = None
+        agent.acp_args = []
+        return
+    from hermes_cli.auth import resolve_external_process_provider_credentials
+    creds = resolve_external_process_provider_credentials(new_provider)
+    agent.acp_command = creds.get("command") or None
+    agent.acp_args = list(creds.get("args") or [])
 
 
 def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_mode, old_provider, old_norm, new_norm) -> None:
@@ -1729,6 +1688,8 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
             "refusing to keep the previous provider's endpoint"
         )
     agent.api_mode = api_mode
+    if old_norm != new_norm:
+        _refresh_switch_acp_launch(agent, new_provider)
     # New api_mode may need a different transport.
     if hasattr(agent, "_transport_cache"):
         agent._transport_cache.clear()
