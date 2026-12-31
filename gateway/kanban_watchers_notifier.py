@@ -168,13 +168,53 @@ def _platform_names(mapping: Any) -> set[str]:
     return {getattr(platform, "value", str(platform)).lower() for platform in mapping}
 
 
+def _relay_fronting_adapter(runner: Any, platform: Any) -> Any:
+    """The relay adapter that fronts *platform*, when no native adapter serves it.
+
+    Same rule as ``gateway.delivery.resolve_delivery_transport``: a concrete native adapter always
+    wins, and Relay is eligible only when its authenticated transport advertises
+    ``fronts_platform`` for the logical platform. A gateway that runs only the relay adapter
+    (fronting, say, Discord) has no native entry for the logical platform at all.
+    """
+    adapters = getattr(runner, "adapters", None)
+    config = getattr(runner, "config", None)
+    platforms = getattr(config, "platforms", None)
+    if config is None or not isinstance(adapters, dict) or not isinstance(platforms, dict):
+        return None
+    from gateway.delivery import resolve_delivery_transport
+    transport = resolve_delivery_transport(platform, config, adapters)
+    return transport.adapter if transport is not None and transport.is_relay else None
+
+
+def _delivery_transport_for(runner: Any, platform: Any, adapter: Any) -> Any:
+    """Delivery transport for *adapter* when it is the Relay that fronts *platform*, else None.
+
+    A Relay-fronted platform sends through ``send_for_platform(logical_platform, ...)``: the
+    connector keys egress on the logical platform, and a plain ``send`` from a gateway with no
+    inbound chat cache for that platform would not name it. Native adapters keep the plain
+    ``send`` path (None here).
+    """
+    config = getattr(runner, "config", None)
+    adapters = getattr(runner, "adapters", None)
+    platforms = getattr(config, "platforms", None)
+    if config is None or not isinstance(adapters, dict) or not isinstance(platforms, dict):
+        return None
+    from gateway.delivery import resolve_delivery_transport
+    transport = resolve_delivery_transport(platform, config, adapters)
+    if transport is not None and transport.is_relay and transport.adapter is adapter:
+        return transport
+    return None
+
+
 def _adapter_for_subscription(runner: Any, platform: Any, sub: dict, owner_profile: Optional[str]) -> Any:
     """Resolve a durable route without turning a missing secondary bot into primary authority."""
     adapter = runner._authorization_adapter(platform, owner_profile)
     config = getattr(runner, "config", None)
     if not getattr(config, "multiplex_profiles", False):
-        return adapter
+        return adapter if adapter is not None else _relay_fronting_adapter(runner, platform)
     primary = runner.adapters.get(platform)
+    if primary is None:
+        primary = _relay_fronting_adapter(runner, platform)
     if adapter is not None and adapter is not primary:
         return adapter
     profile = owner_profile or getattr(runner, "_kanban_notifier_profile", None)
@@ -372,11 +412,16 @@ class _Collector:
         """Claim one subscription's unseen events; None when skipped or nothing new."""
         owner_profile = sub.get("notifier_profile") or None
         platform = (sub.get("platform") or "").lower()
-        if platform not in self.active_platforms:
-            logger.debug("kanban notifier: subscription for %s on %s skipped; adapter not connected",
-                         sub.get("task_id"), platform or "<missing>")
-            return None
         from gateway.config import Platform
+        if platform not in self.active_platforms:
+            try:
+                relay_serves = _relay_fronting_adapter(self.runner, Platform(platform)) is not None
+            except ValueError:
+                relay_serves = False
+            if not relay_serves:
+                logger.debug("kanban notifier: subscription for %s on %s skipped; adapter not connected",
+                             sub.get("task_id"), platform or "<missing>")
+                return None
         if _adapter_for_subscription(self.runner, Platform(platform), sub, owner_profile or self.notifier_profile) is None:
             _warn_anchorless_thread_sub_once(sub, platform)
             return None
@@ -602,6 +647,7 @@ class _KanbanNotification:
         self.wake_handoff = self.wake_review_detail = self.session_key = self.synth = ""
         self.plat: Any = None
         self.adapter: Any = None
+        self.transport: Any = None
         self.is_push_adapter = True
         self.wake_kinds: set = set()
 
@@ -764,7 +810,10 @@ class _KanbanNotification:
         _send_res = None
         async def send_ping():
             nonlocal _send_res
-            _send_res = await adapter.send(sub["chat_id"], msg, metadata=metadata)
+            if self.transport is not None:
+                _send_res = await self.transport.send(self.plat, sub["chat_id"], msg, metadata=metadata)
+            else:
+                _send_res = await adapter.send(sub["chat_id"], msg, metadata=metadata)
         if not await present_notification(send_ping, platform=self.platform_str, diagnostic=diagnostic_event(ev)):
             return False
         # SendResult(success=False) without an exception is a FAILED delivery
@@ -847,6 +896,7 @@ class _KanbanNotification:
             await self.rewind()
             return
         self.adapter = adapter
+        self.transport = _delivery_transport_for(self.runner, self.plat, adapter)
         from gateway.wake import adapter_supports_push
         self.is_push_adapter = adapter_supports_push(adapter)
 
