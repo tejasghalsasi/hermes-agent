@@ -34,7 +34,7 @@ from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
 from approval.detection.raw_disk import (
     DISK_WIPE_DESCRIPTIONS, FORMAT_DESCRIPTION, WIPE_DESCRIPTION, disk_copy_findings, text_rule_wipe, tool_wipes)
-from approval.detection.shell_tokens import _shell_tokens_with_spans
+from approval.detection.shell_tokens import _paren_opens_subshell, _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
 from approval.detection.powershell_options import _PS_ENCODED_COMMAND_SWITCH
@@ -1521,9 +1521,14 @@ def _iter_shell_command_starts(command: str):
                 starts.append(inner)
                 scan(inner, end if j is None else j - 1)
             elif kind == "char" and quote is None and i != skip:
-                # `{` opens a brace group only as its own word (after whitespace or a separator): `${IFS}`
-                # is a parameter expansion and `-{delete,print}` a brace-expansion word, and a start
-                # marked inside either splits the word the flat patterns need to see intact.
+                # `(` opens a subshell only at a command position: bash rejects `open("x")`, `arr=(1 2)`
+                # and `echo ("x")` as syntax errors, so their parens are call/array/argument parens and
+                # the text after them is data, not a command word (#181085). `{` opens a brace group
+                # only as its own word (after whitespace or a separator): `${IFS}` is a parameter
+                # expansion and `-{delete,print}` a brace-expansion word, and a start marked inside
+                # either splits the word the flat patterns need to see intact.
+                if command[i] == "(" and not _paren_opens_subshell(command, i):
+                    continue
                 if command[i] in "(;\n" or (command[i] == "{" and (i == 0 or command[i - 1].isspace()
                                                                    or command[i - 1] in "(;&|)")):
                     starts.append(i + 1)

@@ -80,3 +80,26 @@ def _shell_tokens_with_spans(segment: str, start: int):
     if token_start is not None:
         flush(end_at)
     return tokens
+
+
+def _paren_opens_subshell(command: str, i: int) -> bool:
+    """Whether the ``(`` at *i* sits where bash accepts a subshell opener (a command may start here).
+
+    ``(cmd)``, ``cat <(cmd)``, ``if (cmd)`` and ``time (cmd)`` are commands. ``open("x")``, ``arr=(1 2)``
+    and ``echo ("x")`` are syntax errors to bash: the ``(`` there is a call/array/argument paren and
+    the text after it is data, so no command start may be marked there or a quoted string inside the
+    parens is re-read as a command word (#181085, python heredoc ``open("Shutdown Schedule.xlsx")``).
+    """
+    if i > 0 and command[i - 1] in "<>":  # process substitution <(cmd) / >(cmd)
+        return True
+    j = i - 1
+    while j >= 0 and command[j] in " \t":
+        j -= 1
+    if j < 0 or command[j] in "\n;|&({!":
+        return True
+    k = j
+    while k >= 0 and (command[k].isalnum() or command[k] == "_"):
+        k -= 1
+    from approval.detection.patterns import _SHELL_COMMAND_TRANSITIONS
+    word = command[k + 1:j + 1]
+    return word in _SHELL_COMMAND_TRANSITIONS or word == "time"
