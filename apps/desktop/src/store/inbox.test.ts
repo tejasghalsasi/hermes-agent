@@ -833,4 +833,73 @@ describe('inbox store', () => {
       vi.useRealTimers()
     }
   })
+
+  it('leaves method-not-found owners out of the periodic poll and reads them again on reconnect', async () => {
+    vi.useFakeTimers()
+    resetLiveSync()
+    $changeEventsAvailable.set(true)
+    setProfiles('default', 'a', 'b', 'c', 'd')
+    requestGatewayForAgent.mockImplementation(async (_, profile) => {
+      if (profile === 'a') {
+        return unsupported()
+      }
+
+      return { items: [], unread_count: 0 }
+    })
+    const stop = watchInbox({ announce: true })
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(requestGatewayForAgent).toHaveBeenCalledTimes(5)
+      expect($inboxAvailable.get()).toBe(true)
+
+      // One hour of backstop polls: four owners that answer, sixty times each.
+      requestGatewayForAgent.mockClear()
+      await vi.advanceTimersByTimeAsync(3_600_000)
+      const polled = requestGatewayForAgent.mock.calls.filter(call => call[2] === 'inbox.list').map(call => call[1])
+      expect(polled.filter(profile => profile === 'a')).toEqual([])
+      expect(polled.length).toBe(240)
+
+      // A reconnect reads every visible owner again, the refused one included.
+      requestGatewayForAgent.mockClear()
+      $gatewayState.set('closed')
+      $gatewayState.set('open')
+      await vi.advanceTimersByTimeAsync(0)
+      const reopened = requestGatewayForAgent.mock.calls.filter(call => call[2] === 'inbox.list').map(call => call[1])
+      expect([...new Set(reopened)].sort()).toEqual(['a', 'b', 'c', 'd', 'default'])
+      expect($inboxAvailable.get()).toBe(true)
+
+      requestGatewayForAgent.mockClear()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(requestGatewayForAgent).toHaveBeenCalledTimes(4)
+    } finally {
+      stop()
+      resetLiveSync()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the periodic poll for owners that failed with a transient error', async () => {
+    vi.useFakeTimers()
+    resetLiveSync()
+    $changeEventsAvailable.set(true)
+    setProfiles('default', 'a', 'b', 'c', 'd')
+    requestGatewayForAgent.mockImplementation(async (_, profile) => {
+      if (profile === 'a') {
+        throw new Error('temporary offline')
+      }
+
+      return { items: [], unread_count: 0 }
+    })
+    const stop = watchInbox({ announce: true })
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      requestGatewayForAgent.mockClear()
+      await vi.advanceTimersByTimeAsync(3_600_000)
+      expect(requestGatewayForAgent).toHaveBeenCalledTimes(300)
+    } finally {
+      stop()
+      resetLiveSync()
+      vi.useRealTimers()
+    }
+  })
 })

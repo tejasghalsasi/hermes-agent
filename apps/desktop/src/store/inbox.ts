@@ -518,6 +518,18 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
     }
   }
 
+  // The backstop only re-reads owners that can still answer: once `inbox.list`
+  // has answered -32601 for an owner, the timer leaves it out instead of paying
+  // for a refusal every minute. An explicit refresh, a scope change, a reconnect
+  // or the owner's next answer still reads it (fetchOwner clears `unsupported`).
+  const backstopIfOpen = () => {
+    if (!open()) {
+      return
+    }
+
+    void refreshInbox(new Set(currentScope().profiles.filter(profile => !unsupported.has(profile))))
+  }
+
   const syncPoll = () => {
     if (pollTimer !== null) {
       clearInterval(pollTimer)
@@ -528,7 +540,7 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
     // resolved for another call; reading a sibling's Inbox does not add it. With
     // several agents in view, a sibling's finished run may get no notice at all.
     if (open() && (!$changeEventsAvailable.get() || currentScope().profiles.length > 1)) {
-      pollTimer = setInterval(refreshIfOpen, BACKSTOP_POLL_MS)
+      pollTimer = setInterval(backstopIfOpen, BACKSTOP_POLL_MS)
     }
   }
 
