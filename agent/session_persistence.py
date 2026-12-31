@@ -407,14 +407,12 @@ def _reserve_batch_uids(agent, rows: list[dict], messages: list[dict]) -> None:
     # IDs of that first write inserts every row again (a second request whose later results pair with only
     # one of the two, or a second input and answer on a tool-free turn). Every new reservation awaits its
     # acknowledgement: that commit may have pruned an older row's compaction checkpoint in any batch.
-    staged_user = getattr(agent, "_issued_turn_user_uid", None)
-    # Only uids we mint or own may mark a retry: a user row's supplied uid counts when the turn adopted
-    # it from ``persist_user_message_uid``; any other caller-supplied uid alone does not establish one.
-    for row in rows:
-        uid = row.get(MESSAGE_UID)
-        owned_user = row["role"] == "user" and staged_user == (agent.session_id, uid)
-        if uid and not row.get(RESTORED_FROM_STORE) and not owned_user:
-            return
+    # A row may arrive carrying a caller-supplied uid (the id a user turn adopted from
+    # ``persist_user_message_uid``, or any other id its caller put on the dict). Reserving the whole batch
+    # covers it too: the id has just been handed to a write this session made, and that attempted write is
+    # what makes a re-flush of the same batch a retry (the store's active-uid guard skips a row whose
+    # acknowledged copy is already there, and a uid that was never part of an attempted batch stays out of
+    # the reservation sets, so a fresh message carrying it is not taken for durable) (#181019).
     issued, pending = _db_flush_uid_sets(agent)
     for row, msg in zip(rows, messages):
         if "_row_id" not in row and DB_ROW_SNAPSHOT not in row:

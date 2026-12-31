@@ -1740,7 +1740,10 @@ def test_restore_that_moves_a_checkpoint_appends_both_edits(tmp_path, writer):
     assert _saved_checkpoints(tmp_path / "state.db", sid) == ["A"]
 
 
-def test_tool_batch_does_not_reserve_only_part_of_a_caller_identified_exchange(tmp_path, monkeypatch):
+def test_caller_identified_batch_reserves_the_rest_of_the_exchange_for_retry(tmp_path, monkeypatch):
+    """A batch carrying a caller-supplied uid is reserved as a whole (#181019): the other rows get an id
+    too, the supplied id stays as the caller left it, and a re-flush of the same dicts does not append
+    the exchange a second time."""
     from agent.turn_context import _stage_turn_user_message
 
     agent = _make_agent()
@@ -1748,10 +1751,15 @@ def test_tool_batch_does_not_reserve_only_part_of_a_caller_identified_exchange(t
     agent._pending_cli_user_message = {"role": "user", "content": "read", "message_uid": "external"}
     user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
     result = make_tool_result_message("read_file", "ok", "call")
-    monkeypatch.setattr(type(db.messages), "append_batch", MagicMock(side_effect=sqlite3.OperationalError("busy")))
-    assert agent._flush_messages_to_session_db([user, result]) is False
+    with monkeypatch.context() as scoped:
+        scoped.setattr(type(db.messages), "append_batch", MagicMock(side_effect=sqlite3.OperationalError("busy")))
+        assert agent._flush_messages_to_session_db([user, result]) is False
     assert user["message_uid"] == "external"
-    assert "message_uid" not in result
+    assert result.get("message_uid")  # reserved with the batch, not left anonymous
+    assert agent._flush_messages_to_session_db([user, result])
+    rows = transcript_rows(db, "caller-id")
+    assert [row["role"] for row in rows] == ["user", "tool"]
+    assert [row["message_uid"] for row in rows] == [user["message_uid"], result["message_uid"]]
 
 
 def test_flush_atomic_mixed_repair_and_append_rollback_on_failure(tmp_path, monkeypatch):
