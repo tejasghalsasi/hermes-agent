@@ -273,6 +273,24 @@ def _refused_owner_verdict(exc: PermissionError) -> GatewayDiscovery | None:
     return None
 
 
+def _parked_marker_verdict(home: Path) -> GatewayDiscovery | None:
+    """``inaccessible``/``profile_parked`` for a named profile a manual ``hermes -p X gateway stop``
+    parked (``gateway.parked``). The multiplexer publishes only the profiles IT parked under
+    ``parked_profiles``; a manual park leaves the marker and a roster without the profile, which
+    discovery would otherwise read as ``absent``: the client then starts an owner for a profile the
+    multiplexer never serves and waits out the whole ensure deadline. Name the way back instead."""
+    from hermes_cli.gateway_runtime_multiplex import multiplexer_root_for
+    if multiplexer_root_for(home) is None:
+        return None
+    from hermes_cli.profiles import profile_is_parked
+    if not profile_is_parked(home):
+        return None
+    return GatewayDiscovery(
+        "inaccessible", reason_code="profile_parked",
+        detail=f"profile '{home.name}' is parked (gateway.parked); "
+               f"run `hermes -p {home.name} gateway start` to serve it again")
+
+
 def _served_by_multiplexer(home: Path, *, timeout: float) -> GatewayDiscovery | None:
     """A served secondary has no socket of its own: the default multiplexer's control socket
     answers for it, and its ``identify`` lists the home under ``served_profiles``. Only the
@@ -300,7 +318,8 @@ def _served_by_multiplexer(home: Path, *, timeout: float) -> GatewayDiscovery | 
         return None
     result = _endpoint(payload, home, control_home=root)
     if result.state == "inaccessible" and result.reason_code == "profile_mismatch":
-        return _parked_by_multiplexer(payload, home)  # else: the multiplexer does not serve this profile
+        # else: the multiplexer does not serve this profile
+        return _parked_by_multiplexer(payload, home) or _parked_marker_verdict(home)
     return result
 
 

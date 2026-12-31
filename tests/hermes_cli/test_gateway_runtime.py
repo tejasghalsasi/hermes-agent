@@ -100,3 +100,62 @@ def test_fifo_control_pointer_is_rejected_without_a_writer(tmp_path):
         pytest.fail('discovery blocked on a FIFO instead of rejecting its file type')
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == 'inaccessible unsafe_control_pointer'
+
+
+@asynccontextmanager
+async def control_peer_for_existing(home: Path, payload: dict):
+    """A control server on *home* that already exists (``control_peer`` makes the dir itself)."""
+    from gateway.control_socket import GatewayControlServer
+
+    server = GatewayControlServer(home, verb_handlers={"identify": lambda: payload})
+    assert await server.start()
+    pointer = home / "gateway.sock.path"
+    if pointer.exists():
+        pointer.chmod(0o600)
+    try:
+        yield server
+    finally:
+        await server.stop()
+
+
+@pytest.mark.platforms("linux")
+def test_a_manually_parked_profile_is_a_terminal_verdict_not_a_silent_deadline(tmp_path):
+    """`hermes -p X gateway stop` writes gateway.parked and drops X from served_profiles, but the
+    multiplexer publishes only its own parks under parked_profiles. X's client must still get the
+    terminal profile_parked verdict naming the way back instead of waiting out the whole ensure
+    deadline for a roster entry that will never appear."""
+    from hermes_cli import gateway_runtime as runtime
+
+    async def probe():
+        root = tmp_path / "hermes"
+        home = root / "profiles" / "alpha"
+        sibling = root / "profiles" / "beta"
+        for profile in (home, sibling):
+            profile.mkdir(parents=True, mode=0o700, exist_ok=True)
+        (root / "config.yaml").write_text("{}\n", encoding="utf-8")
+        (home / "gateway.parked").write_text("", encoding="utf-8")
+        identity = str(root.resolve())
+        payload = {
+            "protocol": 1,
+            "runtime_protocol": 1,
+            "instance_id": "mux-instance",
+            "authority_epoch": 1,
+            "hermes_home": identity,
+            "state": "ready",
+            "api_origin": "http://127.0.0.1:41817",
+            "supervisor": "none",
+            "served_profiles": [{"profile_id": identity, "home": identity}],
+            "parked_profiles": {},
+            "capabilities": ["session-authority-v1"],
+        }
+        async with control_peer_for_existing(root, payload):
+            observed = await asyncio.to_thread(runtime.discover_gateway_endpoint, home, timeout=1)
+            assert (observed.state, observed.reason_code) == ("inaccessible", "profile_parked")
+            assert "gateway start" in (observed.detail or "")
+            # A sibling with no marker is still simply absent: nothing to claim as parked.
+            other = await asyncio.to_thread(runtime.discover_gateway_endpoint, sibling, timeout=1)
+            assert (other.state, other.reason_code) == ("absent", None)
+            ensured = await asyncio.to_thread(runtime.ensure_gateway_runtime, home, timeout=1)
+            assert (ensured.state, ensured.reason_code) == ("inaccessible", "profile_parked")
+
+    asyncio.run(probe())
