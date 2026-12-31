@@ -967,7 +967,26 @@ function isEscapedAt(text: string, index: number): boolean {
 function insideInlineCode(text: string): (index: number) => boolean {
   const spans = [...text.matchAll(INLINE_CODE_SPLIT_RE)].map(m => [m.index, m.index + m[0].length] as const)
 
-  return index => spans.some(([start, end]) => index > start && index < end)
+  // Both callers walk the text left to right and only move forward, so a
+  // cursor that remembers the last span answers in amortized O(1). Rescanning
+  // every span from the first for each `$` made a reply of inline-code names
+  // and prices quadratic (#181046): `spans.some` ran 128M comparisons for
+  // 8,000 rows. A backward query still gets the right answer by rewinding.
+  let next = 0
+  let previous = -1
+
+  return index => {
+    if (index < previous) {
+      next = 0
+    }
+    while (next < spans.length && spans[next]![1] <= index) {
+      next += 1
+    }
+    previous = index
+    const span = spans[next]
+
+    return span !== undefined && index > span[0] && index < span[1]
+  }
 }
 
 /**
