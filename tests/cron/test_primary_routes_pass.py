@@ -379,6 +379,10 @@ def test_multiplex_ticker_cycle_reads_primary_routes_once(root, monkeypatch):
         return 0
 
     homes = [(name, root / "profiles" / name) for name in SATELLITES]
+    for _name, home in homes:  # a runnable job: the ticker skips job-less profiles (#180911)
+        (home / "cron" / "jobs.json").write_text(
+            '{"jobs": [{"id": "seed", "name": "seed", "enabled": true, "state": "scheduled"}]}',
+            encoding="utf-8")
     with patch("cron.scheduler.tick", side_effect=_tick), \
             patch("cron.jobs.record_ticker_heartbeat", lambda **kw: None):
         t = threading.Thread(target=InProcessCronScheduler().start, args=(stop,), kwargs={

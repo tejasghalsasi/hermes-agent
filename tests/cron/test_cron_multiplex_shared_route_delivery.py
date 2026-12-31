@@ -7,6 +7,7 @@ the primary adapter map; ``_deliver_result`` resolves a transport from it per
 target using the same ``ProfileRoute.matches`` predicate as inbound routing.
 """
 import asyncio
+import json
 from concurrent.futures import Future
 from unittest.mock import MagicMock, patch
 
@@ -59,6 +60,14 @@ def _run(job, adapters):
          patch("asyncio.run_coroutine_threadsafe", side_effect=fake_run_coro):
         error = _deliver_result(job, "hello", adapters=adapters, loop=loop)
     return error, standalone
+
+
+def _seed_cron_job(home):
+    """Give the profile a runnable job: the multiplex ticker skips profiles with none (#180911)."""
+    (home / "cron").mkdir(parents=True, exist_ok=True)
+    (home / "cron" / "jobs.json").write_text(
+        json.dumps({"jobs": [{"id": "seed", "name": "seed", "enabled": True, "state": "scheduled"}]}),
+        encoding="utf-8")
 
 
 def _primary_adapter():
@@ -178,7 +187,7 @@ def test_multiplex_tick_routes_desktop_served_satellite_with_only_local_adapter(
 
     root = tmp_path / "root"
     sat_home = root / "profiles" / "sat"
-    (sat_home / "cron").mkdir(parents=True)
+    _seed_cron_job(sat_home)
     (root / "config.yaml").write_text(yaml.safe_dump({
         "gateway": {"multiplex_profiles": True, "profile_routes": [
             {"platform": "discord", "guild_id": "G1", "chat_id": "C1", "profile": "sat"}]},
@@ -322,7 +331,7 @@ def _tick_adapters(sat_home, primary, own, owned):
 def _sat_root(tmp_path, monkeypatch):
     root = tmp_path / "root"
     sat_home = root / "profiles" / "sat"
-    (sat_home / "cron").mkdir(parents=True)
+    _seed_cron_job(sat_home)
     (root / "config.yaml").write_text(yaml.safe_dump({
         "gateway": {"multiplex_profiles": True, "profile_routes": [
             {"platform": "discord", "guild_id": "G1", "chat_id": "C1", "profile": "sat"}]},
@@ -369,7 +378,7 @@ def test_profile_owning_a_dropped_bot_on_the_routed_platform_never_borrows_the_p
 def test_profile_with_own_bot_and_no_route_here_keeps_its_own_map(tmp_path, monkeypatch):
     root = tmp_path / "root"
     sat_home = root / "profiles" / "sat"
-    (sat_home / "cron").mkdir(parents=True)
+    _seed_cron_job(sat_home)
     (root / "config.yaml").write_text(yaml.safe_dump({"gateway": {"multiplex_profiles": True}}), encoding="utf-8")
     monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: root)
     own = {Platform.SLACK: object()}

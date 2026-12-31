@@ -410,9 +410,9 @@ def _run_one_multiplex_cycle(homes):
     assert not ticker.is_alive()
 
 
-def test_an_idle_multiplex_cycle_stamps_every_profile_without_a_disk_sync(tmp_path, monkeypatch):
-    """Every served profile's ticker stamps are rewritten each minute, jobs or not, so they must not force the
-    disk each time; a profile whose job runs still syncs its job store."""
+def test_an_idle_multiplex_cycle_stamps_active_profiles_without_a_disk_sync(tmp_path, monkeypatch):
+    """Profiles with a job keep their ticker stamps rewritten each idle minute without forcing the disk
+    (#180911: jobless profiles are skipped); a profile whose job runs still syncs its job store."""
     from cron import jobs
     from cron.scheduler_provider import _profile_cron_scope
 
@@ -420,6 +420,9 @@ def test_an_idle_multiplex_cycle_stamps_every_profile_without_a_disk_sync(tmp_pa
     for home in homes:
         (home / "cron").mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(homes[0]))
+    for home in homes[1:]:  # the launch profile always ticks; the others tick because they have a job
+        with _profile_cron_scope(home):
+            jobs.create_job("hi", "every 1h", name="seed", deliver="local")
     _run_one_multiplex_cycle(homes)  # first contact creates each cron workspace
 
     syncs, real_fsync = [], os.fsync
@@ -440,9 +443,10 @@ def test_an_idle_multiplex_cycle_stamps_every_profile_without_a_disk_sync(tmp_pa
     (busy / "scripts" / "note.py").write_text("print('ran')\n", encoding="utf-8")
     with _profile_cron_scope(busy):
         job = jobs.create_job(None, "every 1h", name="note", script="note.py", no_agent=True, deliver="local")
-        due = jobs.load_jobs()
-        due[0]["next_run_at"] = (jobs._hermes_now() - timedelta(seconds=30)).isoformat()
-        jobs.save_jobs(due)
+        all_jobs = jobs.load_jobs()
+        next(j for j in all_jobs if j["id"] == job["id"])["next_run_at"] = (
+            jobs._hermes_now() - timedelta(seconds=30)).isoformat()
+        jobs.save_jobs(all_jobs)
     syncs.clear()
     _run_one_multiplex_cycle(homes)
 
@@ -571,7 +575,7 @@ def test_multiplex_ticker_skips_deleted_profile_from_startup_snapshot(tmp_path):
     from cron.scheduler_provider import InProcessCronScheduler
 
     default_home = tmp_path / "default"
-    (default_home / "cron").mkdir(parents=True)
+    _write_jobs(default_home, [_runnable_job()])
     profiles_dir = tmp_path / "profiles"
     profiles_dir.mkdir()
     deleted_home = profiles_dir / "deleted"
@@ -610,7 +614,7 @@ def _run_multiplex_capture(tmp_path, *, profile_adapters, shared_adapters):
     p_default = tmp_path / "default"
     p_sec = tmp_path / "home-ops"
     for d in (p_default, p_sec):
-        (d / "cron").mkdir(parents=True)
+        _write_jobs(d, [_runnable_job()])
     profile_homes = [("default", p_default), ("home-ops", p_sec)]
 
     captured: list = []  # adapters seen per tick call; order follows profile_homes
@@ -695,7 +699,7 @@ def test_multiplex_ticker_isolates_profile_failures(tmp_path):
     failing_home = tmp_path / "failing"
     healthy_home = tmp_path / "healthy"
     for home in (failing_home, healthy_home):
-        (home / "cron").mkdir(parents=True)
+        _write_jobs(home, [_runnable_job()])
         with use_cron_store(home):
             record_ticker_error("RuntimeError: stale failure")
 
@@ -747,7 +751,7 @@ def test_multiplex_recovery_isolates_profile_failures(tmp_path):
     failing_home = tmp_path / "failing"
     healthy_home = tmp_path / "healthy"
     for home in (failing_home, healthy_home):
-        (home / "cron").mkdir(parents=True)
+        _write_jobs(home, [_runnable_job()])
 
     stop = threading.Event()
     recovery_homes: list[str] = []
@@ -801,7 +805,7 @@ def test_multiplex_ticker_reenumerates_profiles_each_cycle(tmp_path):
 
     alpha = tmp_path / "alpha"
     gamma = tmp_path / "gamma"
-    (alpha / "cron").mkdir(parents=True)
+    _write_jobs(alpha, [_runnable_job()])
     homes = [("alpha", alpha)]
     stop = threading.Event()
     ticked: list[str] = []
@@ -809,7 +813,7 @@ def test_multiplex_ticker_reenumerates_profiles_each_cycle(tmp_path):
     def _tick(*args, **kwargs):
         ticked.append(str(get_hermes_home()))
         if len(ticked) == 1:  # "hermes profile create gamma" happens between two cycles
-            (gamma / "cron").mkdir(parents=True)
+            _write_jobs(gamma, [_runnable_job()])
             homes.append(("gamma", gamma))
         if len(ticked) >= 4:
             stop.set()
@@ -828,3 +832,105 @@ def test_multiplex_ticker_reenumerates_profiles_each_cycle(tmp_path):
 
     assert not thread.is_alive()
     assert str(gamma) in ticked, ticked
+
+
+# ── #180911: idle profiles are not ticked or stamped every cycle ──────────────────────────────
+
+
+def _write_jobs(home, jobs_payload):
+    (home / "cron").mkdir(parents=True, exist_ok=True)
+    (home / "cron" / "jobs.json").write_text(json.dumps({"jobs": jobs_payload}), encoding="utf-8")
+
+
+def _runnable_job(job_id="job-1"):
+    return {
+        "id": job_id, "name": job_id, "enabled": True, "state": "scheduled",
+        "schedule": {"kind": "interval", "minutes": 60},
+        "created_at": "2027-01-01T00:00:00+00:00",
+        "next_run_at": "2027-01-01T00:00:00+00:00",
+    }
+
+
+def test_multiplex_ticker_skips_jobless_profiles(tmp_path):
+    """#180911: a profile with no runnable cron job is neither ticked nor stamped every cycle."""
+    from cron.scheduler_provider import InProcessCronScheduler
+    from hermes_constants import get_hermes_home
+
+    busy, idle, disabled = tmp_path / "busy", tmp_path / "idle", tmp_path / "disabled"
+    _write_jobs(busy, [_runnable_job()])
+    (idle / "cron").mkdir(parents=True)
+    _write_jobs(disabled, [dict(_runnable_job(), enabled=False)])
+
+    ticked: list[str] = []
+    stop = threading.Event()
+
+    def _tick(*args, **kwargs):
+        ticked.append(str(get_hermes_home()))
+        stop.set()
+        return 0
+
+    provider = InProcessCronScheduler()
+    with patch("cron.scheduler.tick", side_effect=_tick):
+        thread = threading.Thread(
+            target=provider.start, args=(stop,), daemon=True,
+            kwargs={"interval": 0, "profile_homes": [("busy", busy), ("idle", idle), ("disabled", disabled)]},
+        )
+        thread.start()
+        thread.join(timeout=5)
+        stop.set()
+        thread.join(timeout=5)
+
+    assert not thread.is_alive()
+    assert ticked == [str(busy.resolve())], ticked
+    assert (busy / "cron" / "ticker_last_success").exists()
+    assert not (idle / "cron" / "ticker_heartbeat").exists()
+    assert not (idle / "cron" / "ticker_last_success").exists()
+    assert not (disabled / "cron" / "ticker_heartbeat").exists()
+
+
+def test_multiplex_ticker_picks_up_a_job_added_to_an_idle_profile(tmp_path):
+    """The stat gate re-reads the store the cycle a job lands: a new job starts ticking at once."""
+    from cron.scheduler_provider import InProcessCronScheduler
+    from hermes_constants import get_hermes_home
+
+    home = tmp_path / "late"
+    (home / "cron").mkdir(parents=True)
+
+    stop = threading.Event()
+    ticked: list[str] = []
+
+    def _tick(*args, **kwargs):
+        ticked.append(str(get_hermes_home()))
+        stop.set()
+        return 0
+
+    import cron.scheduler_provider as sp
+    from tests.waiting import wait_until
+
+    cycles = {"n": 0}
+    orig_enum = sp._existing_profile_homes
+
+    def _counting_enum(profile_homes):
+        cycles["n"] += 1
+        return orig_enum(profile_homes)
+
+    provider = InProcessCronScheduler()
+    with patch("cron.scheduler.tick", side_effect=_tick), \
+         patch.object(sp, "_existing_profile_homes", side_effect=_counting_enum):
+        thread = threading.Thread(
+            target=provider.start, args=(stop,), daemon=True,
+            kwargs={"interval": 0.05, "profile_homes": [("late", home)]},
+        )
+        thread.start()
+        try:
+            wait_until(lambda: cycles["n"] >= 3, timeout=10, what="three idle cron cycles")
+            assert ticked == [], ticked
+            _write_jobs(home, [_runnable_job()])  # "hermes cron create" in the idle profile
+            wait_until(lambda: bool(ticked), timeout=10, what="tick after the job landed")
+        finally:
+            stop.set()
+            thread.join(timeout=5)
+
+    assert not thread.is_alive()
+    assert ticked == [str(home.resolve())], ticked
+    assert (home / "cron" / "ticker_last_success").exists()

@@ -5,6 +5,7 @@ Both ticker loops (single-profile and multiplex) must schedule tick k at
 overruns the interval must re-baseline rather than fire a burst of zero-length waits.
 Behaviour contract per ``cron/AGENTS.md``: loose bounds on a virtual clock, no sleeping.
 """
+import json
 from unittest.mock import patch
 
 import pytest
@@ -48,6 +49,8 @@ def _drive(loop, tmp_path, monkeypatch, *, tick_cost, cycles):
         return 0
 
     (tmp_path / "cron").mkdir(exist_ok=True)
+    (tmp_path / "cron" / "jobs.json").write_text(json.dumps({"jobs": [
+        {"id": "seed", "name": "seed", "enabled": True, "state": "scheduled"}]}), encoding="utf-8")
     profile_homes = None if loop == "single" else [("p1", tmp_path)]
     with patch.object(provider, "recover_interrupted", return_value=0), \
          patch("cron.scheduler.tick", side_effect=fake_tick), \

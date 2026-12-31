@@ -76,6 +76,10 @@ def test_multiplex_ticker_profile_gate_skips_rejected_profile(tmp_path):
     orphan = tmp_path / "orphan"
     for home in (own_gateway, orphan):
         (home / "cron").mkdir(parents=True)
+        # A runnable job: the ticker skips job-less profiles (#180911).
+        (home / "cron" / "jobs.json").write_text(
+            '{"jobs": [{"id": "seed", "name": "seed", "enabled": true, "state": "scheduled"}]}',
+            encoding="utf-8")
 
     stop = threading.Event()
     ticked: list[str] = []

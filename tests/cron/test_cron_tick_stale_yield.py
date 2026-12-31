@@ -196,8 +196,12 @@ class TestYieldedTickIsAFailedTick:
         # (_existing_profile_homes, #47368) — use real directories.
         home_a = str(tmp_path / "home-a")
         home_b = str(tmp_path / "home-b")
-        (tmp_path / "home-a").mkdir()
-        (tmp_path / "home-b").mkdir()
+        for name in ("home-a", "home-b"):
+            (tmp_path / name / "cron").mkdir(parents=True)
+            # A runnable job: the ticker skips job-less profiles (#180911).
+            (tmp_path / name / "cron" / "jobs.json").write_text(
+                '{"jobs": [{"id": "seed", "name": "seed", "enabled": true, "state": "scheduled"}]}',
+                encoding="utf-8")
         ticked: list[str] = []
         per_home_beats: dict[str, list[bool]] = {home_a: [], home_b: []}
         per_home_errors: dict[str, list[str]] = {home_a: [], home_b: []}

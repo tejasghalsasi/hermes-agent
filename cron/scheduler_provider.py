@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import inspect
+import json
 import logging
 import threading
 import time
@@ -63,6 +64,66 @@ def _guarded_store_write(action, description, *args, **kwargs):
         action(*args, **kwargs)
     except BaseException as e:
         logger.warning("Cron %s write failed: %s", description, e, exc_info=True)
+
+
+def _jobs_file_has_runnable_job(jobs_file: Path) -> bool:
+    """Whether ``jobs_file`` holds a job the ticker could still fire or sweep (#180911).
+
+    Missing store -> False. Unreadable / corrupt / unknown shapes -> True, so the tick runs and
+    reports or repairs the store instead of silently skipping it.
+    """
+    try:
+        raw = jobs_file.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return True
+    raw_jobs = data.get("jobs") if isinstance(data, dict) else data
+    if not isinstance(raw_jobs, list):
+        return True
+    from cron.jobs import is_job_runnable
+    for job in raw_jobs:
+        if isinstance(job, dict) and is_job_runnable(job):
+            return True
+    return False
+
+
+def _profile_cron_has_work(home, work_cache: dict) -> bool:
+    """Cheap per-cycle gate: does *home*'s cron store have anything this tick could act on (#180911)?
+
+    True when ``cron/jobs.json`` holds a runnable job, or the tick's housekeeping has pending state
+    (fire-admission journals, the legacy Bot Chat queue). An idle profile — one with no jobs —
+    stays untouched: no tick lock, no due scan, no heartbeat write. The jobs.json stamp
+    ``(mtime_ns, size, ino)`` is cached so the steady state costs one stat per profile per cycle;
+    any write to the store (job added, edited, paused, removed) changes the stamp and is re-read in
+    the same cycle it lands.
+    """
+    from cron.jobs import _jobs_file_stamp
+
+    cron_dir = Path(home).expanduser().resolve() / "cron"
+    jobs_file = cron_dir / "jobs.json"
+    key = str(cron_dir)
+    stamp = _jobs_file_stamp(jobs_file)
+    cached = work_cache.get(key)
+    if cached is not None and cached[0] == stamp:
+        has_work = cached[1]
+    else:
+        has_work = _jobs_file_has_runnable_job(jobs_file)
+        work_cache[key] = (stamp, has_work)
+    if has_work:
+        return True
+    for pending in ("admissions", "bot_chat_pending"):
+        pending_dir = cron_dir / pending
+        try:
+            if pending_dir.is_dir() and any(pending_dir.iterdir()):
+                return True
+        except OSError:
+            return True
+    return False
 
 
 def _profile_entry(entry) -> tuple:
@@ -665,6 +726,22 @@ class InProcessCronScheduler(CronScheduler):
 
         initial_homes = _existing_profile_homes(profile_homes)
         register_ticked_homes([_profile_entry(entry)[1] for entry in initial_homes])
+        # #180911: an idle profile (no runnable job, nothing pending) is neither ticked nor
+        # heartbeated; the gate is one stat per profile per cycle (see _profile_cron_has_work).
+        # The launch profile always ticks: its heartbeat is the process-wide cron liveness signal.
+        work_cache: dict = {}
+        launch_home = ""
+        try:
+            from hermes_constants import get_process_hermes_home
+            launch_home = str(get_process_hermes_home().resolve())
+        except (ImportError, OSError):
+            launch_home = ""
+
+        def profile_has_work(home) -> bool:
+            if launch_home and str(Path(home).expanduser().resolve()) == launch_home:
+                return True
+            return _profile_cron_has_work(home, work_cache)
+
         logger.info(
             "Multiplex cron scheduler started for %d profile(s): %s%s",
             len(initial_homes),
@@ -677,12 +754,15 @@ class InProcessCronScheduler(CronScheduler):
                 profile_name, adapters=adapters, default_profile=default_profile,
                 profile_adapters=profile_adapters, profile_bot_platforms=profile_bot_platforms)
 
-        def tick_profiles(cycle_homes, profile_errors) -> BaseException | None:
+        def tick_profiles(cycle_homes, profile_errors, skipped) -> BaseException | None:
             """Tick served profiles against the same primary route snapshot (#138105)."""
             cycle_exc: BaseException | None = None
             with primary_routes_pass():
                 for _pname, home in cycle_homes:
                     try:
+                        if not profile_has_work(home):
+                            skipped.add(str(home))
+                            continue
                         with _profile_cron_scope(home):
                             note_dispatching()
                             cron_tick(
@@ -706,6 +786,8 @@ class InProcessCronScheduler(CronScheduler):
         # cron workspace via the heartbeat below (#47368).
         for entry in initial_homes:
             _, home = _profile_entry(entry)
+            if not profile_has_work(home):
+                continue
             try:
                 with _profile_cron_scope(home):
                     recovered = self.recover_interrupted()
@@ -729,6 +811,7 @@ class InProcessCronScheduler(CronScheduler):
             # Worst failure this cycle (fd exhaustion wins); backoff applied once per cycle.
             # See #87644.
             _cycle_exc: BaseException | None = None
+            skipped_homes: set[str] = set()
             # Enumeration and gating run on the ticker thread; a raising gate callable must
             # fail THIS cycle (logged, no heartbeats, NO ticks), not end the thread (#111010).
             # Publish the list only once the gate has filtered it: a partial assignment would
@@ -752,7 +835,7 @@ class InProcessCronScheduler(CronScheduler):
                     logger.debug("Cron dispatch paused while gateway drains existing work")
                     note_held_profiles(cycle_homes)
                 else:
-                    _cycle_exc = tick_profiles(cycle_homes, _profile_errors)
+                    _cycle_exc = tick_profiles(cycle_homes, _profile_errors, skipped_homes)
                     ok = not _profile_errors
                     if _cycle_exc is not None:
                         consecutive_failures = _note_tick_failure(_cycle_exc, consecutive_failures)
@@ -763,6 +846,8 @@ class InProcessCronScheduler(CronScheduler):
                 consecutive_failures = _note_tick_failure(e, consecutive_failures)
             # Completed cycle: each profile's own outcome; aborted cycle: all beats unsuccessful.
             for _, home in cycle_homes:
+                if str(home) in skipped_homes:
+                    continue  # idle profile: no tick, no stamp (#180911)
                 with _profile_cron_scope(home):
                     _home_ok = _tick_error is None and str(home) not in _profile_errors
                     _guarded_store_write(
