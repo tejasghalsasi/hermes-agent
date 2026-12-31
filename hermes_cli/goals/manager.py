@@ -729,6 +729,9 @@ def _acquire_session_db(home: str):
     """A handle on ``home``'s process-shared store, the one writer per profile every handle shares (a
     second writer beside the gateway's carries its own close-time checkpoint, the #90837 corruption
     shape). The store opens here, on the calling thread, so an unopenable store raises here."""
+    import home_retirement
+    if home_retirement.is_retired(home):
+        raise RuntimeError(f"store for retired profile home {home} is closed")  # no stale reopen (#180911)
     from persistence_assembly import open_persistence, profile_scope
     return open_persistence(profile_scope(home=Path(home)), eager=True)
 

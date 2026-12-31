@@ -30,11 +30,14 @@ _stores: list[tuple[Any, Optional[ContextManager], Optional[Callable[[Any], obje
 _handlers: list[Callable[[str], None]] = []
 _users: list[Callable[[str], bool]] = []
 _agents: weakref.WeakKeyDictionary[Any, str] = weakref.WeakKeyDictionary()
-_lock = threading.Lock()  # _agents, _pending and _releasing
+_lock = threading.Lock()  # _agents, _pending, _retired and _releasing
 _releasing: dict[str, threading.Lock] = {}  # per home: a plugin that hangs while it unloads holds up its own home only
 # home key -> (every spelling its keys may use, releases still to do). The second release takes what a request that
 # was already under way put back after the first.
 _pending: dict[str, tuple[frozenset[str], int]] = {}
+# Homes retired here and not renewed (served again) since: a home whose stores this process closed
+# and must not reopen from a stale cache until ``renew`` (#180911).
+_retired: set[str] = set()
 _RELEASES = 2
 
 
@@ -87,6 +90,7 @@ def retire(home: str | Path) -> None:
         return
     names = frozenset(os.path.normcase(name) for name in (key, str(home), str(Path(home).absolute())))
     with _lock:
+        _retired.add(key)
         _pending[key] = (names, _RELEASES)
 
 
@@ -95,6 +99,7 @@ def release_idle(keep: Collection[str | Path] = ()) -> int:
     on an event loop."""
     served = {hermes_home_key(home) for home in keep}
     with _lock:
+        _retired.difference_update(served)
         for key in served & _pending.keys():
             del _pending[key]
         waiting = list(_pending)
@@ -116,7 +121,17 @@ def release_soon(home: str | Path, wait: float = 1.0) -> bool:
 def renew(home: str | Path) -> None:
     """*home* is about to be served again: whatever is left of its last life goes first, still in use or not (as a
     plugin reload does), so the new agent reads its own files, settings and plugins."""
-    _release(hermes_home_key(home), last=True)
+    key = hermes_home_key(home)
+    with _lock:
+        _retired.discard(key)
+    _release(key, last=True)
+
+
+def is_retired(home: str | Path) -> bool:
+    """*home* was retired here and has not been renewed (served again) since: its stores were closed
+    and caches cleared, so nothing may reopen them from a stale cache."""
+    with _lock:
+        return hermes_home_key(home) in _retired
 
 
 def _release(key: str, *, last: bool = False) -> bool:
