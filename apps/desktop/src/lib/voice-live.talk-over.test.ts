@@ -90,7 +90,11 @@ function rig() {
   const getUserMedia = async ({ audio }: { audio: MediaTrackConstraints }) => {
     const track = {
       enabled: true,
-      getSettings: () => ({ echoCancellation: audio.echoCancellation }),
+      getSettings: () => ({
+        autoGainControl: audio.autoGainControl,
+        echoCancellation: audio.echoCancellation,
+        noiseSuppression: audio.noiseSuppression
+      }),
       stop: () => undefined
     }
 
@@ -152,6 +156,17 @@ afterEach(() => {
 })
 
 describe('GPT-Live talk-over', () => {
+  it('warns at call start with the capture settings the platform granted', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const { session } = await playingCall(0)
+    const lines = warn.mock.calls.map(([line]) => String(line)).filter(line => line.startsWith('[voice-capture] '))
+
+    expect(lines).toEqual([
+      '[voice-capture] echoCancellation=true autoGainControl=true noiseSuppression=true sampleRate=unknown'
+    ])
+    session.close()
+  })
+
   it('ignores local talk-over while barge-in is disabled and starts counting fresh when re-enabled', async () => {
     const { session, step } = await playingCall(0)
 

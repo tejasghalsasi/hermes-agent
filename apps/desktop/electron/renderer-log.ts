@@ -42,8 +42,10 @@ interface WindowLike {
 let didReportConsoleMessageSignatureDrift = false
 
 /** Warnings that reach desktop.log: Bot Chat wake, and Voice Chat's per-turn
- *  latency line and spoken-reply failures (lib/voice-timing.ts, lib/voice-speech-failure.ts). */
-const DIAGNOSTIC_WARNING_PREFIXES = ['[bot-wake] ', '[voice-timing] ', '[voice-tts] ']
+ *  latency line, spoken-reply failures and the capture settings its call was
+ *  granted (lib/voice-timing.ts, lib/voice-speech-failure.ts,
+ *  lib/voice-capture-settings.ts). */
+const DIAGNOSTIC_WARNING_PREFIXES = ['[bot-wake] ', '[voice-capture] ', '[voice-timing] ', '[voice-tts] ']
 
 function isConsoleMessageDetails(value: unknown): value is ConsoleMessageDetails {
   if (typeof value !== 'object' || value === null) {

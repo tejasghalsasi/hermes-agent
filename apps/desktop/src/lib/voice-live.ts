@@ -9,6 +9,7 @@ import {
   resolveOwnerNow
 } from '@/api/client'
 import { hermesApi } from '@/hermes'
+import { formatVoiceCaptureSettings, readVoiceCaptureSettings } from '@/lib/voice-capture-settings'
 import { openVoiceMicrophone } from '@/lib/voice-input-device'
 import { LiveCommentaryQueue } from '@/lib/voice-live-commentary'
 import { LiveUtteranceHold } from '@/lib/voice-live-utterance-hold'
@@ -713,6 +714,9 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     }
 
     this.microphone = microphone
+    // The call asked for echoCancellation; only the granted settings say whether the platform
+    // applied it (voice-capture-settings.ts). One warn line per call, kept in desktop.log.
+    console.warn(`[voice-capture] ${formatVoiceCaptureSettings(readVoiceCaptureSettings(microphone))}`)
     this.handlers.onMicStream?.(microphone)
     const tapIO = {
       muted: () => this.micMuted,
