@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { previewConsoleState } from '@/app/chat/right-rail/preview-console-store'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -787,6 +788,45 @@ describe('preview session scoping (#73890)', () => {
     closeAgentPreview('sess-a', ['/work/same.html'])
 
     expect($previewTabs.get().map(tab => tab.sessionId)).toEqual(['sess-b'])
+  })
+
+  it('forgets the console of a Browser tab the agent closes', async () => {
+    $selectedStoredSessionId.set('sess-a')
+    const ids: string[] = []
+
+    for (let i = 0; i < 25; i++) {
+      const url = `https://example.org/${i}`
+
+      openUrlInNewBrowserTab(url, 'example')
+      const id = $previewTabs.get().find(tab => tab.target.url === url)!.id
+
+      ids.push(id)
+      previewConsoleState(id).append({ level: 1, message: 'test' })
+      await closeAgentPreview('sess-a', [])
+      expect($previewTabs.get().some(tab => tab.id === id)).toBe(false)
+    }
+
+    expect(new Set(ids).size).toBe(25)
+    expect(ids.filter(id => previewConsoleState(id).$logs.get().length)).toEqual([])
+  })
+
+  it('keeps the console of a pinned tab the agent close leaves open', async () => {
+    $selectedStoredSessionId.set('sess-a')
+    openUrlInNewBrowserTab('https://pinned.example', 'pinned')
+    const pinned = $previewTabs.get()[0]!.id
+
+    setPreviewTabPinned(pinned, true)
+    previewConsoleState(pinned).append({ level: 1, message: 'kept' })
+
+    openUrlInNewBrowserTab('https://own.example', 'own')
+    const own = $previewTabs.get().find(tab => tab.target.url === 'https://own.example')!.id
+
+    previewConsoleState(own).append({ level: 1, message: 'dropped' })
+    await closeAgentPreview('sess-a', [])
+
+    expect($previewTabs.get().map(tab => tab.id)).toEqual([pinned])
+    expect(previewConsoleState(pinned).$logs.get()).toHaveLength(1)
+    expect(previewConsoleState(own).$logs.get()).toHaveLength(0)
   })
 
   it('keeps a conversation tabs visible across a compression tip rotation', () => {

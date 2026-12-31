@@ -1,6 +1,7 @@
 import { pathToFileUrl, randomUuid } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
+import { forgetPreviewConsole } from '@/app/chat/right-rail/preview-console-store'
 import { togglePaneReveal, withoutPaneOverlays } from '@/components/pane-shell'
 import { $shownOverlayPane } from '@/components/pane-shell/narrow-overlay-state'
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
@@ -1710,6 +1711,7 @@ function closeBackgroundTab(tabId: string) {
 
   if (found) {
     forgetBrowserPage(tabId)
+    forgetPreviewConsole(tabId)
     tabsByProfile.set(found.profile, found.tabs.filter(tab => tab.id !== tabId))
     // A new list: the page kept for that profile ends when it is read again.
     updateTabs(true, () => $previewTabs.set([...$previewTabs.get()]))
@@ -1766,6 +1768,7 @@ function closeRightRailTabs(requested: ReadonlySet<string>, { byAgent = isAgentC
 
   for (const tabId of tabIds) {
     forgetBrowserPage(tabId)
+    forgetPreviewConsole(tabId)
     setPreviewDraft(tabId, null)
   }
 
