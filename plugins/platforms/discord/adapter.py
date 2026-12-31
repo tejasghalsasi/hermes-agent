@@ -788,6 +788,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         self._slash_commands: bool = self.config.extra.get("slash_commands", True)
         # Bot's last message ID per channel: lets history backfill skip the full channel.history() scan.
         self._last_self_message_id: dict[str, str] = {}
+        # Who each bot message answered (sent message id -> requester id, "" for an out-of-band send
+        # such as a cron brief) and the inbound authors seen, so the history-backfill partition can
+        # tell the requester's own bot turn from a bot post their session never saw (#180973).
+        self._inbound_message_authors: dict[str, str] = {}
+        self._self_message_respondents: dict[str, str] = {}
         # Bot-authored lifecycle/status message IDs that must not bound history after restart.
         self._nonconversational_messages = _DiscordNonConversationalMessageTracker()
         # Last truncated mid-stream preview per (chat_id, message_id): past the 2000 cap every edit
@@ -2561,7 +2566,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 if nonconversational:
                     await self._nonconversational_messages.mark_many(message_ids)
                 elif not _looks_like_nonconversational_history_message(content):
-                    self._last_self_message_id[_target_id] = message_ids[-1]
+                    self._remember_self_sent(message_ids, _target_id, reply_to)
             # Connection-shaped failure (WS drop / closed session): use the ledger's runtime-retryable
             # marker so the reconnect sweep can replay this final response instead of stranding it until a
             # process restart (#95382 silent partial loss).
@@ -2815,9 +2820,14 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             delivered += 1
             prev_msg = sent
         last_id = continuation_ids[-1] if continuation_ids else message_id
-        # Point the history-backfill fast path at the final visible chunk.
+        # Point the history-backfill fast path at the final visible chunk; continuations keep the
+        # answered requester of the message they extend (#180973).
         if not _looks_like_nonconversational_history_message(content):
+            respondent = getattr(self, "_self_message_respondents", {}).get(str(message_id))
             self._last_self_message_id[str(channel.id)] = last_id
+            if respondent is not None:
+                for mid in continuation_ids:
+                    self._self_message_respondents[mid] = respondent
         logger.debug(
             "[%s] Overflow split delivered %d chunks; last_id=%s", self.name, delivered, last_id,
         )
@@ -4486,6 +4496,69 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         except (ValueError, TypeError):
             return 50
 
+    def _remember_inbound_author(self, message: Any) -> None:
+        """Remember who wrote an inbound message, so a reply send can record whom it answered (#180973)."""
+        mid = str(getattr(message, "id", "") or "")
+        author_id = str(getattr(getattr(message, "author", None), "id", "") or "")
+        if not mid or not author_id:
+            return
+        authors = getattr(self, "_inbound_message_authors", None)
+        if authors is None:
+            authors = self._inbound_message_authors = {}
+        authors[mid] = author_id
+        if len(authors) > 1024:
+            authors.pop(next(iter(authors)))
+
+    def _remember_self_sent(self, message_ids: Any, target_id: str, reply_to: Optional[str]) -> None:
+        """Point the backfill fast path at the bot's last sent message and record whom it answered.
+
+        ``reply_to`` is the inbound message the send answers (None for an out-of-band send such as a
+        cron brief, recorded as ""); an anchor whose author was never seen is left unknown (the
+        cold-start boundary rule then applies).
+        """
+        ids = [str(mid) for mid in (message_ids or []) if mid]
+        if not ids:
+            return
+        self._last_self_message_id[target_id] = ids[-1]
+        if reply_to:
+            respondent = getattr(self, "_inbound_message_authors", {}).get(str(reply_to))
+            if respondent is None:
+                return
+        else:
+            respondent = ""
+        respondents = getattr(self, "_self_message_respondents", None)
+        if respondents is None:
+            respondents = self._self_message_respondents = {}
+        for mid in ids:
+            respondents[mid] = respondent
+        while len(respondents) > 1024:
+            respondents.pop(next(iter(respondents)))
+
+    def _sessions_isolated_per_user(self, *, is_thread: bool) -> bool:
+        """Whether the gateway keeps one session per participant here (gateway.session.build_session_key)."""
+        extra = getattr(getattr(self, "config", None), "extra", None)
+        extra = extra if isinstance(extra, dict) else {}
+        raw = extra.get("thread_sessions_per_user", False) if is_thread else extra.get("group_sessions_per_user", True)
+        if isinstance(raw, bool):
+            return raw
+        return str(raw).strip().lower() not in {"false", "0", "no", "off"}
+
+    def _self_message_is_boundary(self, message_id: Any, requester_id: str, *, is_thread: bool) -> bool:
+        """Whether a bot message ends the requester's backfill window (#180973).
+
+        Shared sessions hold every bot message, so any of them is the partition point (the old rule).
+        A per-user session holds only the bot messages sent in answer to that user: a cron brief
+        posted flat, or a reply to another participant, is channel context the session never saw, so
+        the scan continues past it. A message with no recorded respondent (sent before this process
+        tracked them) keeps the old cold-start boundary.
+        """
+        if not self._sessions_isolated_per_user(is_thread=is_thread):
+            return True
+        respondent = getattr(self, "_self_message_respondents", {}).get(str(message_id))
+        if respondent is None:
+            return True
+        return respondent == requester_id
+
     async def _fetch_channel_context(
         self, channel: Any, before: DiscordMessage, reply_target: Optional[Any] = None,
     ) -> str:
@@ -4497,16 +4570,19 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             return ""
         allow_bots_raw = self._get_allow_bots()
         include_other_bots = allow_bots_raw != "none"
-        # Narrow via cached last-self-message id (`after`) only if it predates the trigger; miss => full scan.
+        is_thread_channel = isinstance(channel, discord.Thread)
+        requester_id = str(getattr(getattr(before, "author", None), "id", "") or "")
+        # Narrow via cached last-self-message id (`after`) only if it predates the trigger AND ended
+        # this requester's session (see _self_message_is_boundary); miss => full scan.
         channel_id = str(getattr(channel, "id", ""))
         _cached_id = self._last_self_message_id.get(channel_id)
         _after_obj = None
         try:
-            if _cached_id and int(_cached_id) < int(before.id):
+            if (_cached_id and int(_cached_id) < int(before.id)
+                    and self._self_message_is_boundary(_cached_id, requester_id, is_thread=is_thread_channel)):
                 _after_obj = discord.Object(id=int(_cached_id))
         except (ValueError, TypeError):
             pass  # Malformed cache entry — fall back to cold-start scan
-        is_thread_channel = isinstance(channel, discord.Thread)
         has_unverified = False
         try:
             def _keep(msg, starter: bool = False) -> Optional[str]:
@@ -4570,8 +4646,13 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     or _looks_like_nonconversational_history_message(_content)
                 ):
                     continue
-                # Partition point: our own conversational message (needed for cold start).
-                if msg.author == self._client.user:
+                # Partition point: the bot message that ended THIS requester's session (the cold-start
+                # boundary when unknown). A bot post from outside it — a cron brief posted flat, or a
+                # reply to another participant under per-user sessions — is context the session never
+                # saw: keep it and scan on (#180973).
+                if (msg.author == self._client.user
+                        and self._self_message_is_boundary(getattr(msg, "id", ""), requester_id,
+                                                           is_thread=is_thread_channel)):
                     warm = True
                     break
                 line = _keep(msg)
@@ -5411,6 +5492,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         self, message: DiscordMessage, role_authorized: bool = False, *, recovered: bool = False,
     ) -> bool:
         """Handle one Discord message and report whether it reached dispatch."""
+        self._remember_inbound_author(message)
         # Server channels (not DMs) require @mention unless free-response or an already-joined thread.
         #
         # Config (discord.* in config.yaml or DISCORD_* env vars):
@@ -5564,17 +5646,18 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             self._collect_attachment_media, message, forwarded_files, quoted_files, others_files)
         event_text, media_text_inlined = inline_document_text(normalized_content, pending_text_injection, media_text_inlined)
         # ── History backfill ─────────────────────────────────────────
-        # With require_mention, messages between bot turns never reach the transcript; fetch
-        # history after the bot's last message (cold start: last N, stop at first self-message)
-        # and prepend it. DMs skipped (every DM triggers the bot); in-flight arrivals not captured.
+        # Per-user sessions miss other participants' turns and the bot's own out-of-band posts
+        # (flat cron briefs, replies to another user): backfill covers mention-gated channels,
+        # threads, replies, and free-response channels (where a plain message was assumed to have
+        # no gap). Fetch recent history after the bot's last boundary message (cold start: last N,
+        # stop at the first boundary self-message) and prepend it. DMs skipped (every DM triggers
+        # the bot); a fresh auto-thread has nothing; in-flight arrivals not captured.
         _channel_context = None
         _is_dm = isinstance(message.channel, discord.DMChannel)
         if not _is_dm and self._discord_history_backfill():
-            # Backfill on a gap: mention-gated channels, any thread (processing/restart gaps), any
-            # reply (hydrate context around the referenced message). DMs/fresh auto-threads: nothing.
             _has_mention_gap = require_mention and not is_free_channel and not in_bot_thread
             _is_reply = _msg_text.is_reply(message)
-            if (_has_mention_gap or is_thread or _is_reply) and auto_threaded_channel is None:
+            if (_has_mention_gap or is_free_channel or is_thread or _is_reply) and auto_threaded_channel is None:
                 _backfill_text = await self._fetch_channel_context(
                     message.channel, before=message,
                     reply_target=self._reply_target(message.reference) if _is_reply else None,

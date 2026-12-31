@@ -551,9 +551,10 @@ Behavior by surface:
 - **Threads**: backfill scans the thread only — Discord's `channel.history()` on a thread returns only that thread's messages, not the parent channel. This is the right scope because threads are usually self-contained conversations. On the first scan of a thread opened from a channel message (the bot has not spoken in it yet), the message the thread was opened from is added at the top, marked `(thread starter)`, since it lives in the parent channel.
 - **Forwards and embeds**: a forwarded message is read from its forwarded copy; a message whose only content is an embed (bot alerts, CI notices) is read from the embed's title, description, fields and footer. The same applies to the message you reply to, so replying to a forward or an alert quotes its text. Text that came from a forward or an alert never runs as a command.
 - **DMs**: skipped. Every DM message triggers the bot, so the session transcript is already complete — there's no mention gap to fill.
-- **Free-response channels** and **bot's own auto-created threads**: skipped for the same reason — no mention gating means no gap.
+- **Free-response channels**: backfill still runs for a plain message. Per-user sessions (`group_sessions_per_user: true`, the default) miss the bot's posts to other participants and out-of-band posts such as a flat cron brief, so the same scan runs there too.
+- **Bot's own auto-created threads**: skipped — the message that created the thread is its first turn, so there is nothing earlier to fill.
 
-Per-user sessions (`group_sessions_per_user: true`, the default) also benefit: a user's session is missing the context posted by other channel participants and the user's own messages from before they tagged the bot. Backfill fills both gaps.
+Per-user sessions (`group_sessions_per_user: true`, the default) also benefit: a user's session is missing the context posted by other channel participants and the user's own messages from before they tagged the bot. Backfill fills both gaps. In per-user sessions the scan stops at the bot's last message sent in answer to *that* user; a bot post answering someone else, or a cron brief posted flat into the channel, is context the session never saw and stays in the block instead of ending the scan. Shared sessions (`group_sessions_per_user: false`) keep every bot message as the boundary.
 
 ```yaml
 discord:
@@ -573,7 +574,7 @@ discord:
 
 **Type:** integer — **Default:** `50`
 
-Maximum number of messages to scan backwards when recovering channel context. In practice the scan usually stops much earlier — at the bot's own last message in the channel, which is the natural boundary between turns. This limit is a safety cap for cold starts and long gaps where no prior bot message exists in recent history.
+Maximum number of messages to scan backwards when recovering channel context. In practice the scan usually stops much earlier — at the bot's own last message that ended the requester's session (its reply to that user; in a shared session any of its messages), which is the natural boundary between turns. This limit is a safety cap for cold starts and long gaps where no prior bot message exists in recent history.
 
 ```yaml
 discord:

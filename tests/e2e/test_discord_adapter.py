@@ -10,8 +10,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+import plugins.platforms.discord.adapter as discord_platform
+from plugins.platforms.discord.adapter import DiscordAdapter
 from tests.e2e.conftest import (
     BOT_USER_ID,
+    CHANNEL_ID,
     get_response_text,
     make_discord_message,
     make_fake_dm_channel,
@@ -155,3 +158,158 @@ class TestRepliedToMediaDispatch:
         assert event.media_urls == [cached_path]
         assert event.media_types == ["image/png"]
         assert event.message_type.value == "photo"
+
+
+# ── History backfill: bot posts from outside the requester's session (#180973) ──────────────
+
+
+def _author(user_id: int, name: str, *, bot: bool = False):
+    return SimpleNamespace(id=user_id, name=name, display_name=name, bot=bot)
+
+
+def _history_message(*, author, content: str, msg_id: int):
+    return SimpleNamespace(id=msg_id, author=author, content=content, attachments=[],
+                           type=discord_platform.discord.MessageType.default)
+
+
+class _HistoryChannel:
+    """A text channel whose ``history()`` serves a fixed message list over the adapter's window."""
+
+    def __init__(self, messages, *, channel_id: int = CHANNEL_ID, next_message_ids=()):
+        self.id = channel_id
+        self.name = "general"
+        self.guild = SimpleNamespace(id=44444, name="Test Server")
+        self.topic = None
+        self.type = 0
+        self._messages = list(messages)
+        self._next_ids = list(next_message_ids)
+        self.sent = []
+
+    async def send(self, content=None, reference=None, **_kwargs):
+        message = SimpleNamespace(id=self._next_ids.pop(0), content=content, reference=reference)
+        self.sent.append(message)
+        return message
+
+    def history(self, *, limit, before, after=None, oldest_first=None):
+        before_id = int(getattr(before, "id", before))
+        after_id = int(getattr(after, "id", after)) if after is not None else None
+        if oldest_first is None:
+            oldest_first = after is not None
+        rows = [m for m in self._messages
+                if int(m.id) < before_id and (after_id is None or int(m.id) > after_id)]
+        rows.sort(key=lambda m: int(m.id), reverse=not oldest_first)
+
+        async def _iter():
+            for row in rows[:limit]:
+                yield row
+
+        return _iter()
+
+
+def _wire_channel(discord_adapter, bot_user, channel):
+    discord_adapter._client = SimpleNamespace(
+        user=bot_user,
+        get_channel=lambda channel_id: channel if int(channel_id) == channel.id else None,
+        fetch_channel=AsyncMock(return_value=channel),
+    )
+    discord_adapter._text_batch_delay_seconds = 0
+    return channel
+
+
+class TestBackfillOutOfBandBotMessages:
+    @pytest.fixture(autouse=True)
+    def _clean_discord_env(self, monkeypatch):
+        """Pin the backfill env: later gateway test modules can leave DISCORD_* flags behind."""
+        for var in ("DISCORD_REQUIRE_MENTION", "DISCORD_FREE_RESPONSE_CHANNELS", "DISCORD_FREE_RESPONSE_AUTO_THREAD",
+                    "DISCORD_AUTO_THREAD", "DISCORD_HISTORY_BACKFILL", "DISCORD_ALLOW_BOTS", "DISCORD_NO_THREAD_CHANNELS"):
+            monkeypatch.delenv(var, raising=False)
+
+    async def test_free_response_plain_message_runs_backfill(self, discord_adapter, bot_user):
+        """A plain message in free_response_channels still gets recent channel context (#180973)."""
+        alice = _author(11111, "Alice")
+        channel = _wire_channel(discord_adapter, bot_user, _HistoryChannel(
+            [_history_message(author=alice, content="earlier channel note", msg_id=100)]))
+        discord_adapter.config.extra["free_response_channels"] = str(CHANNEL_ID)
+        discord_adapter.config.extra["history_backfill"] = True
+        discord_adapter.handle_message = AsyncMock()
+
+        msg = make_discord_message(content="plain follow-up without a mention", channel=channel, author=alice,
+                                   message_id=1000, mentions=[])
+        assert await discord_adapter._handle_message(msg) is True
+
+        event = discord_adapter.handle_message.await_args.args[0]
+        assert event.channel_context and "[Alice] earlier channel note" in event.channel_context
+
+    async def test_bot_reply_to_another_user_does_not_end_the_backfill(self, discord_adapter, bot_user):
+        """Per-user sessions: the bot's answer to Alice is context Bob's session never saw (#180973)."""
+        alice, bob = _author(11111, "Alice"), _author(22222, "Bob")
+        channel = _wire_channel(discord_adapter, bot_user, _HistoryChannel(
+            [
+                _history_message(author=bot_user, content="older bot answer", msg_id=300),
+                _history_message(author=alice, content="Alice's question", msg_id=400),
+                _history_message(author=bot_user, content="Answer for Alice", msg_id=500),
+            ],
+            next_message_ids=[500],
+        ))
+        discord_adapter.config.extra["auto_thread"] = False
+        discord_adapter.handle_message = AsyncMock()
+        alice_question = make_discord_message(content=f"<@{BOT_USER_ID}> question", channel=channel, author=alice,
+                                              message_id=400, mentions=[bot_user])
+        await discord_adapter._handle_message(alice_question)
+
+        sent = await DiscordAdapter.send(discord_adapter, chat_id=str(CHANNEL_ID), content="Answer for Alice",
+                                         reply_to="400")
+        assert sent.success
+        assert discord_adapter._last_self_message_id[str(CHANNEL_ID)] == "500"
+
+        follow_up = make_discord_message(content="Bob's follow-up", channel=channel, author=bob, message_id=600)
+        context = await discord_adapter._fetch_channel_context(channel, before=follow_up)
+        assert "[HermesBot [bot]] Answer for Alice" in context
+        assert "[Alice] Alice's question" in context
+        assert "older bot answer" not in context  # the unknown older bot message is still a boundary
+
+    async def test_a_flat_cron_brief_is_not_a_backfill_boundary(self, discord_adapter, bot_user):
+        """A flat out-of-band bot post (cron brief, no reply anchor) stays in the backfill window (#180973)."""
+        alice = _author(11111, "Alice")
+        channel = _wire_channel(discord_adapter, bot_user, _HistoryChannel(
+            [
+                _history_message(author=bot_user, content="older bot answer", msg_id=300),
+                _history_message(author=alice, content="Topic A discussion", msg_id=800),
+                _history_message(author=bot_user, content="Cron brief: draft the Acme email", msg_id=900),
+            ],
+            next_message_ids=[900],
+        ))
+        discord_adapter.config.extra["auto_thread"] = False
+        result = await DiscordAdapter.send(discord_adapter, chat_id=str(CHANNEL_ID),
+                                           content="Cron brief: draft the Acme email")
+        assert result.success
+        assert discord_adapter._last_self_message_id[str(CHANNEL_ID)] == "900"
+
+        follow_up = make_discord_message(content="Yes, draft the email", channel=channel, author=alice,
+                                         message_id=1000)
+        context = await discord_adapter._fetch_channel_context(channel, before=follow_up)
+        assert "Cron brief: draft the Acme email" in context
+        assert "[Alice] Topic A discussion" in context
+
+    async def test_shared_sessions_keep_the_bot_message_as_the_boundary(self, discord_adapter, bot_user):
+        """group_sessions_per_user: false — the shared transcript holds every bot message, so the old rule."""
+        alice, bob = _author(11111, "Alice"), _author(22222, "Bob")
+        channel = _wire_channel(discord_adapter, bot_user, _HistoryChannel(
+            [
+                _history_message(author=bot_user, content="older bot answer", msg_id=300),
+                _history_message(author=bot_user, content="Answer for Alice", msg_id=500),
+            ],
+            next_message_ids=[500],
+        ))
+        discord_adapter.config.extra["group_sessions_per_user"] = False
+        discord_adapter.config.extra["auto_thread"] = False
+        discord_adapter.handle_message = AsyncMock()
+        alice_question = make_discord_message(content=f"<@{BOT_USER_ID}> question", channel=channel, author=alice,
+                                              message_id=400, mentions=[bot_user])
+        await discord_adapter._handle_message(alice_question)
+        await DiscordAdapter.send(discord_adapter, chat_id=str(CHANNEL_ID), content="Answer for Alice",
+                                  reply_to="400")
+
+        follow_up = make_discord_message(content="Bob's follow-up", channel=channel, author=bob, message_id=600)
+        context = await discord_adapter._fetch_channel_context(channel, before=follow_up)
+        assert context == ""  # nothing after the bot's last message: the shared boundary holds
