@@ -478,8 +478,9 @@ def _watched_store(root: Path) -> Path | None:
                 return store_location(known[1])
     scope = profile_scope(home=root)
     if st.st_ino:  # 0: the filesystem reports no file id
-        if len(_watched_scopes) >= _RESOLVED_PATHS_MAX:
-            _watched_scopes.clear()
+        limit = _resolved_paths_bound()
+        if len(_watched_scopes) >= limit:
+            _evict_oldest(_watched_scopes, limit)
         _watched_scopes[key] = (identity, scope)
     return store_location(scope)
 
@@ -578,6 +579,24 @@ _resolved_paths_cache: dict[str, Path] = {}
 _watched_homes_cache: tuple[tuple, dict[str, Path]] | None = None
 
 
+def _resolved_paths_bound() -> int:
+    """Entry bound for ``_resolved_paths_cache`` and ``_watched_scopes``, sized from the served set.
+
+    A tick resolves one home path and one store path per served profile (``_watched_profile_homes``
+    and ``_groups_sig``), so the live key set is about 2 x the served homes. A fixed 256-entry dict
+    cleared wholesale the moment it filled: past 128 profiles every tick missed every key and
+    re-resolved all of them (#180911). Four entries per served home cover both spellings and the
+    store path; the single-profile floor stays.
+    """
+    return max(_RESOLVED_PATHS_MAX, 4 * (len(_served_profile_homes) + 1))
+
+
+def _evict_oldest(cache: dict, limit: int) -> None:
+    """Drop the oldest quarter of *cache* so a bounded dict never clears wholesale and re-misses every key."""
+    for stale in list(cache)[: max(1, limit // 4)]:
+        cache.pop(stale, None)
+
+
 def _resolve_path_cached(path: Path) -> Path:
     """Resolve *path* once per raw path string (bounded cache). Profile homes and SQLite store
     paths are stable across 0.5 s watcher ticks; uncached ``Path.resolve()`` accounted for ~14%
@@ -587,8 +606,9 @@ def _resolve_path_cached(path: Path) -> Path:
     if cached is not None:
         return cached
     resolved = path.resolve()
-    if len(_resolved_paths_cache) >= _RESOLVED_PATHS_MAX:
-        _resolved_paths_cache.clear()
+    limit = _resolved_paths_bound()
+    if len(_resolved_paths_cache) >= limit:
+        _evict_oldest(_resolved_paths_cache, limit)
     _resolved_paths_cache[key] = resolved
     return resolved
 

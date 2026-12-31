@@ -289,3 +289,47 @@ def test_watched_profile_homes_reuses_resolved_paths_across_idle_ticks(isolated_
     updated = server._watched_profile_homes()
     assert extra in updated.values()
     assert resolve_calls > after_first
+
+
+def test_resolved_path_cache_sizes_with_the_served_profile_set(isolated_watcher, monkeypatch, tmp_path):
+    """#180911: 200 served profiles resolve a home path and a store path each, every 0.5 s tick.
+
+    The resolved-path cache used to clear wholesale at a fixed 256 entries, below the ~2 x 200
+    keys one tick touches: every tick missed every key and re-ran ``Path.resolve()`` for all of
+    them. The bound must follow the served set so a large multiplex host holds the whole tick's
+    key set.
+    """
+    _home, _events = isolated_watcher
+    roots = []
+    for i in range(200):
+        home = tmp_path / "profiles" / f"p{i:03d}"
+        home.mkdir(parents=True)
+        roots.append(home)
+    monkeypatch.setattr(server, "_served_profile_homes", set(roots))
+    clock = [0.0]
+    monkeypatch.setattr(server.time, "monotonic", lambda: clock[0])
+
+    resolve_calls = 0
+    real_resolve = Path.resolve
+
+    def counting_resolve(self, *args, **kwargs):
+        nonlocal resolve_calls
+        resolve_calls += 1
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", counting_resolve)
+
+    def tick():
+        clock[0] += 0.5
+        server._broadcast_skin_if_changed()
+        server._broadcast_watched_changes()
+        server._wake_room_drivers()
+
+    tick()  # first pass seeds baselines and fills the caches
+    warm = resolve_calls
+    assert warm > 0
+
+    for _ in range(3):
+        tick()
+    assert resolve_calls == warm
+    assert len(server._resolved_paths_cache) > 256
