@@ -71,3 +71,51 @@ it('keeps macOS Control slot badges in a browser tab', async () => {
 
   expect(window.document.body.textContent).toContain('⌃1')
 })
+
+it('mounts only the rows around the highlighted session and keeps the list geometry', async () => {
+  setPlatform('Linux x86_64')
+  window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+  const { $switcherIndex, $switcherOpen, $switcherSessions } = await import('@/store/session-switcher')
+  const { SessionSwitcher } = await import('./session-switcher')
+
+  const sessions = Array.from({ length: 1000 }, (_, i) => ({ id: `s${i}`, title: `Chat ${i}` }))
+  $switcherSessions.set(sessions as never)
+  $switcherIndex.set(0)
+  $switcherOpen.set(true)
+
+  render(
+    <MemoryRouter>
+      <SessionSwitcher />
+    </MemoryRouter>
+  )
+
+  expect(document.body.querySelectorAll('.row-hover')).toHaveLength(9)
+  expect(document.body.textContent).toContain('Chat 0')
+  expect(document.body.textContent).not.toContain('Chat 500')
+  expect(document.body.querySelector('[data-switcher-spacer="top"]')).toBeNull()
+  expect((document.body.querySelector('[data-switcher-spacer="bottom"]') as HTMLElement).style.height).toBe(
+    `${(1000 - 9) * 23}px`
+  )
+
+  act(() => $switcherIndex.set(500))
+
+  expect(document.body.querySelectorAll('.row-hover')).toHaveLength(17)
+  expect(document.body.textContent).toContain('Chat 500')
+  expect(document.body.textContent).not.toContain('Chat 0')
+  expect((document.body.querySelector('[data-switcher-spacer="top"]') as HTMLElement).style.height).toBe(
+    `${492 * 23}px`
+  )
+  expect((document.body.querySelector('[data-switcher-spacer="bottom"]') as HTMLElement).style.height).toBe(
+    `${(1000 - 509) * 23}px`
+  )
+  expect(Element.prototype.scrollIntoView).toHaveBeenCalled()
+
+  act(() => $switcherIndex.set(999))
+  expect(document.body.querySelectorAll('.row-hover')).toHaveLength(9)
+  expect(document.body.textContent).toContain('Chat 999')
+
+  act(() => $switcherIndex.set(0))
+  expect(document.body.textContent).toContain('Chat 0')
+  expect(document.body.textContent).not.toContain('Chat 999')
+})
