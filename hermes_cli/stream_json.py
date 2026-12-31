@@ -13,6 +13,11 @@ import time
 from typing import Any
 
 _TOOL_OUTPUT_CAP = 5000
+# Model identity fields a committed turn result may carry (see agent/turn_finalizer.py and
+# agent/served_model.py). Copied onto the terminal record only when present and non-empty: the
+# launch argument stays in ``init.model``, so consumers can tell a requested model from the one
+# that actually served the turn (launch-time or runtime fallback, proxy-reported deployment).
+_RESULT_MODEL_FIELDS = ("model", "requested_model", "served_model", "provider")
 
 
 def stream_json_requested(args) -> bool:
@@ -94,6 +99,10 @@ class StreamJsonEmitter:
                               "total": data.get("total_tokens") or 0, "cache_read": data.get("cache_read_tokens") or 0,
                               "cache_write": data.get("cache_write_tokens") or 0},
                    "duration_ms": int((time.time() - self._start) * 1000)}
+        for key in _RESULT_MODEL_FIELDS:
+            value = data.get(key)
+            if isinstance(value, str) and value:
+                payload[key] = value
         if data.get("error"):
             payload["error"] = str(data["error"])
         if data.get("replay_gap"):

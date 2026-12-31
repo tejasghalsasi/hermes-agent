@@ -42,7 +42,7 @@ def test_emitter_event_stream_is_valid_jsonl(capsys):
     assert all("timestamp" in e for e in events)
 
 
-def _run_stream_json_chat(monkeypatch, capsys, run_turn, credentials_ok=True):
+def _run_stream_json_chat(monkeypatch, capsys, run_turn, credentials_ok=True, extra_args=(), receipt_result=None):
     """parser → cmd_chat → gateway transport with a deterministic fake authority peer.
 
     ``run_turn(peer)`` plays the authority: it queues the execution events a turn would publish and
@@ -69,7 +69,8 @@ def _run_stream_json_chat(monkeypatch, capsys, run_turn, credentials_ok=True):
             if method == "session.create":
                 return {"stored_session_id": "session-123", "info": {"model": "test-model"}}
             if method == "prompt.receipt":  # the settled result the exit code is judged from
-                return {"status": "terminal", "result": {"completed": True, "final_response": "hello"}}
+                settled = receipt_result if receipt_result is not None else {"completed": True, "final_response": "hello"}
+                return {"status": "terminal", "result": dict(settled)}
             assert method == "prompt.submit"
             self.emit("message.complete", {**run_turn(self), "admission_id": "adm-1"})
             return {"admission_id": "adm-1"}
@@ -86,7 +87,7 @@ def _run_stream_json_chat(monkeypatch, capsys, run_turn, credentials_ok=True):
     monkeypatch.setattr("hermes_cli.quiet_single_query.continue_quiet_notify_completions", lambda *_a, **_k: None)
 
     parser, _, _ = build_top_level_parser()
-    args = parser.parse_args(["chat", "-q", "hello", "--format", "stream-json"])
+    args = parser.parse_args(["chat", "-q", "hello", "--format", "stream-json", *extra_args])
     with pytest.raises(SystemExit) as exc_info:
         cli_entry.cmd_chat(args)
     return exc_info.value.code, _events(capsys)
@@ -135,3 +136,43 @@ def test_chat_stream_json_rejects_interactive_combinations(monkeypatch, capsys, 
         cli_entry.cmd_chat(parser.parse_args(argv))
     assert exc_info.value.code == 2
     assert message in capsys.readouterr().err
+
+
+def test_emit_result_copies_only_present_model_identity_fields(capsys):
+    """The result record carries the committed model identity, never the endpoint URL or blanks."""
+    emitter = StreamJsonEmitter(model="gpt-6.3-astra", session_id="s-1")
+    emitter.emit_result({"final_response": "ok", "model": "glm-5.4", "requested_model": "",
+                         "served_model": None, "provider": "newapi",
+                         "base_url": "https://relay.example/v1"}, exit_code=0)
+    result = _events(capsys)[-1]
+    assert result["model"] == "glm-5.4" and result["provider"] == "newapi"
+    assert "requested_model" not in result and "served_model" not in result
+    assert "base_url" not in result
+
+
+def test_chat_stream_json_result_names_the_model_that_served_the_run(monkeypatch, capsys):
+    """init.model stays the launch argument; the terminal result says which model served the turn."""
+    receipt = {"completed": True, "final_response": "hello", "model": "glm-5.4",
+               "requested_model": "gpt-6.3-astra", "served_model": "glm-5.4", "provider": "newapi"}
+    code, events = _run_stream_json_chat(monkeypatch, capsys, _ok_turn,
+                                         extra_args=("-m", "gpt-6.3-astra"), receipt_result=receipt)
+    assert code == 0
+    assert events[0]["type"] == "system" and events[0]["model"] == "gpt-6.3-astra"
+    result = events[-1]
+    assert result["type"] == "result" and result["exit_code"] == 0
+    assert result["model"] == "glm-5.4"
+    assert result["requested_model"] == "gpt-6.3-astra"
+    assert result["served_model"] == "glm-5.4"
+    assert result["provider"] == "newapi"
+
+
+def test_chat_stream_json_result_omits_model_identity_without_a_committed_result(monkeypatch, capsys):
+    """No receipt or a refused launch: no model identity is invented on the result record."""
+    code, events = _run_stream_json_chat(monkeypatch, capsys, _ok_turn,
+                                         receipt_result={"completed": True, "final_response": "hello"})
+    assert code == 0
+    assert not {"model", "requested_model", "served_model", "provider"} & set(events[-1])
+
+    code, events = _run_stream_json_chat(monkeypatch, capsys, _ok_turn, credentials_ok=False)
+    assert code == 1
+    assert not {"model", "requested_model", "served_model", "provider"} & set(events[-1])
