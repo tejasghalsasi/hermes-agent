@@ -429,6 +429,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     splits_long_messages = True  # send() chunks via truncate_message(MAX_MESSAGE_LENGTH)
     RICH_MESSAGE_MAX_CHARS = 32768  # Bot API 10.1 rich cap; above it use legacy chunking
     _SPLIT_THRESHOLD = 4000  # chunk near this length ⇒ a client-side split continuation is almost certain
+    # A client-split paste's first chunk ends on a newline the client picked below the 4096-char
+    # limit, so a COMMAND chunk carrying the split prefix can land well under _SPLIT_THRESHOLD.
+    # Commands at or above this length therefore go through text batching too, so a continuation
+    # merges before dispatch; shorter control commands (/stop, /approve, ...) keep the immediate path.
+    _COMMAND_BATCH_MIN_CHARS = 1024
     MEDIA_GROUP_WAIT_SECONDS = 1.5  # default album debounce; extra.media_group_wait_seconds overrides
     HELD_INBOUND_MAX = 64  # inbound events held across a disconnect window; oldest dropped first
     _GENERAL_TOPIC_THREAD_ID = "1"
@@ -5915,9 +5920,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return
         await self._ensure_forum_commands(msg)
         event = await self._build_triggered_event(msg, update, MessageType.COMMAND)
-        # A >4096-char command paste arrives as a near-limit COMMAND chunk plus TEXT continuations; dispatching
-        # immediately would orphan them. Near-limit commands go through text batching.
-        if len(event.text or "") >= self._SPLIT_THRESHOLD:
+        # A >4096-char command paste arrives as a COMMAND chunk plus TEXT continuations; dispatching
+        # immediately would orphan them. The first chunk can end on a newline below the limit, so any
+        # command long enough to be a split prefix goes through text batching.
+        if len(event.text or "") >= self._COMMAND_BATCH_MIN_CHARS:
             event._lobby_split_owner = self._root_lobby_key(msg)  # type: ignore[attr-defined]  # admits continuations past ignore_root_dm
             self._enqueue_text_event(event)
             return

@@ -157,12 +157,13 @@ class TelegramTopicRoutingMixin:
 
     def _continues_lobby_split(self, message: Any, lobby: tuple) -> bool:
         """A text chunk while this sender's admitted lobby command (``_handle_command`` tags it
-        ``_lobby_split_owner``) is still buffered with a near-limit last chunk: Telegram split a >4096-char
-        command, and dropping the TEXT remainder would run the command truncated. Root chatter after a
-        short final chunk, or after the batch flushed, is still dropped."""
+        ``_lobby_split_owner``) is still buffered with a long-enough last chunk: Telegram split a
+        >4096-char command (ending the first chunk on a newline below the limit), and dropping the
+        TEXT remainder would run the command truncated. Root chatter after a short final chunk, or
+        after the batch flushed, is still dropped."""
         return bool(getattr(message, "text", None)) and any(
             getattr(event, "_lobby_split_owner", None) == lobby
-            and getattr(event, "_last_chunk_len", 0) >= self._SPLIT_THRESHOLD
+            and getattr(event, "_last_chunk_len", 0) >= getattr(self, "_COMMAND_BATCH_MIN_CHARS", 0)
             for event in self._pending_text_batches.values())
 
     def _text_batch_key(self, event: Any) -> str:

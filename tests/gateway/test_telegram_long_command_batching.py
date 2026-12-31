@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from gateway.config import Platform, PlatformConfig
+from tests.waiting import async_wait_until
 
 
 def _make_adapter():
@@ -74,6 +75,29 @@ async def test_short_command_dispatched_immediately():
     await adapter._handle_command(_make_update("/stop"), SimpleNamespace())
 
     adapter.handle_message.assert_awaited_once()
+    assert not adapter._pending_text_batches
+
+
+@pytest.mark.asyncio
+async def test_split_command_below_split_threshold_merges_with_continuation():
+    adapter = _make_adapter()
+    adapter._text_batch_delay_seconds = 0.2  # the first chunk is below _SPLIT_THRESHOLD: default delay
+    # Telegram clients end the first chunk on a newline they pick below the 4096-char limit, so
+    # the COMMAND chunk can be well under _SPLIT_THRESHOLD and still be a split prefix.
+    first = "/queue " + "x" * 3000
+    continuation = "y" * 500
+
+    await adapter._handle_command(_make_update(first), SimpleNamespace())
+    adapter.handle_message.assert_not_awaited()
+
+    await adapter._handle_text_message(_make_update(continuation), SimpleNamespace())
+    await async_wait_until(lambda: adapter.handle_message.await_count >= 1, timeout=5.0,
+                           what="merged command batch flushed")
+
+    adapter.handle_message.assert_awaited_once()
+    dispatched = adapter.handle_message.call_args[0][0]
+    assert dispatched.text.startswith("/queue ")
+    assert "y" * 500 in dispatched.text
     assert not adapter._pending_text_batches
 
 
