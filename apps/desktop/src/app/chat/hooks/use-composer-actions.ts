@@ -852,8 +852,18 @@ export function useComposerActions({
         return true
       }
 
+      const generation = mainDraftGeneration
+
       try {
         const savedPath = await save(text)
+
+        // The main attachment store survives draft switches (store/composer.ts),
+        // so a save that lands after the composer moved to another chat must not
+        // add its chip to the new draft. Same generation guard as
+        // pasteClipboardImage.
+        if (scope === MAIN_ACTIONS_SCOPE && generation !== mainDraftGeneration) {
+          return false
+        }
 
         if (!savedPath) {
           return false
@@ -878,7 +888,7 @@ export function useComposerActions({
         return /too large/i.test(err instanceof Error ? err.message : String(err))
       }
     },
-    [attachToMain, copy.pasteAttachFailed, copy.pastedContent, currentCwd, storedSessionId]
+    [attachToMain, copy.pasteAttachFailed, copy.pastedContent, currentCwd, scope, storedSessionId]
   )
 
   const attachContextFolderPath = useCallback(

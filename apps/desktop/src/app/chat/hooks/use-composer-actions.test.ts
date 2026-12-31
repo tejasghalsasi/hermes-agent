@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   $composerAttachments,
+  advanceMainDraftGeneration,
   type ComposerAttachment,
   stashSessionDraft,
   takeSessionDraft,
@@ -531,6 +532,76 @@ describe('useComposerActions generated paste title metadata', () => {
         titlePreview: pasted.slice(0, 1_000)
       })
     )
+  })
+})
+
+describe('useComposerActions delayed paste save', () => {
+  afterEach(() => {
+    $composerAttachments.set([])
+    $selectedStoredSessionId.set(null)
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    vi.clearAllMocks()
+  })
+
+  const renderMainActions = (id: string) =>
+    renderHook(
+      ({ activeId }) =>
+        useComposerActions({ activeSessionId: activeId, currentCwd: '/test', requestGateway: vi.fn() }),
+      { initialProps: { activeId: id } }
+    )
+
+  it('does not add a delayed paste to the next main draft', async () => {
+    const saved = Promise.withResolvers<string>()
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { savePastedText: () => saved.promise } })
+    $selectedStoredSessionId.set('a')
+
+    const h = renderMainActions('a')
+    const pending = h.result.current.attachPastedText('x'.repeat(12_000))
+
+    // The draft hook advances the generation on every main draft swap.
+    advanceMainDraftGeneration()
+    $selectedStoredSessionId.set('b')
+    $composerAttachments.set([])
+    h.rerender({ activeId: 'b' })
+
+    expect($composerAttachments.get()).toHaveLength(0)
+    saved.resolve('/synthetic/a.txt')
+    await expect(pending).resolves.toBe(false)
+    expect($composerAttachments.get()).toHaveLength(0)
+  })
+
+  it('keeps a paste that resolves in the draft it started in', async () => {
+    const saved = Promise.withResolvers<string>()
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { savePastedText: () => saved.promise } })
+    $selectedStoredSessionId.set('a')
+
+    const h = renderMainActions('a')
+    const pending = h.result.current.attachPastedText('x'.repeat(12_000))
+
+    saved.resolve('/synthetic/a.txt')
+    await expect(pending).resolves.toBe(true)
+    expect($composerAttachments.get().map(item => item.path)).toEqual(['/synthetic/a.txt'])
+  })
+
+  it('does not add a delayed paste that resolves after A to B to A', async () => {
+    const saved = Promise.withResolvers<string>()
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { savePastedText: () => saved.promise } })
+    $selectedStoredSessionId.set('a')
+
+    const h = renderMainActions('a')
+    const pending = h.result.current.attachPastedText('x'.repeat(12_000))
+
+    advanceMainDraftGeneration()
+    $selectedStoredSessionId.set('b')
+    h.rerender({ activeId: 'b' })
+    advanceMainDraftGeneration()
+    $selectedStoredSessionId.set('a')
+    $composerAttachments.set([])
+    h.rerender({ activeId: 'a' })
+
+    saved.resolve('/synthetic/a.txt')
+    await expect(pending).resolves.toBe(false)
+    expect($composerAttachments.get()).toHaveLength(0)
   })
 })
 
