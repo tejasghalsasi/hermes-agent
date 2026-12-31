@@ -82,6 +82,26 @@ def test_recall_has_no_store_when_the_handle_cannot_open(monkeypatch):
         agent.close()
 
 
+def test_persist_after_close_skips_the_token_drain_on_the_closed_handle(tmp_path, monkeypatch):
+    """A turn that finalizes after close() cleared persistence still reaches _persist_session: the
+    fallback token drain must not call the closed handle (#181054)."""
+    import os
+
+    monkeypatch.setitem(os.environ, "OPENROUTER_API_KEY", "test-key")
+    from persistence_assembly import open_persistence, profile_scope
+
+    handle = open_persistence(profile_scope(home=tmp_path), eager=True)
+    agent = _agent(session_db=handle, persistence=handle, session_id="s-close-finalize")
+    agent._ensure_db_session()
+    agent._owns_session_db = True
+    AIAgent._finalize_owned_session_row(agent)  # closes the owned handle and clears persistence
+    assert agent.persistence is None
+
+    saved = agent._persist_session([{"role": "user", "content": "late"}], None)
+
+    assert saved is False
+
+
 def test_lookup_reader_yields_the_label_reader_when_its_handle_cannot_open(monkeypatch):
     import persistence_assembly
     from hermes_cli import main

@@ -111,6 +111,22 @@ def _persist_lock(agent):
     return nullcontext() if lock is None else lock
 
 
+def _closed_persistence_handle(db) -> bool:
+    """Whether a stand-in ``_session_db`` is a ``Persistence`` handle whose ``close()`` has already run.
+
+    A closed handle refuses every read and call. Other stand-ins (the gateway client store, the managed
+    worker's store) carry no closed state here.
+    """
+    from persistence_assembly import Persistence
+    if not isinstance(db, Persistence):
+        return False
+    try:
+        db.require_open()
+    except RuntimeError:
+        return True
+    return False
+
+
 def adopt_unanswered_turn(
     history: list[dict[str, Any]], query: Any, agent: Any, *,
     expected_uids: Optional[tuple[Optional[str], ...]] = None,
@@ -669,10 +685,13 @@ class SessionPersistenceMixin:
             self._session_messages = messages
             saved = self._flush_messages_to_session_db(messages, conversation_history)
             # Drain async token-accounting deltas at every persist point; cheap no-op when nothing queued.
+            # A close() that raced this finalizing turn cleared ``persistence`` and released its handle
+            # before finalize ran: the handle then refuses every call, and the drain is best-effort, so
+            # it is skipped rather than raised (#181054).
             if (store := agent_interface(self)) is not None:
                 store.usage.flush_usage()
-            elif self._session_db is not None:
-                self._session_db.flush_token_counts()
+            elif (db := getattr(self, "_session_db", None)) is not None and not _closed_persistence_handle(db):
+                db.flush_token_counts()
             note_turn_persisted(self)
             return saved
 
