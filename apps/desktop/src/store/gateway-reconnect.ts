@@ -57,6 +57,8 @@ type GatewayReconnectHandler = (options?: GatewayReconnectOptions) => Promise<vo
 let activeHandler: GatewayReconnectHandler | null = null
 let inFlight: Promise<void> | null = null
 let inFlightForceRevalidate = false
+let inFlightOwner: GatewayReconnectHandler | null = null
+let inFlightEpoch = 0
 
 export function registerGatewayReconnect(handler: GatewayReconnectHandler): () => void {
   activeHandler = handler
@@ -68,20 +70,30 @@ export function registerGatewayReconnect(handler: GatewayReconnectHandler): () =
   }
 }
 
+/** Queue a reconnect behind the pending dial, fenced to the selection that was
+ *  asked for: another activation while waiting abandons the queued dial instead
+ *  of redirecting it onto the route that replaced it. */
+function queueBehindInFlight(pending: Promise<void>, options?: GatewayReconnectOptions): Promise<void> {
+  const epoch = $gatewayActivationEpoch.get()
+  const owner = activeHandler
+
+  return pending
+    .catch(() => undefined)
+    .then(() => (activeHandler === owner && $gatewayActivationEpoch.get() === epoch ? reconnectGateway(options) : undefined))
+}
+
 export function reconnectGateway(options?: GatewayReconnectOptions): Promise<void> {
   if (inFlight) {
-    if (!options?.forceRevalidate || inFlightForceRevalidate) {
+    const sameSelection = activeHandler === inFlightOwner && $gatewayActivationEpoch.get() === inFlightEpoch
+
+    if (sameSelection && (!options?.forceRevalidate || inFlightForceRevalidate)) {
       return inFlight
     }
 
-    // Fence the queued forced retry to the selection it was requested for: a
-    // machine switch while waiting must not redirect it onto the new route.
-    const epoch = $gatewayActivationEpoch.get()
-    const owner = activeHandler
-
-    return inFlight
-      .catch(() => undefined)
-      .then(() => (activeHandler === owner && $gatewayActivationEpoch.get() === epoch ? reconnectGateway(options) : undefined))
+    // Either a forced retry is queued over a non-forced dial, or the pending
+    // dial was started for another selection (handler replaced or activation
+    // epoch advanced): its result and error do not belong to this request.
+    return queueBehindInFlight(inFlight, options)
   }
 
   const handler = activeHandler
@@ -90,12 +102,15 @@ export function reconnectGateway(options?: GatewayReconnectOptions): Promise<voi
     return Promise.reject(new Error('Gateway reconnect is unavailable'))
   }
 
+  inFlightOwner = handler
+  inFlightEpoch = $gatewayActivationEpoch.get()
   inFlightForceRevalidate = options?.forceRevalidate === true
   inFlight = Promise.resolve()
     .then(() => handler(options))
     .finally(() => {
       inFlight = null
       inFlightForceRevalidate = false
+      inFlightOwner = null
     })
 
   return inFlight
