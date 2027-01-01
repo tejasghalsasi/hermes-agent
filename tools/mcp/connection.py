@@ -643,7 +643,10 @@ class MCPServerTask:
                 self._oauth_suppressed_for_revival = True
             if not await self._wait_out_rate_limit():
                 return True
-            if not (scheduled and outcome == "self-probe"):
+            # Only a failed self-probe grows the backoff. A wake that a tool call requested
+            # (outcome "reconnect") still revives immediately, but a failed one does not lengthen
+            # the next unattended self-probe.
+            if outcome == "self-probe" and not scheduled:
                 self._parked_probe_failures += 1
             self._park_quiet = False
             logger.debug(

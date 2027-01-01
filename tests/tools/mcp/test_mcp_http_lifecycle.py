@@ -522,6 +522,66 @@ def test_rate_limited_park_wakes_at_its_retry_after_without_counting_a_probe(mon
         assert timeouts[0] == mcp_models._PARKED_RETRY_INTERVAL and failures == 1
 
 
+def test_failed_requested_wake_does_not_grow_the_parked_self_probe_backoff(monkeypatch) -> None:
+    """A tool-requested wake (outcome "reconnect") revives a parked server immediately and is not a
+    failed self-probe: when that revival fails the next park still waits the base interval and
+    _parked_probe_failures does not grow."""
+    import asyncio
+
+    from tools.mcp import models as mcp_models
+    from tools.mcp import transport as mcp_config
+    from tools.mcp.connection import MCPServerTask
+
+    monkeypatch.setattr(mcp_config, "_load_mcp_config", lambda: {"parked": {"url": "https://h/mcp"}})
+
+    async def run() -> tuple[list, list]:
+        server = MCPServerTask("parked")
+        server._config = {"url": "https://h/mcp"}
+        timeouts: list = []
+        failures: list = []
+        outcomes = ["reconnect", "self-probe"]
+
+        async def wait(timeout=None):
+            timeouts.append(timeout)
+            return outcomes.pop(0)
+
+        server._wait_for_reconnect_or_shutdown = wait
+        for _ in range(2):
+            assert not await server._park("from parked state")
+            failures.append(server._parked_probe_failures)
+        return timeouts, failures
+
+    timeouts, failures = asyncio.run(run())
+    assert timeouts == [mcp_models._PARKED_RETRY_INTERVAL, mcp_models._PARKED_RETRY_INTERVAL]
+    assert failures == [0, 1]
+
+
+def test_failed_self_probes_still_grow_the_parked_self_probe_backoff(monkeypatch) -> None:
+    """Consecutive failed self-probes still double the wait up to the cap."""
+    import asyncio
+
+    from tools.mcp import transport as mcp_config
+    from tools.mcp.connection import MCPServerTask
+
+    monkeypatch.setattr(mcp_config, "_load_mcp_config", lambda: {"parked": {"url": "https://h/mcp"}})
+
+    async def run() -> list:
+        server = MCPServerTask("parked")
+        server._config = {"url": "https://h/mcp"}
+        timeouts: list = []
+
+        async def wait(timeout=None):
+            timeouts.append(timeout)
+            return "self-probe"
+
+        server._wait_for_reconnect_or_shutdown = wait
+        for _ in range(6):
+            assert not await server._park("from parked state")
+        return timeouts
+
+    assert asyncio.run(run()) == [300, 600, 1200, 2400, 3600, 3600]
+
+
 def test_retry_after_cooldown_does_not_hold_a_changed_endpoint() -> None:
     """The extended connect cooldown a 429 set belongs to the endpoint that sent it: once config.yaml
     names another endpoint, discovery and the startup wait pick the server up again. The same endpoint
