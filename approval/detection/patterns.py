@@ -43,6 +43,7 @@ from approval.detection.quoted_newlines import _mask_quoted_newlines, with_plain
 from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
 from approval.detection.wmic import WmicShadowDeleteMatcher
 from approval.detection.remote_power import SshRemotePowerMatcher
+from approval.detection.in_place import InPlaceHermesEditMatcher
 
 
 # Sensitive write targets, matched via ~ / $HOME / $HERMES_HOME spellings. The resolved absolute
@@ -950,6 +951,9 @@ _CUSTOM_MATCHERS = {
     _SSH_REMOTE_POWER_DESCRIPTION: SshRemotePowerMatcher,
     _DEV_TCP_REDIRECT_DESCRIPTION: _DevSocketRedirectMatcher,
     _DOWNLOAD_THEN_RUN_DESCRIPTION: lambda: DownloadThenRunMatcher(_SHELL_NAMES_RE),
+    "in-place edit of Hermes config/env": lambda: InPlaceHermesEditMatcher("sed"),
+    "in-place edit of Hermes config/env (long flag)": lambda: InPlaceHermesEditMatcher("sed-long"),
+    "in-place edit of Hermes config/env (perl/ruby)": lambda: InPlaceHermesEditMatcher("script"),
 }
 DANGEROUS_PATTERNS_COMPILED = [
     (_CUSTOM_MATCHERS[d]() if d in _CUSTOM_MATCHERS else re.compile(p, _RE_FLAGS), d)
