@@ -904,8 +904,11 @@ def restore_native_media(references):
                     or path.parent.name != reference['sha256']):
                 raise ValueError('foreign media reference')
             with _open_regular(path) as source:
-                if os.fstat(source.fileno()).st_size != reference['size']:
-                    raise ValueError('changed media size')
+                # The full-content digest is the content truth, so it is the only check
+                # here: a FUSE filesystem can serve a stale st_size right after the
+                # hardlink publish in short_media_path (gocryptfs reports the backing
+                # ciphertext length until the attribute cache expires) while reads
+                # already return the committed bytes; a matching digest fixes the size.
                 if hashlib.file_digest(source, 'sha256').hexdigest() != reference['sha256']:
                     raise ValueError('changed media bytes')
             paths.append(str(path))
