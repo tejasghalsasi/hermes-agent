@@ -189,6 +189,7 @@ def _preflight_compression(
     plan = route_plan_for_agent(agent, compressor=compressor)
     if _tc._review_fork_first_request_pending(agent) or not _tc._should_run_preflight_estimate(
         out.messages, plan.protect_first_n, plan.protect_last_n, plan.threshold_tokens,
+        getattr(compressor, "last_real_prompt_tokens", 0) or 0,
     ):
         return
     tokens = _tc._preflight_request_tokens(agent, out.messages, out.active_system_prompt or "")

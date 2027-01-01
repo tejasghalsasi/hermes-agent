@@ -608,15 +608,19 @@ def _compression_warrants_another_preflight_pass(
 
 
 def _should_run_preflight_estimate(
-    messages: list[dict[str, Any]], protect_first_n: int, protect_last_n: int, threshold_tokens: int
+    messages: list[dict[str, Any]], protect_first_n: int, protect_last_n: int, threshold_tokens: int,
+    last_real_prompt_tokens: int = 0,
 ) -> bool:
     """Cheap gate for the (expensive) full preflight estimate: message count exceeds the
     protected ranges OR a rough char-based estimate crosses the threshold (few-but-huge
-    case). The estimator undercounts by design (omits system/tools) so one large base64
-    image is not mistaken for ~250K tokens."""
+    case) OR the provider's last measured prompt count crosses it (a short transcript whose
+    system prompt and tool schemas push the real request over). The estimator undercounts by
+    design (omits system/tools) so one large base64 image is not mistaken for ~250K tokens;
+    the measured count is a third open-only signal."""
     return (
         len(messages) > protect_first_n + protect_last_n + 1
         or estimate_messages_tokens_rough(messages) >= threshold_tokens
+        or last_real_prompt_tokens >= threshold_tokens
     )
 
 
