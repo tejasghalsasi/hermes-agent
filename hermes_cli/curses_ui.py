@@ -219,13 +219,16 @@ def _is_boundary(target: str, index: int) -> bool:
 def _score_positions(orig: str, lower: str, token: str, positions: list[int]) -> float:
     """Score one alignment of ``token`` in ``lower`` (mirrors ``scorePositions`` in ``fuzzy.ts``)."""
     score, prev = 0.0, -1
+    # ``positions`` index ``lower``; when lowercasing changed the length (U+0130 -> i + U+0307)
+    # the original label cannot be indexed with them, so score boundaries on ``lower``.
+    boundary_target = orig if len(orig) == len(lower) else lower
     for idx in positions:
         score += 1
         if prev >= 0 and idx == prev + 1:
             score += 5
         elif prev >= 0:
             score -= min(idx - prev - 1, 3)
-        if _is_boundary(orig, idx):
+        if _is_boundary(boundary_target, idx):
             score += 3
         if idx == 0:
             score += 5
