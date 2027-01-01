@@ -99,6 +99,7 @@ import {
 import { $activeGatewayProfile, $profilesByConnection } from '@/store/profile'
 import { PROJECT_SESSIONS_PAGE_SIZE, refreshProjects, refreshProjectTree } from '@/store/projects'
 import { $sessions, sessionMatchesStoredId } from '@/store/session'
+import { broadcastProjectDeleted } from '@/store/session-sync'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
@@ -1327,6 +1328,10 @@ export function deletePortalProjectSynced(
 
   deletePortalProject(owner, project.id, backendCapable ? undefined : restoreMove)
   dropPortalProjectSessions(owner, project.id)
+  broadcastProjectDeleted({
+    owner: { connectionId: owner.connectionId ?? null, profile: owner.profile },
+    projectId: project.id
+  })
 
   if (restoreMove && backendCapable) {
     void restorePortalSessionMembershipSynced(owner, restoreMove.sessionId, {

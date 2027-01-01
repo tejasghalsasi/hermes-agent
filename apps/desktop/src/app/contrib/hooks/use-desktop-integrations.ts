@@ -48,8 +48,9 @@ import {
   type SessionTile,
   storedSessionIdForRuntimeId
 } from '@/store/session-states'
-import { onSessionsChanged, onPeerUnread } from '@/store/session-sync'
+import { onSessionsChanged, onPeerUnread, onPeerProjectDeleted } from '@/store/session-sync'
 import { applyPeerUnread } from '@/store/session-unread-remote'
+import { applyPeerProjectDeleted } from '@/store/portal-project-delete-peer'
 import { requestSkillInstallFromDeepLink } from '@/store/skill-deeplink-install'
 import { openUpdatesWindow, startUpdatePoller, stopUpdatePoller } from '@/store/updates'
 import { isBrowserWindow, isSecondaryWindow, openSessionInNewWindow } from '@/store/windows'
@@ -634,7 +635,8 @@ export function useDesktopIntegrations({
   }, [])
 
   // Another window mutated the shared session list -> re-pull the sidebar. A typed
-  // peer unread update applies locally (no full refresh and no backend write).
+  // peer unread update applies locally (no full refresh and no backend write); a
+  // typed peer project deletion applies locally (no RPC and no write loop).
   useEffect(() => {
     if (isSecondaryWindow() || isBrowserWindow()) {
       return
@@ -642,10 +644,12 @@ export function useDesktopIntegrations({
 
     const unsubscribeSessions = onSessionsChanged(() => void refreshSessions())
     const unsubscribeUnread = onPeerUnread(message => applyPeerUnread(message))
+    const unsubscribeProjectDeleted = onPeerProjectDeleted(message => applyPeerProjectDeleted(message))
 
     return () => {
       unsubscribeSessions()
       unsubscribeUnread()
+      unsubscribeProjectDeleted()
     }
   }, [refreshSessions])
 

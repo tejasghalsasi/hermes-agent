@@ -16,6 +16,15 @@ export interface SessionUnreadPeerMessage {
 
 export type SessionUnreadPeerPayload = Omit<SessionUnreadPeerMessage, 'type'>
 
+/** A sibling window deleted a project; peers drop it from local stores. */
+export interface SessionProjectDeletedPeerMessage {
+  type: 'project-deleted'
+  owner: { connectionId: string | null; profile: string }
+  projectId: string
+}
+
+export type SessionProjectDeletedPeerPayload = Omit<SessionProjectDeletedPeerMessage, 'type'>
+
 const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(CHANNEL)
 
 function isUnreadPeerMessage(value: unknown): value is SessionUnreadPeerMessage {
@@ -34,6 +43,24 @@ function isUnreadPeerMessage(value: unknown): value is SessionUnreadPeerMessage 
   )
 }
 
+function isProjectDeletedPeerMessage(value: unknown): value is SessionProjectDeletedPeerMessage {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+
+  const data = value as { owner?: unknown; projectId?: unknown; type?: unknown }
+  const owner = data.owner as { connectionId?: unknown; profile?: unknown } | null | undefined
+
+  return (
+    data.type === 'project-deleted' &&
+    typeof data.projectId === 'string' &&
+    !!owner &&
+    typeof owner === 'object' &&
+    (owner.connectionId === null || typeof owner.connectionId === 'string') &&
+    typeof owner.profile === 'string'
+  )
+}
+
 // A window that mutated the session list (created / titled a chat) tells the
 // others to refresh. A BroadcastChannel never delivers to its own poster, so the
 // caller refreshes locally as it already does.
@@ -47,6 +74,13 @@ export function broadcastSessionsChanged(): void {
  */
 export function broadcastSessionUnread(message: SessionUnreadPeerPayload | SessionUnreadPeerMessage): void {
   channel?.postMessage('type' in message ? message : { type: 'unread', ...message })
+}
+
+/** Tell sibling windows which project was already removed from the local store. */
+export function broadcastProjectDeleted(
+  message: SessionProjectDeletedPeerPayload | SessionProjectDeletedPeerMessage
+): void {
+  channel?.postMessage('type' in message ? message : { type: 'project-deleted', ...message })
 }
 
 export function onSessionsChanged(handler: () => void): () => void {
@@ -73,6 +107,24 @@ export function onPeerUnread(handler: (message: SessionUnreadPeerMessage) => voi
 
   const listener = (event: MessageEvent) => {
     if (isUnreadPeerMessage(event.data)) {
+      handler(event.data)
+    }
+  }
+
+  channel.addEventListener('message', listener)
+
+  return () => channel.removeEventListener('message', listener)
+}
+
+export function onPeerProjectDeleted(
+  handler: (message: SessionProjectDeletedPeerMessage) => void
+): () => void {
+  if (!channel) {
+    return () => {}
+  }
+
+  const listener = (event: MessageEvent) => {
+    if (isProjectDeletedPeerMessage(event.data)) {
       handler(event.data)
     }
   }
