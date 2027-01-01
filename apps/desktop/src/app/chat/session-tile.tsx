@@ -21,6 +21,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
+import { isPortalZoneStripless } from '@/app/redesign/portal-zone-stripless'
+import { $workspaceIsPage } from '@/app/routes'
 import { useModelControls } from '@/app/session/hooks/use-model-controls'
 import { MAX_RESUME_STALL_ATTEMPTS, resumeStallDelayMs } from '@/app/session/hooks/use-resume-reattach'
 import { probeStoredSession, resolveStoredSession } from '@/app/session/hooks/use-session-actions/utils'
@@ -30,8 +32,10 @@ import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { BotChatTabLead, botChatTabMenuItems, useCanonicalBotChatSession } from '@/components/chat-agent-tab'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
+import { tabStripPinnedForZone } from '@/components/pane-shell/tree/renderer/strip-visibility'
+import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
 import type { TabActionsMenu, TabActionsMenuProps } from '@/components/pane-shell/tree/renderer/track-model'
-import { $layoutTree, closeTreePane, moveTreePane, setTreeGroupTabStrip } from '@/components/pane-shell/tree/store'
+import { $layoutTree, closeTreePane, moveTreePane, setTreeGroupTabStrip, stripZoneNow } from '@/components/pane-shell/tree/store'
 import {
   $workspaceOwnerChats,
   $workspaceOwnerLabels,
@@ -1455,10 +1459,41 @@ const hideWorkspaceTabBar = () => {
   }
 }
 
-const workspaceTabTarget = (storedSessionId: string): SessionTabMenuTarget => ({
+/** Whether the main workspace tab's context row can actually change its strip. In Portal the
+ *  conversation zone fixes the strip itself (stripless), and in any shell a zone whose last
+ *  handle is pinned keeps its strip even with tabStrip: never. */
+function workspaceCanHideTabBar(): boolean {
+  const tree = $layoutTree.get()
+  const group = tree ? findGroupOfPane(tree, 'workspace') : null
+
+  if (!group) {
+    return false
+  }
+
+  const zone = stripZoneNow(group)
+
+  if ($portalShell.get()) {
+    const page = $workspaceIsPage.get()
+
+    if (
+      isPortalZoneStripless(group, {
+        active: zone.active,
+        headerVeto: paneChrome(zone.paneFor(zone.active)).headerVeto,
+        tree,
+        workspaceIsPage: page
+      })
+    ) {
+      return false
+    }
+  }
+
+  return !tabStripPinnedForZone(zone)
+}
+
+export const workspaceTabTarget = (storedSessionId: string): SessionTabMenuTarget => ({
   extraItems: kit => botChatTabMenuItems(kit, storedSessionId),
   onClose: () => closeTreePane('workspace'),
-  onHideTabBar: hideWorkspaceTabBar,
+  onHideTabBar: workspaceCanHideTabBar() ? hideWorkspaceTabBar : undefined,
   storedSessionId,
   tabPaneId: 'workspace'
 })
