@@ -34,10 +34,11 @@ from agent.auxiliary_client import (
     extract_content_or_reasoning,
 )
 from agent.compaction.anchors import gate_anchor_trailer
+from agent.compaction.fallback_actions import FallbackCompletedActions, _FallbackRow
 from agent.compaction.host_views import agent_api_mode, agent_base_url, agent_provider
 from agent.compaction.protocols import live_main_credential
 from agent.compaction.attempt import (
-    _bullets, _collect_path_mentions, _collect_paths_from_jsonish, _compact_fallback_turn,
+    _bullets, _collect_path_mentions, _collect_paths_from_jsonish,
     _extract_tool_call_name_and_args, _last_index_with_role, _memory_provider_section, _redact_compaction_text,
     _tc_get, demote_stale_tail_tools, elide_keeping_skill_safety_rule, _caller_attempt_is_current,
     _raise_if_stale_attempt,
@@ -86,7 +87,7 @@ from agent.message_metadata import data_use_requirement, typed_ask_text
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_messages_tokens_rough
 from agent.redact import redact_sensitive_text
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
-from session_rules import turns as _turns, voice_transcripts as _voice_transcripts
+from session_rules import turns as _turns
 from session_rules.checkpoints import newest_checkpoint_carrier, without_checkpoints
 from session_rules.turns import (
     COMPRESSED_SUMMARY_METADATA_KEY,
@@ -797,32 +798,6 @@ def format_tool_result_for_summary(
     return f"[TOOL RESULT {label}]: {content}"
 
 
-@dataclass(frozen=True, slots=True)
-class _FallbackRow:
-    """One compacted row as the static fallback reads it."""
-
-    label: str
-    text: str
-    tool_names: list[str]
-    human: bool  # a user row somebody typed
-
-    @classmethod
-    def of(cls, msg: Message) -> _FallbackRow:
-        role, content = msg.get("role", "unknown"), msg.get("content")
-        if role == "assistant":
-            names = [_extract_tool_call_name_and_args(tc)[0] for tc in (msg.get("tool_calls") or [])]
-            return cls("ASSISTANT", _compact_fallback_turn(content), names, False)
-        if role != "user":
-            return cls(str(role).upper(), _compact_fallback_turn(content), [], False)
-        source = _turns.user_row_provenance(msg, for_task=True)
-        human = not source.is_synthetic
-        if human:
-            content = _voice_transcripts.user_row_content(msg, _typed_user_text(source.human_text))
-        # Keep results as internal evidence, but do not recursively embed old summaries.
-        text = "" if source.is_summary else _compact_fallback_turn(content)
-        return cls("USER" if human else "INTERNAL CONTEXT", text, [], human)
-
-
 def _collect_call_paths(msg: Message, relevant_files: list[str]) -> None:
     for tc in (msg.get("tool_calls") or []) if msg.get("role") == "assistant" else ():
         if args := _redact_compaction_text(_extract_tool_call_name_and_args(tc)[1]):
@@ -904,8 +879,7 @@ class SummaryGenerationMixin:
     def _fallback_anchors(self, turns_to_summarize: list[Message]) -> dict[str, list[str]]:
         """Locally extractable anchors: user asks, actions, files, blockers, last dropped turns."""
         user_asks: list[str] = []
-        assistant_actions: list[str] = []
-        tool_actions: list[str] = []
+        completed = FallbackCompletedActions()
         relevant_files: list[str] = []
         blockers: list[str] = []
         dropped_turns: deque[str] = deque(maxlen=8)
@@ -924,15 +898,18 @@ class SummaryGenerationMixin:
             if row.human and text and not before:
                 user_asks.append(text)
             elif msg.get("role") == "assistant" and (called or text):
-                assistant_actions.append(f"Called tool(s): {called}" if called else text)
+                completed.add(f"Called tool(s): {called}" if called else text, calls=bool(called))
             elif msg.get("role") == "tool":
                 tool_name, raw_tool_args = call_for_result.get(position, ("unknown", ""))
-                tool_actions.append(fallback_tool_action(tool_name, _redact_compaction_text(raw_tool_args), msg, text))
+                completed.outcome(
+                    fallback_tool_action(tool_name, _redact_compaction_text(raw_tool_args), msg, text),
+                    paired=position in call_for_result,
+                )
                 if _ERROR_WORD_RE.search(text):
                     blockers.append(text[:500])
         return {
             "user_asks": user_asks,
-            "completed": [f"{idx}. {item}" for idx, item in enumerate((assistant_actions + tool_actions)[:12], start=1)],
+            "completed": [f"{idx}. {item}" for idx, item in enumerate(completed.lines(), start=1)],
             "relevant_files": relevant_files,
             "blockers": blockers,
             "last_dropped_turns": list(dropped_turns),
