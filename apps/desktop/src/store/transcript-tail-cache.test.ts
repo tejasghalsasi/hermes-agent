@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChatMessage } from '@/lib/chat-messages'
 
+import { pageStorage } from '@/test/page-storage'
+
 import {
   clearTranscriptTails,
   dropTranscriptTail,
@@ -217,6 +219,60 @@ describe('transcript tail cache', () => {
       expect(loadTranscriptTail('sess-gone', { connectionId: 'homelab', profile: 'ops' })).toBeNull()
       expect(loadTranscriptTail('sess-gone', { profile: 'ops' })).toBeNull()
       expect(loadTranscriptTail('sess-kept', { profile: 'ops' })).not.toBeNull()
+    })
+
+    it('drops a scoped tail that a failed index write left out of the index (#181253)', () => {
+      const scope = { connectionId: 'remote', profile: 'work' }
+      saveTranscriptTail('sess-kept', [msg('kept-row')], scope)
+
+      const storage = pageStorage()
+      const originalSetItem = storage.setItem
+      // Fail only the index write: the tail lands, the index keeps the old list.
+      const setItem = vi.spyOn(storage, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+        if (key === 'hermes.transcript-tail.v2-index') {
+          throw new DOMException('Storage full', 'QuotaExceededError')
+        }
+
+        originalSetItem.call(this, key, value)
+      } as never)
+
+      try {
+        saveTranscriptTail('sess-gone', [msg('gone-row')], scope)
+      } finally {
+        setItem.mockRestore()
+      }
+
+      // The orphaned tail still loads by its own key before the delete.
+      expect(loadTranscriptTail('sess-gone', scope)).not.toBeNull()
+
+      dropTranscriptTailEverywhere('sess-gone')
+
+      expect(loadTranscriptTail('sess-gone', scope)).toBeNull()
+      expect(loadTranscriptTail('sess-kept', scope)).not.toBeNull()
+      expect(window.localStorage.getItem(`hermes.transcript-tail.v2:${JSON.stringify(['remote', 'work', 'sess-gone'])}`)).toBeNull()
+    })
+
+    it('drops orphaned tails for every scope when the index is missing or unreadable (#181253)', () => {
+      const routed = { connectionId: 'remote', profile: 'work' }
+      saveTranscriptTail('sess-gone', [msg('gone-routed')], routed)
+      saveTranscriptTail('sess-gone', [msg('gone-local')], { profile: 'ops' })
+      saveTranscriptTail('sess-kept', [msg('kept-routed')], routed)
+      window.localStorage.removeItem('hermes.transcript-tail.v2-index')
+
+      dropTranscriptTailEverywhere('sess-gone')
+
+      expect(loadTranscriptTail('sess-gone', routed)).toBeNull()
+      expect(loadTranscriptTail('sess-gone', { profile: 'ops' })).toBeNull()
+      expect(loadTranscriptTail('sess-kept', routed)).not.toBeNull()
+
+      // A corrupt index is equally unreadable and still leaves no tail behind.
+      window.localStorage.setItem('hermes.transcript-tail.v2-index', '{')
+      saveTranscriptTail('sess-gone', [msg('gone-again')], routed)
+
+      dropTranscriptTailEverywhere('sess-gone')
+
+      expect(loadTranscriptTail('sess-gone', routed)).toBeNull()
+      expect(window.localStorage.getItem(`hermes.transcript-tail.v2:${JSON.stringify(['remote', 'work', 'sess-gone'])}`)).toBeNull()
     })
 
     it('purges pre-scoping v1 entries so a stale tail can never paint again', async () => {

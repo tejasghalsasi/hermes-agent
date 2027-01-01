@@ -394,9 +394,20 @@ export function dropTranscriptTailEverywhere(storedSessionId: string): void {
     }
 
     const index = readIndex(store)
+    // The index is best-effort: a failed index write orphans the tail it
+    // could not list (writeIndex swallows the quota error), yet the tail
+    // still loads by its own key. Scan the stored keys too, as the
+    // whole-cache clear does, so a delete cannot leave a tail behind.
+    const suffixes = new Set<string>(index)
 
-    for (const entry of index.filter(namesId)) {
-      store.removeItem(PREFIX + entry)
+    for (const key of storedTailKeys(store)) {
+      suffixes.add(key.slice(PREFIX.length))
+    }
+
+    for (const suffix of suffixes) {
+      if (namesId(suffix)) {
+        store.removeItem(PREFIX + suffix)
+      }
     }
 
     writeIndex(
