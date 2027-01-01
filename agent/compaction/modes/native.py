@@ -40,6 +40,8 @@ _REEXPORTS = {
     "has_compaction_checkpoint": ("session_rules.checkpoints", "has_compaction_checkpoint"),
     "is_usable_checkpoint": ("session_rules.checkpoints", "is_usable_checkpoint"),
     "_is_compaction_item": ("session_rules.checkpoints", "is_compaction_item"),
+    "is_native_compaction_rejection": ("agent.compaction.modes.native_rejection", "is_native_compaction_rejection"),
+    "_REJECTION_MARKERS": ("agent.compaction.modes.native_rejection", "_REJECTION_MARKERS"),
 }
 
 
@@ -557,31 +559,6 @@ def prune_pre_checkpoint_items(
 # ``agent.codex_responses_adapter._TIMING_ITEM_TYPES`` (a test pins the two equal), for adapters older than it.
 _TIMING_ITEM_TYPES = frozenset({"reasoning_deadline", "current_time_reminder", "clock_call", "clock_call_output"})
 
-_REJECTION_MARKERS = (
-    "unknown", "unsupported", "invalid", "unexpected", "not permitted",
-    "not allowed", "unrecognized", "extra field", "no such", "bad request",
-    "not supported",
-)
-
-
-def is_native_compaction_rejection(error: Any, status_code: Any = None) -> bool:
-    """True when a provider error is a STRUCTURED rejection of ``context_management``.
-
-    Drives one-shot recovery (strip, disable for the route, retry), so matching is narrow (#82777): a transient 5xx
-    that merely ECHOES the request, or a field name without rejection language, must not downgrade native compaction.
-    An unknown status passes, since some transports surface only a message string.
-    """
-    text = str(error or "").lower()
-    if "context_management" not in text and "compact_threshold" not in text:
-        return False
-    try:
-        if status_code is not None and int(status_code) != 400:
-            return False
-    except (TypeError, ValueError):
-        pass
-    return any(marker in text for marker in _REJECTION_MARKERS)
-
-
 def merge_interim_reasoning_items(prior_items: Any, new_items: Any) -> _Rows:
     """Merge ``codex_reasoning_items`` across Codex incomplete-continuation dedup.
 
@@ -706,7 +683,17 @@ def _build_compacted_messages(
         compacted.append({"role": "assistant", "content": NATIVE_COMPACTION_CHECKPOINT_NOTICE})
     row = compacted[at]
     existing = row.get("codex_reasoning_items")
-    row["codex_reasoning_items"] = list(compaction_items) + [
+    # A transferred checkpoint carries the trigger response's output index, which is local to
+    # that response and collides with this row's call positions in replay sorting. Copy each
+    # checkpoint and clear only that position; keep the transferred order and issuer provenance,
+    # and leave the original response items untouched.
+    transferred = []
+    for item in compaction_items:
+        copied = dict(item) if isinstance(item, dict) else item
+        if isinstance(copied, dict):
+            copied.pop("_codex_output_index", None)
+        transferred.append(copied)
+    row["codex_reasoning_items"] = transferred + [
         item for item in (existing if isinstance(existing, list) else []) if not is_compaction_item(item)]
     drop_shadowed_checkpoints(compacted)
     return compacted
