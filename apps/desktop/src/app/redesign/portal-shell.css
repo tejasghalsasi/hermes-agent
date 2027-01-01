@@ -2109,6 +2109,19 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-controls-reach='whole'] > [data-panel-header] {
     padding-inline-end: 0.5rem;
   }
+
+  /* The Chats sidebar head is the top bar of a headerless zone (sessions has no [data-panel-header]),
+     so the panel-header rules above never select it; its actions keep their own trailing inset and
+     reserve the controls here instead (#181423). */
+  :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] .portal-sidebar-head {
+    padding-inline-end: max(var(--portal-sidebar-head-end), var(--window-controls-right, 0px));
+  }
+
+  :root[data-shell='portal']
+    [data-tree-group][data-window-controls-reach='part']:not([data-window-end])
+    .portal-sidebar-head {
+    padding-inline-end: max(var(--portal-sidebar-head-end), var(--zone-controls-reach));
+  }
 }
 /* ── Safe areas (browser host, viewport-fit=cover: app/redesign/browser-chrome.ts) ──────────────
    On a phone with a notch or a home indicator the whole app root is inset by the safe area, and is
