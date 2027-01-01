@@ -1,11 +1,56 @@
+// A 404 that is the status the caller reports: a bare leading status ("404 ..."), or one named
+// by HTTP, status (code), "Request failed" or "Error:". A number that merely contains 404 (a
+// port, a timeout in ms, an id) is not a status.
+const STATUS_404 = /(?:^\s*|\bHTTP\s+|\bstatus(?:\s+code)?\s+|\bRequest failed\s+|\bError:\s*)404\b/i
+
+/** The integer HTTP status an error carries (statusCode, status, or axios-shaped response.status). */
+function carriedStatus(err: unknown): number | null {
+  if (!err || typeof err !== 'object') {
+    return null
+  }
+
+  const record = err as { statusCode?: unknown; status?: unknown; response?: unknown }
+  const response = record.response && typeof record.response === 'object' ? record.response : null
+  const values = [record.statusCode, record.status, response ? (response as { status?: unknown }).status : null]
+
+  for (const value of values) {
+    if (typeof value === 'number' && Number.isInteger(value)) {
+      return value
+    }
+  }
+
+  return null
+}
+
+/** The message text of an Error, string, or object-shaped error. */
+function errorMessage(err: unknown): string {
+  if (err instanceof Error) {
+    return err.message
+  }
+  if (typeof err === 'string') {
+    return err
+  }
+  if (err && typeof err === 'object' && 'message' in err) {
+    return String((err as { message?: unknown }).message ?? '')
+  }
+
+  return String(err ?? '')
+}
+
 // A "session genuinely doesn't exist" failure (deleted, or an id from a wiped /
 // rotated backend) — the REST transcript 404s with `Session not found`. Distinct
 // from a transient/wedged backend (ECONNREFUSED, timeout), which must still
 // retry rather than discard the id.
 export function isSessionGoneError(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err ?? '')
+  const status = carriedStatus(err)
 
-  return message.includes('404') || /session not found/i.test(message)
+  if (status !== null) {
+    return status === 404
+  }
+
+  const message = errorMessage(err)
+
+  return /session not found/i.test(message) || STATUS_404.test(message)
 }
 
 /**
