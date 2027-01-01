@@ -391,6 +391,31 @@ function buildControlArgs(conn, op, extra: string[] = [], connectTimeoutMs?) {
   ]
 }
 
+// One open at a time per ControlPath. `_open` is check-then-dial: two
+// connections that share a ControlPath and open together both find no master
+// and both run `ssh -M -N -f`. OpenSSH gives the socket to one; the other
+// prints "ControlSocket already exists, disabling multiplexing" and stays
+// connected with no socket and no ControlPersist timer, so nothing ever closes
+// it and it holds an sshd session on the remote until this machine reboots.
+// Enough of them exhaust the remote's connection limit. Queued behind the
+// first, the second opener's liveness check finds the master and attaches.
+const controlPathOpens = new Map<string, Promise<unknown>>()
+
+async function oneOpenPerControlPath<T>(controlPath: string, open: () => Promise<T>): Promise<T> {
+  const before = controlPathOpens.get(controlPath) || Promise.resolve()
+  const mine = before.then(open, open)
+  const settled = mine.catch(() => undefined)
+  controlPathOpens.set(controlPath, settled)
+
+  try {
+    return await mine
+  } finally {
+    if (controlPathOpens.get(controlPath) === settled) {
+      controlPathOpens.delete(controlPath)
+    }
+  }
+}
+
 // Open the master explicitly: `-M -N -f` backgrounds ssh once the master is up,
 // so the spawn resolves when the connection is established (or fails fast under
 // BatchMode if auth is non-interactive-only).
@@ -937,7 +962,7 @@ class SshConnection {
     this._controlMasters.acquire(this.controlPath, this)
 
     try {
-      await this._open({ signal })
+      await oneOpenPerControlPath(this.controlPath, () => this._open({ signal }))
     } catch (error) {
       this._controlMasters.release(this.controlPath, this)
       throw error
