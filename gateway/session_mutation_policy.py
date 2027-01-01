@@ -43,9 +43,13 @@ async def prepare_reasoning(authority, live, payload, prepared):
 
 def workspace_terminal(policy, cwd, profile_home):
     """A group folder names a host directory. An isolated member terminal keeps its own cwd."""
-    from gateway.session_policy import terminal_uses_host_cwd
+    from gateway.session_policy import frozen_object, terminal_uses_host_cwd
     from terminal_backends.terminal_scope import build_profile_terminal_scope
-    terminal = json.loads(policy.terminal_json)
+    terminal = frozen_object(policy.terminal_json)
+    if terminal is None:
+        # A corrupt frozen terminal policy cannot be re-bound for the new folder: refuse the move
+        # like an unusable cwd instead of leaking a JSONDecodeError (or AttributeError) from it.
+        raise AuthorityRefusal('invalid_params', field='policy.terminal_json')
     if policy.source != 'bot_room' or terminal_uses_host_cwd(terminal):
         terminal['TERMINAL_CWD'] = cwd
     elif terminal.get('TERMINAL_CWD') == policy.cwd:

@@ -9,7 +9,6 @@ output redacted before it crosses the wire. Nothing enters the transcript or the
 """
 import asyncio
 from functools import partial
-import json
 import os
 import subprocess
 
@@ -45,7 +44,12 @@ async def shell_exec(connection, ref, params):
     # The frozen terminal policy chose a sandbox (docker, ssh, ...): the owner's host shell is not
     # that backend, so refuse rather than run on the host behind the session's back.
     # The refusal names the backend so the client can say where the command would have run.
-    backend = str(json.loads(policy.terminal_json).get('TERMINAL_ENV') or '').strip().lower()
+    from gateway.session_policy import frozen_object
+    terminal = frozen_object(policy.terminal_json)
+    if terminal is None:
+        # A corrupt frozen terminal policy names no backend this host may run: refuse like a sandbox.
+        raise AuthorityRefusal('unsupported_terminal_backend', field='terminal.backend')
+    backend = str(terminal.get('TERMINAL_ENV') or '').strip().lower()
     if backend not in _LOCAL_BACKENDS:
         raise AuthorityRefusal('unsupported_terminal_backend', field='terminal.backend', detail=backend)
     from approval.detection.patterns import detect_dangerous_command, detect_hardline_command

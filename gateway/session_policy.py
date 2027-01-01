@@ -621,6 +621,18 @@ def terminal_uses_host_cwd(terminal):
     return backend == 'local' or (backend == 'docker' and mounts)
 
 
+def frozen_object(text):
+    """The JSON object a frozen ``LocalSessionPolicy`` text column holds, or ``None`` when the column
+    is corrupt, empty or not an object. Never raises: a bare ``json.loads`` on a stored column let a
+    ``JSONDecodeError`` escape RPC handlers instead of the controlled refusal they return for every
+    other bad input, so each caller picks its own refusal or default here."""
+    try:
+        value = json.loads(text) if text else None
+    except (TypeError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
 def _profile_workspace_cwd(home):
     """A NAMED profile's configured ``terminal.cwd``, which beats a client cwd the Desktop only inherited
     (``cwd_explicit: false``; main's ``_completion_cwd``). Placeholders and missing dirs are unset."""

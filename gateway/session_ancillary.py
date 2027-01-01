@@ -542,12 +542,16 @@ def _session_servers(authority, sid, ready):
     """The profile MCP servers the session's committed policy runs (its toolsets name them) that are *ready*
     (live or lazy): a server connected for the profile is not one a chat with ``no_mcp``, an explicit pick or
     a platform allowlist enabled, and one the policy names but that parked serves the chat nothing."""
-    import json
-    from gateway.session_policy import restore_policy
+    from gateway.session_policy import frozen_object, restore_policy
     from gateway.session_persistence import authority_persistence
     from tools.toolsets import enabled_mcp_server_names
     policy = restore_policy(authority_persistence(authority).bindings.receipt(sid).policy)
-    return sorted(set(policy.toolsets) & enabled_mcp_server_names(json.loads(policy.config_json)) & set(ready))
+    config = frozen_object(policy.config_json)
+    if config is None:
+        # A corrupt frozen config enables no server: an empty intersection, not a raw JSONDecodeError
+        # out of reload.mcp after its reconcile already took effect.
+        return []
+    return sorted(set(policy.toolsets) & enabled_mcp_server_names(config) & set(ready))
 
 
 @answers_client

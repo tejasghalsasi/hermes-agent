@@ -205,7 +205,12 @@ async def operation(authority, name, params, actor=None):
         from gateway.config import Platform
         from gateway.session_local_recovery import local_adapter_map
         policy = local_adapter_map(authority)[Platform.LOCAL].policies[sid]
-        frozen = json.loads(policy.request_json)
+        from gateway.session_policy import frozen_object
+        frozen = frozen_object(policy.request_json)
+        if frozen is None or 'extra_prompt' not in frozen or 'cron_job' not in frozen:
+            # A corrupt frozen request cannot confirm the fire it admitted: the same conflict as a
+            # mismatched prompt, never a raw JSONDecodeError out of the scheduler's recovery poll.
+            raise AuthorityRefusal('admission_conflict', field='policy.request_json')
         if frozen['extra_prompt'] != params['extra_prompt']:
             raise AuthorityRefusal('admission_conflict')
         state['job'] = frozen['cron_job']
@@ -345,7 +350,11 @@ def refuses_input(authority, ref, row, policy=None):
         policy = _local_cron_policy(authority, source)
         if policy is None:
             return False
-    data = json.loads(policy.request_json)
+    from gateway.session_policy import frozen_object
+    data = frozen_object(policy.request_json)
+    if data is None or 'extra_prompt' not in data or 'request_id' not in data:
+        # A corrupt frozen request cannot show this row is the session's own fire: refuse it.
+        return True
     return (row['payload'] != {'text': data['extra_prompt'] or ''}
             or row['request_id'] != data['request_id']
             or source is None
@@ -355,7 +364,12 @@ def refuses_input(authority, ref, row, policy=None):
 async def execute(authority, ref, row, policy):
     from cron.scheduler import run_job
     from gateway.run import _profile_runtime_scope
-    data = json.loads(policy.request_json)
+    from gateway.session_policy import frozen_object
+    data = frozen_object(policy.request_json)
+    if data is None or not isinstance(data.get('cron_job'), dict) or 'extra_prompt' not in data:
+        # The frozen fire the session admitted is unreadable: refuse it as a conflict, like a
+        # mismatched prompt, instead of leaking a JSONDecodeError (or KeyError) from the run.
+        raise AuthorityRefusal('admission_conflict', field='policy.request_json')
     if refuses_input(authority, ref, row, policy):
         # A cron session only runs its own frozen fire. A person's reply continues in a new chat; anything
         # else fails with a descriptor the viewer can render, never a generic failure.
