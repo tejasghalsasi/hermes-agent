@@ -275,3 +275,19 @@ class TestElisionNoticeWiring:
         text = msg["content"][0]["text"]
         assert text.index(_UPSTREAM_ELISION_NOTICE.strip()) < text.index("</untrusted_tool_result>")
         assert _UPSTREAM_ELISION_NOTICE.strip() not in msg["content"][1]["text"] and msg["content"][2] == img
+
+
+class TestNoneContentCoercion:
+    """#181283: a tool that produced no output still carries a string content."""
+
+    def test_none_content_becomes_empty_string(self):
+        msg = make_tool_result_message("terminal", None, "call_1")
+        assert msg["content"] == ""
+
+    def test_none_content_untrusted_tool_stays_string(self):
+        msg = make_tool_result_message("web_extract", None, "call_2")
+        assert msg["content"] == ""
+
+    def test_string_content_untouched(self):
+        msg = make_tool_result_message("terminal", "ok", "call_3")
+        assert msg["content"] == "ok"

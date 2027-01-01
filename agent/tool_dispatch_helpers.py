@@ -653,6 +653,9 @@ def make_tool_result_message(
     """
     # Replay-recovery callers bypass the executor's canonical-id helper, so normalize here too.
     tool_call_id = _normalize_tool_call_id(tool_call_id)
+    # A tool that produced no output must still carry a string content: strict
+    # OpenAI-compatible providers reject {"role": "tool", "content": null} with HTTP 400/422.
+    content = "" if content is None else content
     source = untrusted_source or name
     untrusted = untrusted_source is not None or _is_untrusted_tool(name)
     # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside

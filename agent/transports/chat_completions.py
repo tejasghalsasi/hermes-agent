@@ -452,8 +452,10 @@ def _sanitize_message(
     ``response_item_id`` (and ``extra_content`` unless Gemini), an assistant
     ``tool_calls: []`` / ``null`` (strict providers reject both), ``name``
     on tool results (schema-valid only on user/assistant messages; strict
-    providers reject it with ``contains item with unknown key name``), and the reasoning
-    keys in ``strip_reasoning`` (carriers the route does not read, ``_wire_reasoning_carriers``).
+    providers reject it with ``contains item with unknown key name``), a tool result's
+    ``content: null`` (replaced by ``""``; strict providers answer HTTP 400/422 for null), and
+    the reasoning keys in ``strip_reasoning`` (carriers the route does not read,
+    ``_wire_reasoning_carriers``).
     On a route that reads ``reasoning_details``, private ``<provider>.native_assistant`` carriers still go only to the
     profile that declared that exact type: another provider's signed replay is meaningless (or
     rejected) elsewhere, and stored history keeps it for a return to the original provider.
@@ -480,7 +482,13 @@ def _sanitize_message(
     # reject with "contains item with unknown key name").
     if msg.get("role") == "tool" and "name" in msg:
         strip_keys.append("name")
+    coerced_tool_content = msg.get("role") == "tool" and msg.get("content") is None
     out_msg = {k: v for k, v in msg.items() if k not in strip_keys}
+    if coerced_tool_content:
+        # A stored or direct-caller tool row may carry content null; strict
+        # OpenAI-compatible providers answer HTTP 400/422 for that, while "" is
+        # their valid spelling of "the tool produced no output".
+        out_msg["content"] = ""
     remapped = False
     if mistral_tool_ids and msg.get("role") == "tool":
         result_key = coalesce_tool_call_id({"id": msg.get("tool_call_id")})
@@ -513,7 +521,7 @@ def _sanitize_message(
                     copied_tool_calls[tc_idx]["id"] = mapped
         if copied_tool_calls is not None:
             out_msg["tool_calls"] = copied_tool_calls
-    return out_msg if strip_keys or remapped or copied_tool_calls is not None else None
+    return out_msg if strip_keys or remapped or copied_tool_calls is not None or coerced_tool_content else None
 
 
 def _reconcile_chat_tool_ids(sanitized_pairs, *, mistral_tool_ids: bool = False):

@@ -67,3 +67,28 @@ class TestEmptyToolCallsStripping:
         assert msgs[0]["tool_calls"] == []
         assert "tool_calls" not in out[0]
         assert out is not msgs
+
+
+class TestNullToolContent:
+    """#181283: strict OpenAI-compatible providers reject {"role": "tool", "content": null}."""
+
+    def test_null_tool_content_becomes_empty_string(self, transport):
+        msgs = [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "", "tool_calls": [{
+                "id": "call_1", "type": "function",
+                "function": {"name": "terminal", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "call_1", "content": None},
+            {"role": "user", "content": "ok"},
+        ]
+        out = transport.convert_messages(msgs)
+        assert out[2]["content"] == ""
+        assert msgs[2]["content"] is None  # wire copy only; history untouched
+        assert out is not msgs
+
+    def test_null_assistant_content_stays_unchanged(self, transport):
+        msgs = [{"role": "assistant", "content": None, "tool_calls": [{
+            "id": "call_1", "type": "function",
+            "function": {"name": "f", "arguments": "{}"}}]}]
+        out = transport.convert_messages(msgs)
+        assert out is msgs
