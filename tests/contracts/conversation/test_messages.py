@@ -334,6 +334,22 @@ def test_find_pr_url_hits_loose_scan(backend, scope_a):
     assert store_a.messages.find_pr_url_hits([]) == ()
 
 
+def test_find_pr_url_hits_keeps_oldest_first_past_the_sqlite_bound_ceiling(backend, scope_a):
+    """CONTRACT: the scan stays oldest-first and returns each row once when the named sessions exceed 900 entries."""
+    store_a = backend.open(scope_a)
+    repo = backend.open(scope_a).messages
+    store_a.sessions.create(NewSession(session_id=SESSION, source="cli"))
+    store_a.sessions.create(NewSession(session_id=OTHER, source="cli"))
+    repo.append(SESSION, new("tool", "https://github.com/o/r/pull/a", 0, tool_call_id="a"))
+    repo.append(OTHER, new("tool", "https://github.com/o/r/pull/b", 1, tool_call_id="b"))
+    ids = [OTHER] + [SessionId(f"unknown-{i}") for i in range(900)] + [SESSION, OTHER]
+    hits = repo.find_pr_url_hits(ids)
+    assert [(h.session_id, h.content) for h in hits] == [
+        (SESSION, "https://github.com/o/r/pull/a"),
+        (OTHER, "https://github.com/o/r/pull/b"),
+    ]
+
+
 # ── gateway guards ───────────────────────────────────────────────────────────
 
 

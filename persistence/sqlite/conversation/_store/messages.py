@@ -1394,14 +1394,16 @@ def get_messages(holder: StoreHolder, session_id: str, include_inactive: bool = 
 
 def find_pr_url_messages(holder: StoreHolder, session_ids: list[str]) -> list[dict[str, Any]]:
     """Tool results containing ``/pull/``: a deliberately loose scan, oldest-first so the caller takes the last."""
-    ids = [s for s in session_ids if s]
+    ids = list(dict.fromkeys(s for s in session_ids if s))
     chunks = (ids[start : start + 900] for start in range(0, len(ids), 900))  # SQLite's bound-variable ceiling.
-    return [{"session_id": row[0], "content": row[1]} for chunk in chunks for row in holder._read_all(
-            f"""SELECT session_id, content FROM messages
+    rows = [row for chunk in chunks for row in holder._read_all(
+            f"""SELECT id, session_id, content FROM messages
                     WHERE session_id IN ({_placeholders(chunk)})
                       AND role = 'tool' AND content LIKE '%/pull/%'
                     ORDER BY id ASC""",
             chunk)]
+    rows.sort(key=lambda row: row[0])  # One oldest-first order across every chunk.
+    return [{"session_id": row[1], "content": row[2]} for row in rows]
 
 
 def get_messages_around(holder: StoreHolder, session_id: str, around_message_id: int, window: int = 5, *, exclude_rewound: bool = False) -> dict[str, Any]:
