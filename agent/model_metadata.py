@@ -23,6 +23,7 @@ from agent.model_metadata_cache import (
 )
 from agent.context_default_record import mark_context_defaulted, mark_context_unconfirmed, records_context_defaults
 from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_context
+from agent.model_metadata_url import _localhost_to_ipv4
 from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models, remember_local_probe
 from agent.process_transport import is_local_server as _is_local_server
 from agent.model_metadata_auth import local_probe_memo_key, probe_api_key, probe_headers, probe_memo_key
@@ -719,14 +720,6 @@ def is_local_endpoint(base_url: str) -> bool:
     return first == 10 or (first == 172 and 16 <= second <= 31) or (first == 192 and second == 168) or (first == 100 and 64 <= second <= 127)
 
 
-def _localhost_to_ipv4(url: str) -> str:
-    """``localhost`` HOST -> ``127.0.0.1`` (Windows dual-stack resolves ::1 first and pays a ~2s IPv6
-    connect timeout on IPv4-only servers). Scheme-anchored so ``?upstream=http://localhost`` is untouched."""
-    if not url or not isinstance(url, str):
-        return url  # non-string values (test doubles, lazy config) pass through
-    return re.sub(r"^(https?://)localhost(?=[:/]|$)", r"\g<1>127.0.0.1", url, count=1)
-
-
 def detect_local_server_type(base_url: str, api_key: object = "") -> Optional[str]:
     """Probe known endpoints: "ollama", "lm-studio", "vllm", "llamacpp", or None (TTL-cached)."""
     import httpx
@@ -740,16 +733,22 @@ def detect_local_server_type(base_url: str, api_key: object = "") -> Optional[st
         return None
     server_url = _server_root(normalized)
     lmstudio_url = _lmstudio_server_root(normalized)
-    cached = _endpoint_probe_path_cache.get(server_url)
+    # A server-type verdict belongs to the credential that asked: one URL can answer a failed key and then
+    # a corrected one, or route two keys to different local backends (#181712). Keyless probes keep the bare
+    # URL so existing rows and slots are unchanged.
+    memo_slot = probe_memo_key(normalized, probe_api_key(api_key, base_url))[1]
+    cache_key = f"{server_url} [{memo_slot}]" if memo_slot else server_url
+    disk_key = _endpoint_disk_slot((server_url, memo_slot))
+    cached = _endpoint_probe_path_cache.get(cache_key)
     if cached is not None and (time.monotonic() - cached[1]) < (_ENDPOINT_PROBE_TTL_SECONDS if cached[0] is not None else _ENDPOINT_PROBE_FAILURE_TTL_SECONDS):
         return cached[0]
     # Blackholed host: skip the waterfall. Deliberately NOT written to the
     # hour-long verdict cache, which would pin "undetected" after it comes back.
     if _endpoint_blackholed(server_url):
         return None
-    disk_hit = _local_probe_disk_get("server_type", server_url)
+    disk_hit = _local_probe_disk_get("server_type", disk_key) if disk_key else None
     if isinstance(disk_hit, str):
-        _endpoint_probe_path_cache[server_url] = (disk_hit, time.monotonic())
+        _endpoint_probe_path_cache[cache_key] = (disk_hit, time.monotonic())
         return disk_hit
     # Most specific first: (name, paths tried until one answers 200, body check). LM Studio answers /api/tags
     # with {"error": ...} and 200, so Ollama's body must carry "models"; older llama.cpp builds have no /v1 prefix.
@@ -779,9 +778,9 @@ def detect_local_server_type(base_url: str, api_key: object = "") -> Optional[st
     except Exception:
         pass
     # Negative verdict in memory only (never on disk — failures are often transient).
-    _endpoint_probe_path_cache[server_url] = (result, time.monotonic())
-    if result is not None:
-        _local_probe_disk_put("server_type", server_url, result)
+    _endpoint_probe_path_cache[cache_key] = (result, time.monotonic())
+    if result is not None and disk_key:
+        _local_probe_disk_put("server_type", disk_key, result)
     return result
 
 
