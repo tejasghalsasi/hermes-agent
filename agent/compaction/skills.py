@@ -68,8 +68,11 @@ def _skill_view_call_sites(messages: list[Message]) -> list[tuple[int, str]]:
     return [(i, skill) for i, _, skill in _skill_view_calls(messages)]
 
 
-def format_user_quotes(heading: str, collected: Sequence[str], opening_only: bool = False) -> str:
-    """The quoted user messages with the precedence rule that fits them."""
+def format_user_quotes(
+    heading: str, collected: Sequence[str], opening_only: bool = False, dropped_carried: int = 0,
+) -> str:
+    """The quoted user messages with the precedence rule that fits them; *dropped_carried* names the previous
+    summary's quotes a fallback rebuild left out, so the footer can say a later change among them may win."""
     if not collected:
         return ""
     if opening_only:
@@ -81,6 +84,9 @@ def format_user_quotes(heading: str, collected: Sequence[str], opening_only: boo
                 "but later changes recorded above take precedence even when not quoted here")
         if any(block.startswith(OLD_QUOTE_LABEL) for block in collected):
             note += f". A quote under {OLD_QUOTE_LABEL} loses to any later change recorded above"
+        if dropped_carried:
+            note += (f". {dropped_carried} earlier quoted user message(s) from the previous summary are not carried;"
+                     " a later change among them may supersede an earlier quote above")
         note += "."
     return "\n\n" + heading + "\n" + "\n\n".join(collected) + f"\n({note})"
 
@@ -135,6 +141,11 @@ _LEAN_USER_MESSAGES_BUDGET_CHARS = 24_000  # ~6K tokens
 _LEAN_USER_MESSAGE_MAX_CHARS = 4_000
 # The oldest quoted message (the task brief, once carried) is exempt from the per-message cap up to half the budget.
 _LEAN_OPENING_MESSAGE_MAX_CHARS = _LEAN_USER_MESSAGES_BUDGET_CHARS // 2
+# The deterministic fallback has no narrative recording the user's later changes: its rebuild carries the
+# previous summary's quotes beyond the opening brief, bounded so the section cannot grow with the transcript.
+# At most this many quotes and this many chars of their text; the opening brief is kept outside both counts.
+_FALLBACK_CARRIED_QUOTES_MAX = 8
+_FALLBACK_CARRIED_QUOTES_CHARS = 2_000
 _LEAN_USER_MESSAGES_HEADING = "## User Messages (verbatim, newest first)"
 _LEAN_RECOVERY_HEADING = "## Context Recovery"
 # The sections code builds and owns; a summarizer's copy of one is never committed.
@@ -189,6 +200,7 @@ def _region_quotable(msg: Message) -> _Quotable | None:
 
 def _build_verbatim_user_section(
     turns: list[Message], *, opening_only: bool = False, carried: Sequence[CarriedQuote] = (),
+    dropped_carried: int = 0,
 ) -> str:
     """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); "" if none.
 
@@ -231,7 +243,7 @@ def _build_verbatim_user_section(
             break
     if opening is not None:
         quote(opening, _LEAN_OPENING_MESSAGE_MAX_CHARS, budget - used)
-    return format_user_quotes(_LEAN_USER_MESSAGES_HEADING, collected, opening_only)
+    return format_user_quotes(_LEAN_USER_MESSAGES_HEADING, collected, opening_only, dropped_carried)
 
 
 # ---- The code-built sections inside a summary text -------------------------------------------------------
@@ -300,6 +312,32 @@ def carried_sections(summary: str) -> CarriedSections:
             for entry in anchor_index_entries(section):
                 anchors.setdefault((entry.label, entry.value), entry)
     return CarriedSections(tuple(quotes.values()), tuple(anchors.values()))
+
+
+def fallback_carried_quotes(
+    quotes: Sequence[CarriedQuote], *, max_quotes: int = _FALLBACK_CARRIED_QUOTES_MAX,
+    max_chars: int = _FALLBACK_CARRIED_QUOTES_CHARS,
+) -> tuple[CarriedQuote, ...]:
+    """The previous summary's quotes a fallback rebuild carries, newest first as rendered: the opening brief
+    (oldest, last in *quotes*) always, plus at most *max_quotes* of the others within *max_chars* chars of their
+    text, oldest first (nearest the opening brief, where the earliest later change sits) and then newest with
+    the budget left. Empty when *quotes* is empty."""
+    if not quotes:
+        return ()
+    opening, rest = quotes[-1], quotes[:-1]
+    keep: set[int] = set()
+    used = 0
+    for index in [*range(len(rest) - 1, -1, -1), *range(len(rest))]:
+        if len(keep) >= max_quotes:
+            break
+        if index in keep:
+            continue
+        size = len(rest[index].text)
+        if used + size > max_chars:
+            continue
+        keep.add(index)
+        used += size
+    return tuple(rest[index] for index in sorted(keep)) + (opening,)
 
 
 def _build_recovery_footer(session_id: str, region_len: int, *, searchable: bool = True) -> str:

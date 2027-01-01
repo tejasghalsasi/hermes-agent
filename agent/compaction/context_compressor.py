@@ -59,9 +59,9 @@ from agent.compaction.summary import (
     _is_summary_access_or_quota_error, _is_summary_refusal, _timeout_cooldown_rung, _response_finish_reason,
     PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR, StaleHeldHistory, _archive_watermark_for, _prune_stale_reasoning_replay,
     _strip_persistence_markers, drop_shadowed_checkpoints, salvage_grown_transcript, stamp_db_persisted_markers,
-    label_records_before_summary, SummaryDispatchMixin, SummaryGenerationMixin, format_tool_result_for_summary,
-    render_tool_call_for_summary, render_tool_calls_for_summary,
+    label_records_before_summary, SummaryDispatchMixin, SummaryGenerationMixin,
 )
+from agent.compaction.summary_tools import format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary
 from agent.compaction.summary_input import PreLlmSkipMixin, SummaryInputSamplingMixin, call_arguments
 from agent.compaction.ui.telemetry import CompressionTelemetryMixin
 from agent.compaction.cut_plan import (
