@@ -1104,7 +1104,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         carried = carried_sections(self._previous_summary or "")
         return summary.rstrip() + "".join((
             _redact_compaction_text(_build_anchor_index(turns_to_summarize, searchable=searchable, carried=carried.anchors)),
-            _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, carried=carried.quotes if widen_carried else carried.quotes[-1:])),
+            _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, carried=carried.quotes if widen_carried else (), carried_opening=carried.opening)),
             _build_recovery_footer(self._session_id, len(turns_to_summarize), searchable=searchable),
         ))
 

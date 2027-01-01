@@ -189,16 +189,18 @@ def _region_quotable(msg: Message) -> _Quotable | None:
 
 def _build_verbatim_user_section(
     turns: list[Message], *, opening_only: bool = False, carried: Sequence[CarriedQuote] = (),
+    carried_opening: CarriedQuote | None = None,
 ) -> str:
-    """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); "" if none.
+    """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); ""
 
     ``carried`` (newest first) are the previous summary's quotes: older than the region's rows, newer than the rows
     marked older than that summary. They predate the previous summary, so they render under ``OLD_QUOTE_LABEL`` and
     lose to any later change its narrative records. The oldest message quoted, the session's opening brief once
     carried, has its room reserved first and a larger per-message cap, so the budget never drops the task's own
-    constraints (#169875).
-    Each is redacted whole: the cut and the "> " marks break up a key block, which no pattern matches after that.
-    ``opening_only``: just a short quote of the ones older than the previous summary."""
+    constraints (#169875). ``carried_opening`` names that brief explicitly when deduplication removed its original
+    position from ``carried`` (a repeated opening message keeps its newer occurrence in ``carried`` and its opening
+    position here). Each is redacted whole: the cut and the "> " marks break up a key block, which no pattern matches
+    after that. ``opening_only``: just a short quote of the ones older than the previous summary."""
     region = [q for q in map(_region_quotable, reversed(turns)) if q is not None]
     before_summary = [q for q in region if q.old]
     opening: _Quotable | None = None
@@ -206,8 +208,13 @@ def _build_verbatim_user_section(
         budget, cap, quotable = _ACTIVE_TASK_MAX_CHARS, _ACTIVE_TASK_MAX_CHARS // 2, before_summary
     else:
         budget, cap = _LEAN_USER_MESSAGES_BUDGET_CHARS, _LEAN_USER_MESSAGE_MAX_CHARS
-        quotable = [q for q in region if not q.old] + [_Quotable(c.text, True) for c in carried] + before_summary
-        opening = quotable.pop() if quotable else None
+        carried_quotable = [_Quotable(c.text, True) for c in carried]
+        explicit_opening = _Quotable(carried_opening.text, True) if carried_opening is not None else None
+        if (explicit_opening is not None and carried_quotable
+                and carried_quotable[-1].content == explicit_opening.content):
+            carried_quotable.pop()  # distinct-text case: the last carried quote IS the opening
+        quotable = [q for q in region if not q.old] + carried_quotable + before_summary
+        opening = explicit_opening if explicit_opening is not None else (quotable.pop() if quotable else None)
     reserved = min(_LEAN_OPENING_MESSAGE_MAX_CHARS, len(opening.content)) if opening else 0
     collected: list[str] = []
     quoted: set[str] = set()
@@ -251,8 +258,9 @@ _HEADING_LINE_RE = re.compile(r"^## .*", re.MULTILINE)  # ``^`` and ``.`` know n
 class CarriedSections:
     """What a summary's code-built sections carry into the next rebuild."""
 
-    quotes: tuple[CarriedQuote, ...] = ()  # newest first, as rendered
+    quotes: tuple[CarriedQuote, ...] = ()  # distinct quotes, newest first, as rendered
     anchors: tuple[AnchorEntry, ...] = ()  # rank order, counts included
+    opening: CarriedQuote | None = None  # oldest quote (the opening brief), independent of dedup
 
 
 def _code_built_section_spans(text: str) -> list[tuple[int, int, str]]:
@@ -291,18 +299,26 @@ def _parse_quotes(section: str) -> list[CarriedQuote]:
 
 
 def carried_sections(summary: str) -> CarriedSections:
-    """The quotes and anchor entries *summary*'s code-built sections hold (every copy, each once)."""
+    """The quotes and anchor entries *summary*'s code-built sections hold (every copy, each once).
+
+    ``opening`` is the oldest quote (the session's opening brief) regardless of whether the same text also
+    appears as a newer quote: deduplication keeps that newer occurrence in ``quotes`` but must not move the
+    opening position to an intervening quote."""
     quotes: dict[str, CarriedQuote] = {}
     anchors: dict[tuple[str, str], AnchorEntry] = {}
+    opening: CarriedQuote | None = None
     for start, end, heading in _code_built_section_spans(summary or ""):
         section = summary[start:end]
         if heading == _LEAN_USER_MESSAGES_HEADING:
-            for carried in _parse_quotes(section):
+            parsed = _parse_quotes(section)
+            for carried in parsed:
                 quotes.setdefault(carried.text, carried)
+            if parsed:
+                opening = parsed[-1]
         elif heading == _LEAN_ANCHOR_HEADING:
             for entry in anchor_index_entries(section):
                 anchors.setdefault((entry.label, entry.value), entry)
-    return CarriedSections(tuple(quotes.values()), tuple(anchors.values()))
+    return CarriedSections(tuple(quotes.values()), tuple(anchors.values()), opening)
 
 
 # The Goal line only a deterministic fallback writes. A model-written summary must not keep it: the claim is the
@@ -330,8 +346,10 @@ def static_fallback_quote_section(text: str | None) -> str:
     code-built heading, so a copy the summarizer writes anyway is dropped like every other copy."""
     if not is_static_fallback_summary(text):
         return ""
-    quotes = carried_sections(text or "").quotes
-    return f"\n\n{_FALLBACK_QUOTE_RECOVERY_NOTE}{_build_verbatim_user_section([], carried=quotes)}" if quotes else ""
+    carried = carried_sections(text or "")
+    return (f"\n\n{_FALLBACK_QUOTE_RECOVERY_NOTE}"
+            f"{_build_verbatim_user_section([], carried=carried.quotes, carried_opening=carried.opening)}"
+            if carried.quotes or carried.opening else "")
 
 
 def _build_recovery_footer(session_id: str, region_len: int, *, searchable: bool = True) -> str:
