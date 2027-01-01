@@ -24,7 +24,9 @@ function socketRecord(): Record<string, ConnectionSocketState> {
  *
  * A connection whose sockets were all torn down keeps its last settled state until the roster
  * answers again (`noteRosterAnswered`), so pruning an idle socket to a stopped gateway does not
- * hand the machine back to the roster's older "reachable".
+ * hand the machine back to the roster's older "reachable". A pending dial (connecting) keeps that
+ * settled state alongside it: the live report is shown while the dial runs, and the settled state
+ * is what remains if the dial is torn down before it ever opens or closes.
  */
 export const $connectionSockets = atom<Readonly<Record<string, ConnectionSocketState>>>(socketRecord())
 
@@ -47,19 +49,26 @@ const SOCKET_STATE: Partial<Record<ConnectionState, ConnectionSocketState>> = {
 const RANK: Record<ConnectionSocketState, number> = { closed: 0, connecting: 1, open: 2 }
 
 function publish(): void {
-  // `settled` only ever holds connections with no live socket (a report clears it).
+  // A live report is the current word for its connection; `settled` fills in the connections
+  // with no live socket (including one whose only socket is a dial that has not settled).
   const next = socketRecord()
 
   for (const [connectionId, { state }] of settled) {
     next[connectionId] = state
   }
 
+  const liveState = socketRecord()
+
   for (const { connectionId, state } of live.values()) {
-    const seen = next[connectionId]
+    const seen = liveState[connectionId]
 
     if (!seen || RANK[state] > RANK[seen]) {
-      next[connectionId] = state
+      liveState[connectionId] = state
     }
+  }
+
+  for (const connectionId of Object.keys(liveState)) {
+    next[connectionId] = liveState[connectionId]
   }
 
   const current = $connectionSockets.get()
@@ -88,7 +97,14 @@ export function reportConnectionSocket(socket: object, connectionId: null | stri
   }
 
   live.set(socket, { connectionId, state: mapped })
-  settled.delete(connectionId)
+
+  // A pending dial has no verdict of its own yet: keep the last settled state until the dial
+  // opens or closes (or is torn down), so cancelling it cannot hand the connection back to the
+  // roster's older word.
+  if (mapped !== 'connecting') {
+    settled.delete(connectionId)
+  }
+
   publish()
 }
 

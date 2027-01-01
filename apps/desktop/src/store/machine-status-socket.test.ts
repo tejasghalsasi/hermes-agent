@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { HermesGateway } from '@/api/client'
 
+import { $connectionSockets, $openConnectionSockets } from './connection-sockets'
 import { $fleetRoster, _resetFleetRosterForTests, refreshFleetRoster } from './fleet-roster'
 import {
   closeSecondaryGateways,
@@ -194,6 +195,49 @@ it('a pruned socket to a stopped gateway keeps the machine down until the roster
   boxDeferred = false
   await askRoster()
   expect(boxState()).toBe('closed')
+  boxUp = true
+  await askRoster()
+  expect(boxState()).toBe('open')
+})
+
+/** Box was up, its socket dropped and the pruner settled it closed; then a new dial starts slowly and
+ *  is cancelled while it is still connecting. Leaves the store in that post-cancel state. */
+async function beginCancelledDial(): Promise<void> {
+  await openBox()
+  expect(boxState()).toBe('open')
+
+  boxUp = false
+  sockets.at(-1)!.drop()
+  await vi.advanceTimersByTimeAsync(SECONDARY_MIN_LIFETIME_MS + 1_000)
+  pruneSecondaryGateways(new Set())
+  expect(boxState()).toBe('closed')
+
+  boxUp = true
+  openDelayMs = 5_000
+  const opened = openGatewayForAgent('box', 'default')
+  opened.catch(() => undefined)
+  await vi.advanceTimersByTimeAsync(50)
+  expect(boxState()).toBe('connecting')
+  expect($connectionSockets.get()['box']).toBe('connecting')
+
+  boxUp = false
+  closeSecondaryGateways()
+  await vi.advanceTimersByTimeAsync(5_100)
+}
+
+it('a cancelled new dial keeps the settled closed verdict', async () => {
+  await beginCancelledDial()
+
+  expect(boxState()).toBe('closed')
+  expect($connectionSockets.get()['box']).toBe('closed')
+  expect([...$openConnectionSockets.get()]).toEqual([])
+})
+
+it('a roster recheck after a cancelled dial stays closed; a reachable answer restores it', async () => {
+  await beginCancelledDial()
+  await askRoster()
+  expect(boxState()).toBe('closed')
+
   boxUp = true
   await askRoster()
   expect(boxState()).toBe('open')
