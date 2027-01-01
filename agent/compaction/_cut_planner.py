@@ -149,17 +149,28 @@ def _assistant_anchored_cut(
     last_asst = find_last_assistant_idx(messages, head_end, is_summary=is_summary)
     if last_asst < 0:
         return cut
+    # The tool-call presence and the span price are tracked across candidates instead of re-scanned per
+    # candidate: a long single reply with many rejected anchors would otherwise price the suffix quadratically
+    # (#181213). The running span equals sum(map(price, range(new_cut, cut))) at every step.
+    last_tool_call = next((i for i in range(cut - 1, head_end, -1) if messages[i].get("tool_calls")), -1)
+    prev_cut: int | None = None
+    span_tokens = 0
     for anchor in _reply_turn_start_candidates(
         list(messages), last_asst, is_summary, lower_bound=head_end, is_real_user=is_real_user_turn,
     ):
         if anchor >= cut:
             return cut
         new_cut = max(align_boundary_backward(messages, anchor), head_end + 1)
-        if not (
-            new_cut < cut and allow_split_turn
-            and any(messages[i].get("tool_calls") for i in range(new_cut, cut))
-            and sum(map(price, range(new_cut, cut))) > soft_ceiling
-        ):
+        if new_cut >= cut or not allow_split_turn or last_tool_call < new_cut:
+            return new_cut
+        if prev_cut is None:
+            span_tokens = sum(map(price, range(new_cut, cut)))
+        elif new_cut > prev_cut:
+            span_tokens -= sum(map(price, range(prev_cut, new_cut)))
+        elif new_cut < prev_cut:
+            span_tokens += sum(map(price, range(new_cut, prev_cut)))
+        prev_cut = new_cut
+        if span_tokens <= soft_ceiling:
             return new_cut
     return cut
 
