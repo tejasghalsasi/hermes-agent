@@ -326,7 +326,9 @@ module.exports = {
     // Hermes state is deliberately shared with unpackaged CLI/gateway
     // processes. Pair the manifest's disabled virtualization properties with
     // the restricted capability that permits unvirtualized AppData/HKCU writes.
-    capabilities: ['unvirtualizedResources'],
+    // The microphone device capability is what lets packaged dictation
+    // (getUserMedia audio) through the Windows app-capability check.
+    capabilities: ['unvirtualizedResources', 'microphone'],
     showNameOnTiles: true
   },
   linux: {

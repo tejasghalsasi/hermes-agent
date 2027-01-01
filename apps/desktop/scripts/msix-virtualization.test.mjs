@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, expect, test } from 'vitest'
 import { stageChannelManifest } from '../../../scripts/msix-shared.mjs'
 import { stageReleaseManifest, stageStoreManifest } from './before-build.mjs'
@@ -76,4 +76,16 @@ test('store, release, canary and channel MSIX manifests keep write virtualisatio
 test('the builder config requests unvirtualizedResources for MSIX packages', () => {
   const config = require('../electron-builder.config.cjs')
   expect(config.msix.capabilities).toContain('unvirtualizedResources')
+})
+
+test('the builder config declares the microphone device capability for MSIX dictation', async () => {
+  const config = require('../electron-builder.config.cjs')
+  expect(config.msix.capabilities).toContain('microphone')
+  // The installed app-builder-lib is what turns these names into AppxManifest XML:
+  // check the emitted DeviceCapability element, not only the config array.
+  const builderDist = path.dirname(require.resolve('app-builder-lib'))
+  const { buildCapabilitiesXml } = await import(
+    pathToFileURL(path.join(builderDist, 'targets', 'win', 'winAppUtil.js')).href
+  )
+  expect(buildCapabilitiesXml(config.msix.capabilities)).toContain('<DeviceCapability Name="microphone"/>')
 })
