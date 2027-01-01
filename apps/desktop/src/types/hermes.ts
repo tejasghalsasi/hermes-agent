@@ -294,6 +294,9 @@ export interface EnvVarInfo {
   // the dedicated Messaging page. The Keys page hides these to avoid
   // duplicating the richer channel-configuration UI.
   channel_managed?: boolean
+  // True when the provider holds an explicit credential-pool entry in auth.json
+  // (`hermes auth add`) even though no .env value exists. `is_set` stays .env-only.
+  credential_pool?: boolean
   description: string
   is_password: boolean
   is_set: boolean

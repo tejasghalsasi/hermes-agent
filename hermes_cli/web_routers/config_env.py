@@ -391,19 +391,47 @@ async def get_env_vars(profile: Optional[str] = None):
     return await asyncio.to_thread(_get_env_vars_sync, profile)
 
 
+def _credential_pool_providers() -> frozenset[str]:
+    """Provider slugs whose credential-pool slice holds an explicit Hermes-created entry.
+
+    ``hermes auth add`` stores an API key in auth.json ``credential_pool.<provider>``
+    instead of ``.env``; GET /api/env only reads ``.env``, so the Desktop Providers page
+    called that provider unconfigured (#181184). Only explicit sources count (manual add,
+    device code, PKCE), the same rule as auth.is_provider_explicitly_configured; borrowed
+    ambient sources stay excluded. Never returns a secret, only presence.
+    """
+    try:
+        from hermes_cli.auth import _pool_entry_is_explicit, read_credential_pool
+        pool = read_credential_pool()
+        return frozenset(
+            str(provider_id).strip().lower()
+            for provider_id, entries in pool.items()
+            if isinstance(entries, list) and any(_pool_entry_is_explicit(entry) for entry in entries)
+        )
+    except Exception:  # health: allow BLE001 -- a presence hint must not break the env listing
+        _log.debug("credential pool presence probe failed", exc_info=True)
+        return frozenset()
+
+
 def _get_env_vars_sync(profile: Optional[str] = None):
     with _config_profile_scope(profile), SAVE_GATE.read():
         env_on_disk = load_env()
+        pool_providers = _credential_pool_providers()
     channel_keys = _channel_managed_env_keys()
     catalog_meta = _catalog_provider_env_metadata()
 
     def _row(var_name: str, info: dict, *, custom: bool = False) -> dict:
         value = env_on_disk.get(var_name)
         cat_meta = catalog_meta.get(var_name) or {}
+        provider = str(cat_meta.get("provider", "") or "").strip().lower()
         # Hand OPTIONAL_ENV_VARS prose wins where present; the catalog fills any
         # gaps (description/url) and always supplies provider grouping hints.
         return {
             "is_set": bool(value),
+            # A provider key stored by an explicit auth flow lives in auth.json
+            # credential_pool.<provider>, not in .env: report that presence beside
+            # the .env-only is_set so Desktop can show the provider as configured.
+            "credential_pool": bool(provider) and provider in pool_providers,
             "redacted_value": redacted_credential_preview(value),
             "description": info.get("description") or cat_meta.get("description", ""),
             "url": info.get("url") if info.get("url") is not None else cat_meta.get("url"),

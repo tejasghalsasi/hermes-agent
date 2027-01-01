@@ -814,6 +814,24 @@ describe('ProvidersSettings', () => {
     expect(await screen.findByText('No providers match your search.')).toBeTruthy()
   })
 
+  it('lists a provider whose key lives only in the credential pool as configured', async () => {
+    // `hermes auth add openrouter` writes auth.json credential_pool.openrouter, not
+    // OPENROUTER_API_KEY in .env. GET /api/env reports that as credential_pool on the
+    // row; the Providers list must count it as configured instead of hiding it
+    // behind "Add key". See issue #181184.
+    $shellChoice.set(true)
+    getEnvVars.mockResolvedValue({
+      ACME_API_KEY: keyVar({ credential_pool: true, provider: 'acme', provider_label: 'Acme' }),
+      ZEBRA_API_KEY: keyVar({ provider: 'zebra', provider_label: 'Zebra' })
+    })
+    listOAuthProviders.mockResolvedValue({ providers: [] })
+
+    render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />)
+
+    await screen.findByText('Acme')
+    expect(screen.queryByText('Zebra')).toBeNull()
+  })
+
   it('expands and scrolls to the provider named by a ?key= deep link', async () => {
     Element.prototype.scrollIntoView = vi.fn()
     getEnvVars.mockResolvedValue({

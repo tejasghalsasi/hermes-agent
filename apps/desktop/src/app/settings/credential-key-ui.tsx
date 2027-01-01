@@ -301,7 +301,7 @@ export function CredentialKeyCard({
       <div className={cn('grid grid-cols-1 items-start gap-x-3 gap-y-1.5 @2xl:gap-y-3', LIST_ROW_COLUMNS)}>
         <div className="flex h-8 min-w-0 items-center gap-2">
           <span
-            className={cn('size-2 shrink-0 rounded-full', info.is_set ? 'bg-primary' : 'bg-(--ui-stroke-secondary)')}
+            className={cn('size-2 shrink-0 rounded-full', credentialIsConfigured(info) ? 'bg-primary' : 'bg-(--ui-stroke-secondary)')}
           />
 
           <span
@@ -519,6 +519,15 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
       </div>
     </div>
   )
+}
+
+/**
+ * A credential row is configured when a `.env` value is stored OR the provider holds an
+ * explicit credential-pool entry (`hermes auth add`, reported as `credential_pool` on the
+ * GET /api/env row). `is_set` alone misses the pool-only case (#181184).
+ */
+export function credentialIsConfigured(info: EnvVarInfo): boolean {
+  return Boolean(info.is_set || info.credential_pool)
 }
 
 export function credentialRowLabel(varKey: string, info: EnvVarInfo): string {

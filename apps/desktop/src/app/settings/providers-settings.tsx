@@ -45,7 +45,7 @@ import { usePortalShell } from '@/store/shell-variant'
 import type { EnvVarInfo, OAuthProvider } from '@/types/hermes'
 
 import { CliLoginAccounts } from './cli-login-accounts'
-import { isKeyVar, type KeyRowProps, ProviderKeyRows } from './credential-key-ui'
+import { credentialIsConfigured, isKeyVar, type KeyRowProps, ProviderKeyRows } from './credential-key-ui'
 import { CustomEndpointsSettings } from './custom-endpoints-settings'
 import { SettingsCategoryHeading, useEnvCredentials } from './env-credentials'
 import { providerGroup, providerMeta, providerPriority } from './helpers'
@@ -190,7 +190,7 @@ function buildProviderKeyGroups(vars: Record<string, EnvVarInfo>): ProviderKeyGr
         .sort(([a], [b]) => a.localeCompare(b)),
       description: meta?.description ?? primary[1].description,
       docsUrl: meta?.docsUrl ?? primary[1].url ?? undefined,
-      hasAnySet: entries.some(([, i]) => i.is_set),
+      hasAnySet: entries.some(([, i]) => credentialIsConfigured(i)),
       name,
       primary,
       priority: providerPriority(name)
