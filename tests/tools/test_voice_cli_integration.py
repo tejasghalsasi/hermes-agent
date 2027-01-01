@@ -4,6 +4,7 @@ management, TTS/STT wiring, barge-in and the full-duplex listener."""
 import json
 import queue
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -681,4 +682,72 @@ class TestFallbackSpeakArmsBargeMonitor:
         # speak thread came and went without arming the mic.
         assert not cli._monitor_armed.wait(0.05)
         assert cli._monitor_calls == []
+
+
+class TestVoiceOffRestartRace:
+    """#181206: /voice off while a continuous-mode restart is pending must not reopen the mic."""
+
+    @staticmethod
+    def _after_turn_cli():
+        cli = _make_voice_cli(_voice_mode=True, _voice_continuous=True, _voice_tts=True)
+        cli._app = SimpleNamespace(invalidate=lambda: None)
+        cli._pending_tool_info = {}
+        cli._last_turn_interrupted = False
+        for name in (
+            "_sync_program_status", "_sync_program_resume", "_pet_react_turn_end",
+            "_turn_summary_emit", "_drain_interrupt_queue_to_pending_input",
+            "_maybe_complete_loop_tick_after_turn", "_recover_terminal_after_interrupt",
+            "_drain_process_notifications",
+        ):
+            setattr(cli, name, lambda *a, **k: None)
+        cli._maybe_continue_goal_after_turn = lambda **kwargs: None
+        return cli
+
+    @patch("cli._cprint")
+    @patch("speech.voice.mode.stop_playback")
+    def test_after_turn_restart_does_not_start_recording_after_voice_off(self, _sp, _cp, monkeypatch):
+        cli = self._after_turn_cli()
+        started = threading.Event()
+        cli._voice_start_recording = lambda: started.set()
+
+        class _TtsDoneThatTurnsVoiceOff:
+            """The restart thread blocks in wait(); /voice off clears the flags and sets it."""
+
+            def wait(self, timeout=None):
+                cli._disable_voice_mode()
+                return True
+
+            def set(self):
+                pass
+
+            def is_set(self):
+                return True
+
+        cli._voice_tts_done = _TtsDoneThatTurnsVoiceOff()
+        monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+
+        cli._tui_after_turn()
+
+        assert not started.wait(1.0), "mic reopened after /voice off"
+        assert cli._voice_mode is False
+
+    def test_async_restart_thread_does_not_start_recording_after_voice_off(self, monkeypatch):
+        cli = _make_voice_cli(_voice_mode=True, _voice_continuous=True)
+        started = threading.Event()
+        cli._voice_start_recording = lambda: started.set()
+        captured = {}
+
+        class _DeferredThread:
+            def __init__(self, target=None, daemon=False, **kwargs):
+                captured["target"] = target
+
+            def start(self):
+                pass
+
+        monkeypatch.setattr("hermes_cli.cli_voice_mixin.threading.Thread", _DeferredThread)
+        cli._voice_restart_recording_async()
+        cli._voice_mode = False
+        cli._voice_continuous = False
+        captured["target"]()
+        assert not started.is_set(), "mic reopened after /voice off"
 

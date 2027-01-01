@@ -295,6 +295,10 @@ class CLITuiRuntimeMixin:
                     # A barge-in capture already owns the mic and submits the interruption itself.
                     if self._voice_barge_capture.is_set():
                         return
+                    # /voice off (or a manual stop) during the wait above clears both flags and
+                    # releases _voice_tts_done: never open the mic for a mode that is already off.
+                    if not (self._voice_mode and self._voice_continuous):  # ty: ignore[missing-attribute]
+                        return
                     self._voice_start_recording()
                     self._app.invalidate()
                 except Exception as e:

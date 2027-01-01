@@ -182,6 +182,10 @@ class CLIVoiceMixin:
         from cli import _DIM, _RST, _cprint
         def _restart_recording():
             try:
+                # Voice mode can be turned off after the spawn and before this thread runs:
+                # re-check the flags so a stopped mode never reopens the microphone.
+                if not (self._voice_mode and self._voice_continuous):
+                    return
                 self._voice_start_recording()
                 self._voice_invalidate()
             except Exception as e:
