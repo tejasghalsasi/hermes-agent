@@ -69,13 +69,13 @@ class WsPublisherTransport:
             try:
                 with self._lock:
                     ws = self._ws
-                    if ws is not None:
-                        ws.send(item)  # type: ignore[union-attr]
+                if ws is not None:
+                    ws.send(item)  # type: ignore[union-attr]
             except Exception as exc:
                 _log.debug("event publisher write failed: %s", exc)
                 with self._lock:
                     self._dead = True
-                    ws = self._ws or ws
+                    ws = self._ws
                     self._ws = None
                 if ws is not None:
                     with contextlib.suppress(Exception):
@@ -100,9 +100,9 @@ class WsPublisherTransport:
                 self._q.put_nowait(_DRAIN_STOP)
             w.join(timeout=3.0)
         self._worker = None
-        if self._ws is None:
+        with self._lock:
+            ws, self._ws = self._ws, None
+        if ws is None:
             return
-        with contextlib.suppress(Exception), self._lock:
-            if self._ws is not None:
-                self._ws.close()  # type: ignore[union-attr]
-        self._ws = None
+        with contextlib.suppress(Exception):
+            ws.close()  # type: ignore[union-attr]
