@@ -668,8 +668,8 @@ def resolve_effective_model(
 def _model_sort_key(model_id: str, prefix: str) -> tuple:
     """Sort key preferring higher versions after the family prefix, then ranked suffix tokens.
 
-    With prefix ``"mimo"``: ``mimo-v2.5-pro`` -> (-2.5, 0, 'pro'), ``mimo-v2.5`` -> (-2.5, 1, ''),
-    ``mimo-v2-omni`` -> (-2.0, 1, 'omni')."""
+    With prefix ``"mimo"``: ``mimo-v2.5-pro`` -> ((-2.5, 1.0), 0, 'pro'), ``mimo-v2.5`` ->
+    ((-2.5, 1.0), 1, ''), ``mimo-v2-omni`` -> ((-2.0, 1.0), 1, 'omni')."""
     # Strip the prefix (and optional "/" separator for aggregator slugs)
     rest = model_id[len(prefix):].removeprefix("/").lstrip("-").strip()
     nums, suffix_buf = _split_version_suffix(rest)
@@ -679,7 +679,15 @@ def _model_sort_key(model_id: str, prefix: str) -> tuple:
     # and would dwarf real point versions; keep them as a trailing tiebreaker so bare IDs sort
     # before their dated snapshots and newer snapshots before older. The 19_000_101 threshold
     # reclassifies only 8-digit stamps (mistral-large-2411, gpt-4-0613 keep sorting as versions).
-    version_key = tuple(-n for n in nums if n < 19_000_101)  # negate: higher sorts first
+    # Keep the version components in their own tuple with a positive end-of-version marker:
+    # flattened into the key, a shorter version compared its suffix rank (int) against the other
+    # id's suffix string (mimo-v2.5.0 vs mimo-v2.5-pro raised TypeError). Trailing zero
+    # components are dropped (2.5.0 == 2.5) so a patch zero ties the unpadded version and the
+    # suffix rank still decides between them.
+    version_parts = [n for n in nums if n < 19_000_101]
+    while len(version_parts) > 1 and version_parts[-1] == 0:
+        version_parts.pop()
+    version_key = (tuple([-n for n in version_parts] + [1.0]),)  # negate: higher sorts first
     date_stamp = max((n for n in nums if n >= 19_000_101), default=0.0)
     date_key = (0.0, 0.0) if date_stamp == 0.0 else (1.0, -date_stamp)
 
