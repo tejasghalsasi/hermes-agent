@@ -12,6 +12,7 @@ import {
   prettyJson,
   toolCallFailed,
   type ToolPart,
+  toolCopyPayload,
   toolPreviewOutcome
 } from './fallback-model'
 
@@ -300,6 +301,17 @@ describe('buildToolView file edit diffs', () => {
     expect(view.subtitle).toBe('src/demo.ts')
     expect(view.detail).toBe('')
     expect(view.inlineDiff).toBe(patchDiff)
+  })
+
+  it('labels the copy of an inline diff Copy diff, not Copy file', () => {
+    const call = part({
+      args: { path: 'src/demo.ts' },
+      result: { diff: patchDiff, success: true },
+      toolName: 'patch'
+    })
+    const view = buildToolView(call, patchDiff)
+
+    expect(toolCopyPayload(call, view)).toEqual({ label: 'Copy diff', text: patchDiff })
   })
 
   it('shows path subtitle instead of patch args JSON while pending', () => {

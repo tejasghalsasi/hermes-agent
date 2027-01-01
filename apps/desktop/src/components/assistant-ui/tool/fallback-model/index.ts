@@ -1381,6 +1381,7 @@ export function toolCopyPayload(part: ToolPart, view: ToolView): { label: string
   const copy = {
     command: translateNow('assistant.tool.copyCommand'),
     content: translateNow('assistant.tool.copyContent'),
+    diff: translateNow('assistant.tool.copyDiff'),
     file: translateNow('assistant.tool.copyFile'),
     output: translateNow('assistant.tool.copyOutput'),
     path: translateNow('assistant.tool.copyPath'),
@@ -1455,7 +1456,7 @@ export function toolCopyPayload(part: ToolPart, view: ToolView): { label: string
 
   if (isFileEditTool(part.toolName)) {
     if (view.inlineDiff.trim()) {
-      return { label: copy.file, text: view.inlineDiff }
+      return { label: copy.diff, text: view.inlineDiff }
     }
 
     const path = fileEditPath(args, result)

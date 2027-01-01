@@ -22,6 +22,7 @@ import { SOURCE_VIEW_THEME as SHIKI_THEME } from '@/components/chat/shiki-config
 import { LazyShiki as ShikiHighlighter, ViewportShiki } from '@/components/chat/shiki-highlighter'
 import { ShowInFolderFrom } from '@/components/chat/show-in-folder'
 import { PageLoader } from '@/components/page-loader'
+import { CopyButton } from '@/components/ui/copy-button'
 import { Tip, TipHintLabel, TipKeybindLabel } from '@/components/ui/tooltip'
 import { translateNow, useI18n } from '@/i18n'
 import {
@@ -1000,9 +1001,20 @@ function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, s
   const { t } = useI18n()
   // Export works on the whole rendered report, never a truncated read.
   const exportable = isMarkdown && mode === 'rendered' && !truncated
+  // A truncated read is only a prefix of the file, so never copy it out as the file's text.
+  const copyable = !truncated && text.length > 0
 
   return (
     <>
+      {copyable && (
+        <CopyButton
+          appearance="inline"
+          className="text-[0.625rem] font-bold"
+          iconClassName="size-3"
+          label={t.preview.copyText}
+          text={text}
+        />
+      )}
       <PreviewFileActions filePath={filePath} sessionId={sessionId} />
       {exportable && <ReportExportMenu filePath={filePath} sessionId={sessionId} text={text} />}
       {canEdit && (

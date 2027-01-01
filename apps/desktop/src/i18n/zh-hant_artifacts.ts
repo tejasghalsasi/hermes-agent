@@ -89,6 +89,7 @@ export const zhHantArtifacts = {
     notUtf8: '此檔案不是 UTF-8 編碼，部分字元無法顯示，因此在此處為唯讀。',
     noInlineTitle: '沒有行內預覽',
     noInlineBody: mimeType => `${mimeType || '此檔案類型'} 仍可作為脈絡附件。`,
+    copyText: '複製文字',
     edit: '編輯',
     editing: '編輯中',
     unsavedChanges: '未儲存的變更',

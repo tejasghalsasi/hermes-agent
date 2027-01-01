@@ -4228,6 +4228,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     notUtf8: string
     noInlineTitle: string
     noInlineBody: (mimeType: string) => string
+    copyText: string
     edit: string
     editing: string
     unsavedChanges: string
@@ -4742,6 +4743,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       copyResults: string
       copyQuery: string
       copyFile: string
+      copyDiff: string
       copyPath: string
       failedCalls: (count: number) => string
       notRecordedCalls: (count: number) => string

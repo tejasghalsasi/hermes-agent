@@ -507,6 +507,7 @@ export const arAssistant = {
       copyResults: 'نسخ النتائج',
       copyQuery: 'نسخ الاستعلام',
       copyFile: 'نسخ الملف',
+      copyDiff: 'نسخ الفروق',
       copyPath: 'نسخ المسار',
       failedCalls: (count: number) => `عدد استدعاءات الأدوات الفاشلة: ${count}`,
       notRecordedCalls: (count: number) => `عدد استدعاءات الأدوات الإضافية غير المسجلة: ${count}`,

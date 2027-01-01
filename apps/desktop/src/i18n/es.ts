@@ -5374,6 +5374,7 @@ export const esOverrides = {
     notUtf8: 'Este archivo no está en UTF-8: algunos caracteres no se pueden mostrar, así que aquí es de solo lectura.',
     noInlineTitle: 'Sin vista previa inline',
     noInlineBody: mimeType => `${mimeType || 'Este tipo de archivo'} aún puede adjuntarse como contexto.`,
+    copyText: 'Copiar texto',
     edit: 'Editar',
     editing: 'Edición',
     unsavedChanges: 'Cambios no guardados',
@@ -5880,6 +5881,7 @@ export const esOverrides = {
       copyResults: 'Copiar resultados',
       copyQuery: 'Copiar consulta',
       copyFile: 'Copiar archivo',
+      copyDiff: 'Copiar diff',
       copyPath: 'Copiar ruta',
       failedCalls: (count: number) =>
         `${count} ${count === 1 ? 'llamada a herramienta falló' : 'llamadas a herramientas fallaron'}`,

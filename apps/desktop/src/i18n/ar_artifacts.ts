@@ -87,6 +87,7 @@ export const arArtifacts = {
     notUtf8: 'هذا الملف ليس بترميز UTF-8، لذا لا يمكن عرض بعض الأحرف وهو هنا للقراءة فقط.',
     noInlineTitle: 'لا توجد معاينة مضمّنة',
     noInlineBody: mimeType => `${mimeType || 'هذا النوع من الملفات'} لا يزال بالإمكان إرفاقه كسياق.`,
+    copyText: 'نسخ النص',
     edit: 'تحرير',
     editing: 'جار التحرير',
     unsavedChanges: 'تغييرات غير محفوظة',
