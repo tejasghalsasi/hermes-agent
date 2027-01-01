@@ -304,10 +304,14 @@ def _finalize_voice_delivery(
         return file_str, codec == "opus" or (codec is None and provider in _NATIVE_OPUS_PROVIDERS)
     if not opted_in:
         return file_str, False
-    # Plugin-registered provider (issue #30398). Voice-bubble delivery opts in via
-    # ``TTSProvider.voice_compatible`` (mirrors the command-provider opt-in). Plugins that already write
-    # Opus skip the ffmpeg conversion.
+    # Command/plugin providers opt in to voice delivery, but only platforms that need Opus
+    # (OPUS_VOICE_PLATFORMS / plugin opus_voice surfaces) should pay for the ffmpeg transcode.
+    # Browser/local surfaces (want_opus False) keep the provider's native container so WebKit
+    # can play it; the voice_compatible flag still marks media for platforms that transcode at
+    # send time (Discord).
     if not file_str.endswith(".ogg"):
+        if not want_opus:
+            return file_str, True
         file_str = _convert_to_opus(file_str) or file_str
     return file_str, file_str.endswith(".ogg") and _ensure_opus_codec(file_str) in (None, "opus")
 
