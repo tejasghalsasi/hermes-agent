@@ -618,7 +618,8 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
           ...(plan.runId ? { HandoffRun: plan.runId } : {})
         },
         deps.hermesHome,
-        await windowsHandoffEnvironment(updateRoot, deps.hermesHome, updateStartedAt, plan.runId)
+        await windowsHandoffEnvironment(updateRoot, deps.hermesHome, updateStartedAt, plan.runId),
+        scriptHandoff.launcherPath
       )
 
       child = spawnUpdaterProcess(wrapped.command, wrapped.args, {

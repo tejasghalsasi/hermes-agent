@@ -359,10 +359,15 @@ export interface ResolveUpdateScriptHandoffDeps {
   fileExists?: (candidate: string) => boolean
 }
 
+/** Launcher started with -File inside the cmd wrapper; reads HERMES_UPDATE_HANDOFF. */
+export const HANDOFF_LAUNCHER_SCRIPT = 'handoff-launcher.ps1'
+
 export interface UpdateScriptHandoff {
   command: string
   args: string[]
   scriptPath: string
+  /** Repo launcher to start with -File instead of the inline -EncodedCommand, when the checkout ships it. */
+  launcherPath?: string
 }
 
 /**
@@ -402,10 +407,17 @@ export function resolveUpdateScriptHandoff(
     path.join(updateRoot, 'scripts', 'desktop-update.ps1')
   ]) {
     if (exists(candidate)) {
+      // The repo launcher (scripts/desktop-update/handoff-launcher.ps1) lets the
+      // Windows hand-off start PowerShell with -File instead of the inline
+      // -EncodedCommand that behaviour-based antivirus flags (#181445). Older
+      // checkouts without it keep the encoded launcher.
+      const launcherPath = path.join(path.dirname(candidate), HANDOFF_LAUNCHER_SCRIPT)
+
       return {
         command: 'powershell',
         args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', candidate],
-        scriptPath: candidate
+        scriptPath: candidate,
+        ...(exists(launcherPath) ? { launcherPath } : {})
       }
     }
   }
@@ -453,6 +465,9 @@ function windowsSystem32(): string {
   return path.win32.join(process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows', 'System32')
 }
 
+// Fallback launcher for checkouts that do not ship handoff-launcher.ps1 yet:
+// behaviour-based antivirus flags -EncodedCommand as a malware pattern (#181445),
+// so a shipped launcher is started with -File instead (wrapHandoffForDetachedConsole).
 // cmd parses even quoted paths. Only this constant crosses its command line;
 // Windows PowerShell 5.1 needs a hashtable (not a string array) for named binding.
 const WINDOWS_HANDOFF_LAUNCHER = Buffer.from(
@@ -496,7 +511,8 @@ export function wrapHandoffForDetachedConsole(
   script: string,
   parameters: Record<string, string | number | boolean>,
   cwd: string,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  launcherPath?: string
 ): { command: string; args: string[]; env: NodeJS.ProcessEnv; cwd: string; detached: false } {
   // Resolve PowerShell relative to System32, never PATH or a package being swapped.
   const system32 = windowsSystem32()
@@ -511,6 +527,12 @@ export function wrapHandoffForDetachedConsole(
 
   childEnv.HERMES_UPDATE_HANDOFF = JSON.stringify({ script, parameters, cwd })
 
+  // cmd.exe expands %VAR% even inside quotes, so a launcher path carrying one of
+  // its metacharacters keeps the encoded launcher rather than risk a split command.
+  // A plain path with spaces is quoted by libuv and reaches PowerShell as one argument.
+  const launcher =
+    launcherPath !== undefined && !/[%&|^<>"\r\n]/.test(launcherPath) ? launcherPath : null
+
   return {
     command: path.win32.join(system32, 'cmd.exe'),
     cwd: system32,
@@ -524,8 +546,7 @@ export function wrapHandoffForDetachedConsole(
       '-NonInteractive',
       '-ExecutionPolicy',
       'Bypass',
-      '-EncodedCommand',
-      WINDOWS_HANDOFF_LAUNCHER
+      ...(launcher !== null ? ['-File', launcher] : ['-EncodedCommand', WINDOWS_HANDOFF_LAUNCHER])
     ],
     detached: false
   }

@@ -173,6 +173,20 @@ test('resolveUpdateScriptHandoff prefers the repo script on Windows when present
   assert.deepEqual(handoff.args, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', expected])
 })
 
+test('resolveUpdateScriptHandoff names the repo launcher once the checkout ships it', () => {
+  const root = String.raw`C:\Users\hermes\AppData\Local\hermes\hermes-agent`
+  const expected = path.join(root, 'scripts', 'desktop-update', 'windows.ps1')
+  const launcher = path.join(root, 'scripts', 'desktop-update', 'handoff-launcher.ps1')
+
+  const handoff = resolveUpdateScriptHandoff(root, {
+    isWindows: true,
+    fileExists: candidate => candidate === expected || candidate === launcher
+  })
+
+  assert.ok(handoff)
+  assert.equal(handoff.launcherPath, launcher)
+})
+
 test('resolveUpdateScriptHandoff falls back to the pre-reorg flat path', () => {
   const root = String.raw`C:\Users\hermes\AppData\Local\hermes\hermes-agent`
   const legacy = path.join(root, 'scripts', 'desktop-update.ps1')
@@ -231,6 +245,40 @@ test('wrapHandoffForDetachedConsole runs the script inside a non-detached hidden
   assert.equal(wrapped.args.at(-2), '-EncodedCommand')
   assert.doesNotMatch(wrapped.args.join(' '), /[%&|^<>]/)
   assert.deepEqual(JSON.parse(wrapped.env.HERMES_UPDATE_HANDOFF!), { script: expected, parameters, cwd: root })
+})
+
+test('wrapHandoffForDetachedConsole starts the shipped launcher with -File instead of -EncodedCommand', () => {
+  const root = String.raw`C:\Users\hermes\AppData\Local\hermes\hermes-agent`
+  const launcher = path.join(root, 'scripts', 'desktop-update', 'handoff-launcher.ps1')
+  const wrapped = wrapHandoffForDetachedConsole(
+    path.join(root, 'scripts', 'desktop-update', 'windows.ps1'),
+    { Branch: 'main' },
+    root,
+    {},
+    launcher
+  )
+
+  assert.deepEqual(wrapped.args.slice(0, 3), ['/d', '/s', '/c'])
+  assert.equal(wrapped.args.at(-2), '-File')
+  assert.equal(wrapped.args.at(-1), launcher)
+  assert.ok(!wrapped.args.includes('-EncodedCommand'))
+  assert.doesNotMatch(wrapped.args.join(' '), /[%&|^<>]/)
+})
+
+test('wrapHandoffForDetachedConsole keeps the encoded launcher for a cmd-unsafe launcher path', () => {
+  const launcher = String.raw`C:\Users\Tom & Jerry\AppData\Local\hermes\hermes-agent\scripts\desktop-update\handoff-launcher.ps1`
+
+  const wrapped = wrapHandoffForDetachedConsole('windows.ps1', { Channel: 'main' }, 'cwd', {}, launcher)
+
+  assert.equal(wrapped.args.at(-2), '-EncodedCommand')
+})
+
+test('the repo ships the hand-off launcher beside windows.ps1', async () => {
+  const launcher = path.resolve(import.meta.dirname, '../../..', 'scripts', 'desktop-update', 'handoff-launcher.ps1')
+  const text = await fs.readFile(launcher, 'utf8')
+
+  assert.match(text, /HERMES_UPDATE_HANDOFF/)
+  assert.match(text, /ConvertFrom-Json/)
 })
 
 const windows = process.platform === 'win32'
