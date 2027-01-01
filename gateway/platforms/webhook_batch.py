@@ -11,6 +11,9 @@ A batch is claimed atomically: the timer, ``max_events`` and a manual flush all 
 object, so whichever runs first starts the one run and the others find nothing to start. Events
 that arrive after the pop form the next batch, which waits until the running batch finishes.
 Only ever driven from the aiohttp event loop, so there is no locking.
+
+Each accepted event is also spooled to disk before its ``202`` (``webhook_batch_spool``), so a
+gateway stop while it waits or runs does not lose it: the next start restores the stored events.
 """
 
 from __future__ import annotations
@@ -18,8 +21,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
+
+from gateway.platforms import webhook_batch_spool
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +69,7 @@ class QueuedEvent:
     event_type: str
     prompt: str
     render: Optional[Callable[[int], str]] = None  # the same prompt held to a character limit
+    possibly_handled: bool = False  # restored from a run that was in flight when the gateway stopped
 
 
 @dataclass
@@ -87,12 +94,20 @@ class CronEventBatcher:
         self._clock = clock
         self._pending: dict[tuple[str, str], _Batch] = {}
         self._running: dict[tuple[str, str], asyncio.Task] = {}
+        self._running_events: dict[tuple[str, str], list[QueuedEvent]] = {}
 
     def status(self, key: tuple[str, str]) -> dict[str, Any]:
         batch = self._pending.get(key)
         return {"pending": len(batch.events) if batch else 0,
                 "delivery_ids": [e.delivery_id for e in batch.events] if batch else [],
                 "running": key in self._running}
+
+    def held(self) -> set[tuple[str, str]]:
+        """(route_name, delivery_id) pairs a pending or a running batch already carries."""
+        pairs = {(e.route_name, e.delivery_id) for batch in self._pending.values() for e in batch.events}
+        for events in self._running_events.values():
+            pairs.update((e.route_name, e.delivery_id) for e in events)
+        return pairs
 
     def add(self, key: tuple[str, str], event: QueuedEvent, settings: dict) -> dict[str, Any]:
         """Queue one event; returns the key's status after it (``queued`` False for a held id)."""
@@ -156,11 +171,13 @@ class CronEventBatcher:
         self._running[key] = task
 
     async def _run_then_next(self, key: tuple[str, str], events: list[QueuedEvent]) -> None:
+        self._running_events[key] = events
         try:
             await self._run(key, events)
         except Exception:
             logger.exception("[webhook] batched run failed job=%s profile=%s", key[1], key[0])
         finally:
+            self._running_events.pop(key, None)
             self._running.pop(key, None)
             nxt = self._pending.get(key)
             if nxt is not None and nxt.ready:
@@ -172,6 +189,13 @@ class CronEventBatcher:
             batch = self._pending[key]
             batch.ready = True
             self._settle(key, batch)
+        waiting = {f"{key[0] or 'default'}/{key[1]}": [e.delivery_id for e in batch.events]
+                   for key, batch in self._pending.items()}
+        running = {f"{key[0] or 'default'}/{key[1]}": [e.delivery_id for e in events]
+                   for key, events in self._running_events.items()}
+        if waiting or running:
+            logger.warning("[webhook] Shutdown leaves batched cron events unfinished; the stored events are "
+                           "restored on the next start. waiting=%s running=%s", waiting or "none", running or "none")
 
 
 def _share_one_limit(events: list[QueuedEvent]) -> list[str]:
@@ -187,31 +211,85 @@ def _share_one_limit(events: list[QueuedEvent]) -> list[str]:
 
 def batch_context(events: list[QueuedEvent]) -> str:
     """Per-run context listing every queued event, oldest first."""
+    restored = sum(1 for e in events if e.possibly_handled)
+    prefix = ""
+    if restored:
+        prefix = (f"NOTE: {restored} of these {len(events)} webhook event(s) come from a run that was already "
+                  f"in flight when the gateway stopped. That run may have handled them in part; check before "
+                  f"repeating a side effect.\n\n")
     if len(events) == 1:
         e = events[0]
-        return (f"This run was triggered by webhook event '{e.event_type}' on route '{e.route_name}' "
+        body = (f"This run was triggered by webhook event '{e.event_type}' on route '{e.route_name}' "
                 f"(not the schedule).\n\n{e.prompt}")
+        return prefix + body
     parts = [f"This run was triggered by {len(events)} webhook events (not the schedule), queued together "
              f"for one run. Handle every one of them."]
     for i, (e, prompt) in enumerate(zip(events, _share_one_limit(events), strict=True), 1):
         parts.append(f"### Event {i} of {len(events)}: '{e.event_type}' on route '{e.route_name}' "
                      f"(delivery {e.delivery_id})\n{prompt}")
-    return "\n\n".join(parts)
+    return prefix + "\n\n".join(parts)
 
 
 async def run_cron_batch(adapter, key: tuple[str, str], events: list[QueuedEvent]) -> None:
     """Fire the job once for the batch; when the run is not claimed (job busy, paused, missing) give
     the delivery ids back so the provider's retries are accepted instead of dropped as duplicates."""
     profile = key[0] or None
+    home = adapter._batch_spool_home
+    entries = [(e.route_name, e.delivery_id) for e in events]
+    try:
+        # A record found in flight after a restart is one an interrupted run may have handled in part.
+        await asyncio.to_thread(webhook_batch_spool.mark_in_flight, home, entries)
+    except OSError:
+        logger.warning("[webhook] Could not mark the batched events in flight in the spool", exc_info=True)
     with adapter._profile_scope(profile):  # a trimmed event is saved in the routed profile's home
         context = batch_context(events)
     result = await adapter._fire_cron_job(key[1], context, events[0].route_name, profile)
-    if not (result or {}).get("claimed"):
+    outcome = result or {}
+    if not outcome.get("claimed"):
         by_route: dict[str, list[str]] = {}
         for e in events:
             by_route.setdefault(e.route_name, []).append(e.delivery_id)
         for route_name, ids in by_route.items():
             await adapter._release_deliveries(profile, route_name, tuple(ids))
+    elif not outcome.get("success"):
+        return  # an interrupted or failed claimed run keeps its records: the next start retries with the marker
+    try:
+        await asyncio.to_thread(webhook_batch_spool.discard, home, entries)
+    except OSError:
+        logger.warning("[webhook] Could not remove finished batched events from the spool", exc_info=True)
+
+
+def restore_cron_batches(adapter) -> int:
+    """Re-queue batched events stored before a restart; returns how many events were re-queued.
+
+    A record whose route no longer carries a ``batch`` block stays in the spool (it is logged) so a
+    configuration fixed later can still deliver it.
+    """
+    home = adapter._batch_spool_home
+    try:
+        records = webhook_batch_spool.load(home)
+    except OSError:
+        logger.exception("[webhook] Could not read the batched event spool; stored events were not restored")
+        return 0
+    held = adapter._batcher.held()
+    restored = 0
+    skipped: set[str] = set()
+    for record in records:
+        route_name = record["route"]
+        route = adapter._routes.get(route_name)
+        if not isinstance(route, dict) or not route.get("cron_job") or not isinstance(route.get("batch"), dict):
+            skipped.add(route_name)
+            continue
+        if (route_name, record["delivery_id"]) in held:
+            continue  # an earlier restore in this process already holds this event
+        event = QueuedEvent(record["delivery_id"], route_name, record["event_type"], record["prompt"],
+                            possibly_handled=record["state"] != webhook_batch_spool.STATE_QUEUED)
+        adapter._batcher.add(batch_key(record.get("profile") or None, str(route["cron_job"])), event, route["batch"])
+        restored += 1
+    if skipped:
+        logger.warning("[webhook] Kept stored batch events whose route no longer batches: %s",
+                       ", ".join(sorted(skipped)))
+    return restored
 
 
 async def queue_cron_event(adapter, route_config: dict, route_name: str, event_type: str, delivery_id: str,
@@ -219,11 +297,25 @@ async def queue_cron_event(adapter, route_config: dict, route_name: str, event_t
                            render: Optional[Callable[[int], str]] = None):
     from aiohttp import web  # lazy: the adapter is only constructed when aiohttp is installed
     job_ref = str(route_config["cron_job"])
+    try:
+        await asyncio.to_thread(webhook_batch_spool.enqueue, adapter._batch_spool_home, route_name, delivery_id,
+                                event_type, job_ref, profile or "", prompt, time.time())
+    except OSError:
+        logger.exception("[webhook] Could not store batched event %s on route %s", delivery_id, route_name)
+        await adapter._release_deliveries(profile, route_name, (delivery_id,))
+        return web.json_response({"route": route_name, "cron_job": job_ref, "event": event_type,
+                                  "delivery_id": delivery_id, "status": "error",
+                                  "error": "Batch event could not be stored; retry this delivery"}, status=503)
     state = adapter._batcher.add(batch_key(profile, job_ref),
                                  QueuedEvent(delivery_id, route_name, event_type, prompt, render), route_config["batch"])
     body = {"route": route_name, "cron_job": job_ref, "event": event_type, "delivery_id": delivery_id,
             "pending": state["pending"], "running": state["running"]}
     if state.get("full"):
+        try:
+            await asyncio.to_thread(webhook_batch_spool.discard, adapter._batch_spool_home, [(route_name, delivery_id)])
+        except OSError:
+            logger.warning("[webhook] Could not drop the refused batched event %s from the spool", delivery_id,
+                           exc_info=True)
         await adapter._release_deliveries(profile, route_name, (delivery_id,))
         return web.json_response({**body, "status": "error", "error": "Batch queue is full"}, status=429)
     return web.json_response({**body, "status": "queued"}, status=202)

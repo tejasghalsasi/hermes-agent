@@ -47,7 +47,8 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.tcp_site import start_tcp_site
 from gateway.platforms import webhook_replay
 from gateway.platforms.webhook_batch import (
-    CronEventBatcher, handle_batch_control, queue_cron_event, run_cron_batch, validate_batch_config)
+    CronEventBatcher, handle_batch_control, queue_cron_event, restore_cron_batches, run_cron_batch,
+    validate_batch_config)
 from gateway.platforms.webhook_coalesce import WebhookCoalescer, validate_coalesce_config
 from gateway.platforms.webhook_filters import DEFAULT_SCRIPT_TIMEOUT_SECONDS, WebhookRouteProcessor
 from gateway.platforms.webhook_mcp_events import (
@@ -300,6 +301,8 @@ class WebhookAdapter(BasePlatformAdapter):
         # Opt-in per-route debounce of rapid same-entity events (route ``coalesce`` block). #92066
         self._coalescer = WebhookCoalescer(dispatch=self._spawn_agent_run, render=self._render_prompt)
         # Opt-in queue of distinct events for one cron job run (cron_job route ``batch`` block).
+        # Its durable spool lives in the gateway's own home: one batcher serves every served profile.
+        self._batch_spool_home = get_hermes_home()
         self._batcher = CronEventBatcher(run=lambda key, events: run_cron_batch(self, key, events), clock=time.time)
 
     @property
@@ -367,6 +370,9 @@ class WebhookAdapter(BasePlatformAdapter):
         self._mark_connected(listener_base=listener_base_url(self._host, self._port))
         logger.info("[webhook] Listening on %s:%d — routes: %s", self._host or "* (all interfaces, IPv4+IPv6)",
                     self._port, ", ".join(self._routes.keys()) or "(none configured)")
+        restored = restore_cron_batches(self)
+        if restored:
+            logger.info("[webhook] Restored %d batched cron event(s) stored before the restart", restored)
         self._wire_plugin_handlers(None)
         return True
 
