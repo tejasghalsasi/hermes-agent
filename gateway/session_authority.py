@@ -22,6 +22,7 @@ from gateway.session_contract import (
     CANONICAL_GATEWAY_PROTOCOL, SUBSCRIPTION_REQUIRED, AdmissionReceipt, PendingAdmission, SessionActor, SessionHandle,
     SessionRef, Submission, SubscriptionSnapshot)
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
+from gateway.session_authority_rows import admission_row
 from gateway.session_backfills.legacy_rows import backfill_compression_created_sources, backfill_legacy_session_owners
 from gateway.session_events import READ_THEN_LOCK_READS, Overtaken, SessionEvents
 from gateway import session_input_cancel, session_queue_hold, session_queued_controls
@@ -61,15 +62,12 @@ messaging_admission: ContextVar[bool | asyncio.Future | None] = ContextVar('mess
 route_order = count(1)
 
 
-def admission_row(record):
-    """The admission row dict of *record* (None stays None) that the drain, the settlement and the
-    producers read; a claim's row keeps its ``transcript_mark``."""
-    if record is None:
-        return None
-    row = asdict(record)
-    row.pop('queued_owner_epoch', None)
-    row.pop('batch', None)
-    return row
+def _stale_generation_refusal(handle: SessionHandle) -> AuthorityRefusal:
+    """A stale-generation refusal carrying the owner's current fences, as session.mutate does."""
+    refusal = AuthorityRefusal('stale_generation')
+    refusal.revision = handle.revision  # ty: ignore[missing-attribute]
+    refusal.execution_generation = handle.execution_generation  # ty: ignore[missing-attribute]
+    return refusal
 
 
 @dataclass
@@ -1357,7 +1355,7 @@ class SessionAuthority:
             return await stop_returned(self, actor, ref, self.sessions[ref.session_id], on_stopped)
         handle = self._handle(ref)
         if handle.execution_generation != generation:
-            raise AuthorityRefusal('stale_generation')
+            raise _stale_generation_refusal(handle)
         live, agent, parent, stopped = self.sessions[ref.session_id], None, None, False
         if handle.execution_state == 'running' and live.handed_off_generation == generation:
             raise AuthorityRefusal('runtime_draining')
@@ -1485,7 +1483,7 @@ class SessionAuthority:
     def check_approval_generation(self, session_id, generation):
         handle = self._handle(SessionRef(self.profile_id, session_id))
         if handle.execution_generation != generation or handle.execution_state != "running":
-            raise AuthorityRefusal("stale_generation")
+            raise _stale_generation_refusal(handle)
 
     def with_running_generation(self, session_id, generation, apply):
         """Run *apply()* under ``live.event_stream.lock`` while *generation* is running, with no storage
