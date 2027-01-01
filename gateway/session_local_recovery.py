@@ -201,7 +201,8 @@ def restorable_receipt(authority, sid):
     from gateway.session_local_adoption import _binding
     from gateway.session_policy import restore_policy
     receipt, source, route, entry = owned_receipt(authority, sid)
-    restore_policy(receipt['policy'])
+    row = authority_persistence(authority).sessions.get(receipt['entry']['session_id'])
+    restore_policy(receipt['policy'], created_source=getattr(row, 'created_source', None))
     judged = authority_persistence(authority).bindings.restorable(_binding(receipt))
     if judged.current_target == receipt['entry']['session_id']:
         return receipt, entry
@@ -248,7 +249,8 @@ def prepare_local_session(authority, sid, *, catch_up=True):
         # The catch-up writes, so the receipt as stored must already be this owner's (#140060).
         receipt, source, route, entry = owned_receipt(authority, sid)
         adopted = _with_untracked_compression(authority, sid, receipt) if catch_up else receipt
-        policy = restore_policy(adopted['policy'])
+        row = authority_persistence(authority).sessions.get(adopted['entry']['session_id'])
+        policy = restore_policy(adopted['policy'], created_source=getattr(row, 'created_source', None))
         if adopted is not receipt:  # re-read after a catch-up: check the copy that will be served
             receipt, entry = adopted, _checked_entry(authority, adopted, source, route)
         from gateway.session_local_adoption import _binding

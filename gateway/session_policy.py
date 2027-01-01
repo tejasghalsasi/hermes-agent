@@ -1259,6 +1259,41 @@ def _stored_policy(data):
     return LocalSessionPolicy(**stored)
 
 
+def _local_dm_platform(value) -> str | None:
+    """The platform a Desktop local-DM creation origin names, or None when it names no local surface."""
+    if not isinstance(value, str):
+        return None
+    label = CREATE_SOURCE_ALIASES.get(value, value)
+    if label in STORED_AS_LOCAL:
+        return SURFACES[label]
+    if value in {SURFACES[name] for name in STORED_AS_LOCAL}:
+        return value
+    return None
+
+
+def _adopt_local_local_surface(policy, created_source=None):
+    """Resolve a stored ``local/local`` receipt's platform from its creation surface.
+
+    Older Desktop local-DM receipts persisted the ``local`` placeholder for both source and
+    platform; the platform is recoverable from the session row's ``created_source`` (passed at
+    restore) or the receipt's own ``request_json['source']``. Anything unresolvable stays for
+    ``_check_stored_surface`` to refuse.
+    """
+    if policy.source != 'local' or policy.platform != 'local':
+        return policy
+    platform = _local_dm_platform(created_source)
+    if platform is None:
+        try:
+            request = json.loads(policy.request_json)
+        except (TypeError, ValueError):
+            request = None
+        platform = _local_dm_platform(request.get('source') if isinstance(request, dict) else None)
+    if platform is None:
+        return policy
+    from dataclasses import replace
+    return replace(policy, platform=platform)
+
+
 def _check_stored_surface(policy) -> None:
     """Refuse a receipt whose source/platform is not a surface pair this build knows, by name."""
     from gateway.session_a2a import is_forward_policy
@@ -1276,17 +1311,18 @@ def _check_stored_surface(policy) -> None:
                                         f'{policy.platform} is not a known surface pair')
 
 
-def restore_policy(data):
+def restore_policy(data, *, created_source=None):
     """Reject incomplete private policy rather than rebuilding from current defaults.
 
     Every refusal names the check that fired (``AuthorityRefusal.field`` / ``.detail``) so the gateway
     log and the client can tell the reasons' many checks apart instead of reporting the bare
     ``storage_unavailable`` (#148540). The wire code stays ``storage_unavailable``. The checks accept
     exactly the shapes our own writers persist (an empty model, a peer-refreshed ``local`` label, a
-    cwd spelled for the other OS, a key another build wrote) and nothing looser.
+    local/local receipt whose platform is recoverable from its creation source, a cwd spelled for
+    the other OS, a key another build wrote) and nothing looser.
     """
     try:
-        policy = _stored_policy(data)
+        policy = _adopt_local_local_surface(_stored_policy(data), created_source)
         _check_stored_surface(policy)
         if not isinstance(policy.cwd, str) or not _stored_cwd_is_absolute(policy.cwd):
             raise _policy_refused('cwd', 'the stored working directory is missing or not absolute')
