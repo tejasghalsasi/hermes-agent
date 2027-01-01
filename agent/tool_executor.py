@@ -1794,8 +1794,9 @@ def _run_sequential_call(
     tool_start_time: float,
 ) -> tuple[_ManagedToolResult, float]:
     """Run one sequential call with its spinner/error policy; returns ``(managed, duration)``.
-    KeyboardInterrupt (registry tools only) emits results for THIS and every remaining call
-    before re-raising so the tool-call turn keeps matching results (alternation)."""
+    KeyboardInterrupt (registry tools only) records THIS call's effect as unknown (it may have
+    acted before raising) and emits skipped results for every remaining call before re-raising,
+    so the tool-call turn keeps matching results (alternation)."""
     _spinner_result = None
     try:
         managed = _run_sequential_tool_execution_middleware(
@@ -1815,6 +1816,12 @@ def _run_sequential_call(
         with contextlib.suppress(Exception):
             agent.interrupt("keyboard interrupt", tool_reason=_REASON_USER_INTERRUPT)
         _spinner_result = ref.emit_cancelled(agent, tool_start_time)
+        active_content = (
+            f"[Tool execution cancelled — {ref.name} was already running, so its effects are unknown. "
+            f"Check what it changed before repeating it. {interrupt_skip_wording(agent)}]"
+        )
+        messages.append(tag_turn_row(make_tool_result_message(
+            ref.name, active_content, ref.call_id, effect_disposition="unknown")))
         _append_skipped_tool_results(
             agent, messages, remaining_calls, ref.task_id,
             content=f"[Tool execution cancelled — {{name}} was skipped. {interrupt_skip_wording(agent)}]",
@@ -1931,7 +1938,7 @@ def _execute_tool_calls_sequential(agent, assistant_message, messages: list, eff
             agent, dispatch, ref,
             scope_block=pc.scope_block,
             messages=messages,
-            remaining_calls=tool_calls[i - 1:],
+            remaining_calls=tool_calls[i:],
             display_index=i,
             tool_start_time=tool_start_time,
         )
