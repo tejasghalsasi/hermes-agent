@@ -12,6 +12,15 @@ from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
 
+
+def _frozen_json_object(raw):
+    """The JSON object a frozen policy text column holds, or ``{}`` for corrupt/non-object JSON."""
+    try:
+        value = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
 CREATE_FIELDS = frozenset({'request_id', 'source', 'cwd', 'model', 'toolsets',
                            'provider', 'base_url', 'reasoning', 'max_turns', 'ignore_rules', 'api_key', 'editor',
                            'yolo', 'safe_mode', 'ignore_user_config',
@@ -244,7 +253,7 @@ class LocalSessionPolicy:
         endpoint. Explicit choices (create-time reasoning / tier / toolsets, a session ``/reasoning`` until
         reset, a pick that still holds) are applied over the followed defaults; frozen secrets of followed
         sections are never recovered."""
-        config = present_sections(json.loads(self.config_json))
+        config = present_sections(_frozen_json_object(self.config_json))
         live = self.read_profile(authority)
         if self.config_secret_ref is not None and authority is not None and secrets:
             from gateway.session_policy_credentials import disable_dropped_secrets, recover_config_secrets
@@ -259,7 +268,7 @@ class LocalSessionPolicy:
                 target[path[-1]] = value
             disable_dropped_secrets(config, getattr(recovered, 'dropped', ()), getattr(recovered, 'session', None),
                                     getattr(recovered, 'reported_as', None))
-        model, request = self.model, json.loads(self.request_json)
+        model, request = self.model, _frozen_json_object(self.request_json)
         chose = picks_own_route(self, config, request)
         if live is not None:
             frozen = config.get('model') or {}
@@ -315,15 +324,16 @@ class LocalSessionPolicy:
         # Read ~8-10 times a turn on the event loop, and a frozen policy's config is a whole profile:
         # parse once per (immutable) policy; ``replace()`` builds a fresh instance with its own cache.
         # Explicit config bypass wins even for a restored RPC request that also asked to follow.
-        return not self.ignore_user_config and (json.loads(self.request_json).get('follow_profile_config') is True
-                                                or json.loads(self.config_json).get(FOLLOW_ADOPTED) is True)
+        return not self.ignore_user_config and (
+            _frozen_json_object(self.request_json).get('follow_profile_config') is True
+            or _frozen_json_object(self.config_json).get(FOLLOW_ADOPTED) is True)
 
     @cached_property
     def follows_mcp(self):
         """Whether this session re-reads the profile's live toolsets and ``mcp_servers`` each turn:
         a following local-surface session without editor MCP servers or an explicit toolset pick."""
         return (self.follows_profile and self.source in SURFACES and self.editor_mcp_json is None
-                and 'toolsets' not in json.loads(self.request_json))
+                and 'toolsets' not in _frozen_json_object(self.request_json))
 
     @property
     def followed_sections(self):

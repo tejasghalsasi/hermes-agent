@@ -241,20 +241,24 @@ def desktop_bot_chat(authority, session_id, policy):
     A chat whose frozen config runs its turns in a managed worker stays too: the worker serves
     the ``cli`` surface only, and moved, every turn would be refused ``unsupported_managed_policy``.
     """
-    from gateway.session_policy import SURFACES
+    from gateway.session_policy import SURFACES, present_sections
     if (policy.ignore_user_config or policy.source not in TERMINAL_SURFACES
             or policy.platform != SURFACES[policy.source]):
         return policy
-    if managed_workers_on(policy.config()):  # the frozen snapshot, as ``policy_if_managed`` reads it
+    request = _frozen_json_object(policy.request_json)
+    config = _frozen_json_object(policy.config_json)
+    if request is None or config is None:
+        return policy
+    if managed_workers_on(present_sections(config)):  # the frozen snapshot, as ``policy_if_managed`` reads it
         return policy
     if not canonical_bot_chat(authority_persistence(authority), session_id):
         return policy
     toolsets = policy.toolsets
-    if 'toolsets' not in json.loads(policy.request_json) and policy.editor_mcp_json is None:
+    if 'toolsets' not in request and policy.editor_mcp_json is None:
         # The Desktop's own toolsets, under ``_resolve_toolsets``'s rule for an unpicked selection.
         from agent.skill_utils import parse_config_string_list
         from tools.toolsets import CLIENT_SURFACE_TOOLSETS
-        agent = json.loads(policy.config_json).get('agent')
+        agent = config.get('agent')
         disabled = set(parse_config_string_list((agent if isinstance(agent, dict) else {}).get('disabled_toolsets')))
         toolsets = tuple(sorted(set(toolsets) | (set(CLIENT_SURFACE_TOOLSETS) - (disabled - {'desktop_ui'}))))
     return replace(policy, source='gui', platform=SURFACES['gui'], toolsets=toolsets)
@@ -331,8 +335,11 @@ def trial_chat(authority, session_id, policy):
     """Whether *policy* carries ``FOLLOW_ADOPTED`` because the chat was created on the welcome trial and has
     not left it, not because it is a Bot Chat an earlier build froze (``follow_bot_chat``) or a branch of one."""
     from gateway.session_policy import FOLLOW_ADOPTED
-    if (not policy.follows_profile or json.loads(policy.config_json).get(FOLLOW_ADOPTED) is not True
-            or 'follow_profile_config' in json.loads(policy.request_json)):
+    config = _frozen_json_object(policy.config_json)
+    request = _frozen_json_object(policy.request_json)
+    if (not policy.follows_profile or config is None or request is None
+            or config.get(FOLLOW_ADOPTED) is not True
+            or 'follow_profile_config' in request):
         return False
     store, seen = authority_persistence(authority), set()
     while session_id and session_id not in seen and (row := store.sessions.get(session_id)) is not None:
