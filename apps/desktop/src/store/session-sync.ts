@@ -5,7 +5,34 @@
 // data already lives in the backend, the other window just doesn't know to look.
 const CHANNEL = 'hermes:sessions'
 
+/** Targeted unread-flag update between Desktop windows (no backend round trip). */
+export interface SessionUnreadPeerMessage {
+  type: 'unread'
+  owner: string
+  id: string
+  unread: boolean
+  lastReadAt?: number | null
+}
+
+export type SessionUnreadPeerPayload = Omit<SessionUnreadPeerMessage, 'type'>
+
 const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(CHANNEL)
+
+function isUnreadPeerMessage(value: unknown): value is SessionUnreadPeerMessage {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+
+  const data = value as Record<string, unknown>
+
+  return (
+    data.type === 'unread' &&
+    typeof data.owner === 'string' &&
+    typeof data.id === 'string' &&
+    typeof data.unread === 'boolean' &&
+    (data.lastReadAt === undefined || data.lastReadAt === null || typeof data.lastReadAt === 'number')
+  )
+}
 
 // A window that mutated the session list (created / titled a chat) tells the
 // others to refresh. A BroadcastChannel never delivers to its own poster, so the
@@ -14,12 +41,43 @@ export function broadcastSessionsChanged(): void {
   channel?.postMessage(1)
 }
 
+/**
+ * Tell sibling windows about one already-applied unread write. They patch their
+ * local rows directly instead of paying for a PATCH or a full list refresh.
+ */
+export function broadcastSessionUnread(message: SessionUnreadPeerPayload | SessionUnreadPeerMessage): void {
+  channel?.postMessage('type' in message ? message : { type: 'unread', ...message })
+}
+
 export function onSessionsChanged(handler: () => void): () => void {
   if (!channel) {
     return () => {}
   }
 
-  channel.addEventListener('message', handler)
+  const listener = (event: MessageEvent) => {
+    // Legacy broadcast is the bare `1` ping; typed messages have their own listeners.
+    if (event.data === 1) {
+      handler()
+    }
+  }
 
-  return () => channel.removeEventListener('message', handler)
+  channel.addEventListener('message', listener)
+
+  return () => channel.removeEventListener('message', listener)
+}
+
+export function onPeerUnread(handler: (message: SessionUnreadPeerMessage) => void): () => void {
+  if (!channel) {
+    return () => {}
+  }
+
+  const listener = (event: MessageEvent) => {
+    if (isUnreadPeerMessage(event.data)) {
+      handler(event.data)
+    }
+  }
+
+  channel.addEventListener('message', listener)
+
+  return () => channel.removeEventListener('message', listener)
 }

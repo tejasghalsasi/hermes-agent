@@ -26,6 +26,7 @@ import { type SessionInfo, setSessionUnreadRemote } from '@/hermes'
 import { isMessagingSource } from '@/lib/session-source'
 
 import { nextDeltaFenceTick } from './delta-refresh-watermarks'
+import { broadcastSessionUnread, type SessionUnreadPeerMessage } from './session-sync'
 import { ownerLookupSessionRows, sessionMatchesStoredId, setCronSessions, setMessagingSessions, setSessions } from './session'
 
 export const UNREAD_WRITE_GUARD_MS = 10_000
@@ -134,6 +135,38 @@ function patchUnread(row: SessionInfo, unread: boolean, owner: string, readAt = 
   setCronSessions(patch)
 }
 
+/** Apply a sibling window's already-persisted unread write locally (no PATCH, no list fetch). */
+export function applyPeerUnread(message: SessionUnreadPeerMessage): void {
+  const patch = (rows: SessionInfo[]) => {
+    let changed = false
+    const next = rows.map(row => {
+      if (row.id !== message.id || ownerKey(row) !== message.owner) {
+        return row
+      }
+
+      const hasReadAt = message.lastReadAt !== undefined
+
+      if (row.unread === message.unread && (!hasReadAt || row.last_read_at === message.lastReadAt)) {
+        return row
+      }
+
+      changed = true
+
+      return {
+        ...row,
+        unread: message.unread,
+        ...(message.lastReadAt !== undefined && { last_read_at: message.lastReadAt })
+      }
+    })
+
+    return changed ? next : rows
+  }
+
+  setSessions(patch)
+  setMessagingSessions(patch)
+  setCronSessions(patch)
+}
+
 /** Toggle the persisted unread flag: optimistic row update, then PATCH, then
  *  roll back visibly if the write fails. No-op for runtime-only sessions (a
  *  brand-new chat with no persisted row yet — there is nothing to flag). */
@@ -158,7 +191,14 @@ export async function markSessionUnread(target: string | SessionInfo, unread: bo
   guard.set(storedId, entry)
   $unreadWriteGuard.set(guard)
 
-  patchUnread(row, unread, route)
+  const readAt = writtenReadAt(row, unread)
+  patchUnread(row, unread, route, readAt)
+  broadcastSessionUnread({
+    owner: route,
+    id: storedId,
+    unread,
+    ...(readAt !== undefined && { lastReadAt: readAt })
+  })
 
   try {
     // A row listed from another gateway names its owner: the write must go
