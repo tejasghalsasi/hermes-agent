@@ -18,6 +18,8 @@ import os
 import signal
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import psutil
@@ -246,6 +248,76 @@ def test_slash_worker_close_reaps_zombie_and_closes_fds(monkeypatch):
         assert calls["terminate"] == calls["kill"] == 1
     assert calls["wait"] >= 2  # reaped after both terminate and kill
     assert calls["stdin"] == calls["stdout"] == calls["stderr"] == 1
+
+
+def test_slash_worker_close_returns_while_a_descendant_holds_an_output_pipe(monkeypatch):
+    """A descendant that inherited the worker's stdout keeps the drain thread inside ``read()``,
+    so ``stream.close()`` waits on the wrapper lock until the descendant exits (#181208): close()
+    hands the output streams to a helper and returns bounded instead of joining that wait."""
+    held = threading.Event()
+    closed = {"stdin": 0, "stdout": 0, "stderr": 0}
+
+    class HeldStream:
+        def __init__(self, name, blocks=False):
+            self.name, self.blocks = name, blocks
+
+        def close(self):
+            if self.blocks:
+                held.wait(timeout=5)
+            closed[self.name] += 1
+
+    class FakeProc:
+        pid = 424242
+        stdin, stdout, stderr = HeldStream("stdin"), HeldStream("stdout", blocks=True), HeldStream("stderr")
+
+        def poll(self):
+            return 0  # the leader already exited; the descendant still holds the pipe
+
+        def terminate(self):
+            pass
+
+        def kill(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(server.os, "killpg", lambda pgid, sig: None, raising=False)
+    worker = object.__new__(server._SlashWorker)
+    worker.proc = FakeProc()
+
+    started = time.monotonic()
+    worker.close()
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 0.6, f"close() waited {elapsed:.3f}s for a held output pipe"
+    assert closed["stdin"] == 1 and closed["stdout"] == 0
+    held.set()
+    wait_until(lambda: closed["stdout"] == closed["stderr"] == 1, what="the output streams closed after EOF")
+
+
+def test_slash_worker_close_probes_the_group_once_when_the_leader_already_exited(monkeypatch):
+    """A dead leader sent no signal, so one existence probe is enough; the 1 s reap poll is only
+    for members this close just killed (#181208)."""
+    class FakeProc:
+        pid = 424242
+        stdin = stdout = stderr = None
+
+        def poll(self):
+            return 0
+
+    probes = []
+    monkeypatch.setattr(server.os, "killpg", lambda pgid, sig: probes.append(sig), raising=False)
+    monkeypatch.setattr(process_identity, "release_process_groups", lambda pgids: pytest.fail("a live group was released"))
+    worker = object.__new__(server._SlashWorker)
+    worker.proc = FakeProc()
+
+    started = time.monotonic()
+    worker.close()
+    elapsed = time.monotonic() - started
+
+    assert probes == [0]
+    assert elapsed < 0.5, f"close() polled the dead worker's group for {elapsed:.3f}s"
 
 
 # A gateway started before the owned-child update: it runs its OLD code (plain Popen, --parent-pid,

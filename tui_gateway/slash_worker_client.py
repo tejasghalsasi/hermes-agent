@@ -152,9 +152,19 @@ class _SlashWorker:
         try:
             _stop_worker_group(proc)
         finally:
-            for stream in (proc.stdin, proc.stdout, proc.stderr):
-                with contextlib.suppress(Exception):
-                    stream.close()
+            # stdin is the write side: no reader thread holds its lock, so close it inline. The
+            # drain threads hold the stdout/stderr wrapper locks while they block in read(), so
+            # closing either stream here waits until the last writer of the pipe exits - a
+            # descendant that inherited the pipe can keep it open long after the worker is gone
+            # (#181208). Hand both to a helper and wait briefly: a stream already at EOF closes
+            # at once, a held one finishes on the helper when its drain thread returns.
+            with contextlib.suppress(Exception):
+                proc.stdin.close()
+            from agent.memory_provider import spawn_context_thread
+
+            closer = spawn_context_thread(_close_output_streams, name="slash-worker-close", args=(proc,))
+            closer.start()
+            closer.join(timeout=_STREAM_CLOSE_JOIN_S)
 
 
 def _stop_worker_group(proc) -> None:
@@ -177,7 +187,8 @@ def _stop_worker_group(proc) -> None:
     # Only a leader still alive on entry proves the number is still this worker's group. A worker
     # that already died leaves its group to the owner-death supervisor rather than risk signalling
     # a recycled pgid.
-    if proc.poll() is None:
+    alive = proc.poll() is None
+    if alive:
         for sig in (signal.SIGTERM, signal.SIGKILL):  # windows-footgun: ok — POSIX-only, Windows returned above
             # Members that outlive the leader keep the group (and its number) alive.
             with contextlib.suppress(OSError):
@@ -185,7 +196,19 @@ def _stop_worker_group(proc) -> None:
             with contextlib.suppress(Exception):
                 proc.wait(timeout=1)
     # Killed members are reaped by init asynchronously; one still alive after that stays covered.
-    release_process_group_once_empty(pgid, proc=proc)
+    # A dead leader on entry means this close signalled nothing, so one existence probe is enough:
+    # an empty group is released now and a group with survivors stays covered by the supervisor.
+    release_process_group_once_empty(pgid, proc=proc, timeout=1.0 if alive else 0.0)
+
+
+_STREAM_CLOSE_JOIN_S = 0.2
+
+
+def _close_output_streams(proc) -> None:
+    """Close the worker's output streams off the closing thread so a held pipe cannot block it."""
+    for stream in (proc.stdout, proc.stderr):
+        with contextlib.suppress(Exception):
+            stream.close()
 
 
 def register(server) -> None:
