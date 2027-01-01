@@ -11,6 +11,8 @@ siblings, bounded by ``MEDIA_GROUP_MAX_WAIT_SECONDS`` so one stuck download cann
 import asyncio
 import contextlib
 import functools
+import os
+import time
 from typing import Any, Iterator, Optional
 
 from agent.context_references import inert_references
@@ -114,12 +116,78 @@ def media_group_wait_seconds(adapter: Any) -> float:
         "media_group_wait_seconds", adapter.MEDIA_GROUP_WAIT_SECONDS, max_value=_MAX_WAIT_SECONDS_CEILING)
 
 
+# A reply to one album item should carry the whole album (#181503): Telegram puts the same
+# media_group_id on every member message, but the merged album turn keeps only the first item's
+# message_id and the pending album map is emptied at flush. Keep a bounded, time-limited
+# (chat_id, media_group_id) -> ordered member attachments map so cache_replied_media can attach
+# every member when the user replies to any one of them.
+ALBUM_REPLY_TTL_SECONDS = 3600.0
+ALBUM_REPLY_MAX_ALBUMS = 64
+ALBUM_REPLY_ATTR = "_album_reply_members"
+
+
+def _album_kind(media_type: str) -> str:
+    mime = (media_type or "").lower()
+    if mime.startswith("image/"):
+        return "image"
+    if mime.startswith("video/"):
+        return "video"
+    if mime.startswith("audio/"):
+        return "audio"
+    return "document"
+
+
+def remember_album_members(adapter: Any, media_group_id: str, event: MessageEvent) -> None:
+    """Record one album item's cached attachments under (chat_id, media_group_id) for replies."""
+    urls = list(getattr(event, "media_urls", None) or [])
+    source = getattr(event, "source", None)
+    chat_id = str(getattr(source, "chat_id", "") or "")
+    message_id = str(getattr(event, "message_id", "") or "")
+    if not urls or not chat_id or not message_id or not media_group_id:
+        return
+    types = list(getattr(event, "media_types", None) or [])
+    names = list(getattr(event, "media_filenames", None) or [])
+    store = adapter.__dict__.setdefault(ALBUM_REPLY_ATTR, {})
+    now = time.monotonic()
+    for key in [k for k, (at, _members) in store.items() if now - at > ALBUM_REPLY_TTL_SECONDS]:
+        store.pop(key, None)
+    key = (chat_id, str(media_group_id))
+    record = store.get(key)
+    members = record[1] if record else []
+    if not any(m["message_id"] == message_id for m in members):
+        for i, path in enumerate(urls):
+            mtype = types[i] if i < len(types) else ""
+            name = names[i] if i < len(names) and names[i] else os.path.basename(path)
+            members.append({"message_id": message_id, "path": path, "media_type": mtype,
+                            "kind": _album_kind(mtype), "display_name": name})
+    if record is None and len(store) >= ALBUM_REPLY_MAX_ALBUMS:
+        store.pop(min(store, key=lambda k: store[k][0]), None)
+    store[key] = (now, members)
+
+
+def album_reply_members(adapter: Any, chat_id: str, media_group_id: str, message_id: str) -> list[dict]:
+    """The retained album attachments when ``message_id`` is a member of ``media_group_id``."""
+    store = adapter.__dict__.get(ALBUM_REPLY_ATTR) or {}
+    key = (str(chat_id), str(media_group_id or ""))
+    record = store.get(key)
+    if record is None:
+        return []
+    recorded_at, members = record
+    if time.monotonic() - recorded_at > ALBUM_REPLY_TTL_SECONDS:
+        store.pop(key, None)
+        return []
+    if not any(m["message_id"] == str(message_id or "") for m in members):
+        return []
+    return list(members)
+
+
 async def queue_media_group_event(adapter: Any, media_group_id: str, event: MessageEvent) -> None:
     """Merge an album item into its pending event and (re)arm the album's flush."""
     adapter._note_arrival(event)
     if adapter._should_drop_delayed_delivery():
         adapter._hold_inbound_event(event, where="media-group-enqueue")
         return
+    remember_album_members(adapter, str(media_group_id), event)
     media_group_id = adapter._merge_into_pending(adapter._media_group_events, media_group_id, event)
     adapter._accept_update()
     prior_task = adapter._media_group_tasks.get(media_group_id)

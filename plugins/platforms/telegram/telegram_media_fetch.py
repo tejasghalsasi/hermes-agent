@@ -13,10 +13,11 @@ import asyncio
 import logging
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from plugins.platforms.telegram.telegram_media_group import caption_text
+from plugins.platforms.telegram.telegram_media_group import album_reply_members, caption_text
 
 logger = logging.getLogger("plugins.platforms.telegram.adapter")
 
@@ -118,6 +119,24 @@ async def cache_replied_media(adapter: Any, msg: Any, event: Any) -> None:
     # only this, so another reply's attachment note never joins the clarify answer.
     if event.typed_text is None:
         event.typed_text = (event.text or "").strip()
+    # A reply to one item of an album carries the whole album when its members were retained (#181503).
+    chat_id = getattr(getattr(msg, "chat", None), "id", None)
+    if chat_id is None:
+        chat_id = getattr(getattr(event, "source", None), "chat_id", None)
+    album = album_reply_members(adapter, "" if chat_id is None else str(chat_id),
+                                getattr(reply_msg, "media_group_id", None) or "",
+                                getattr(reply_msg, "message_id", "") or "")
+    if album:
+        for member in album:
+            if member["path"] in event.media_urls:
+                continue
+            cached = SimpleNamespace(path=member["path"], kind=member["kind"],
+                                     display_name=member["display_name"], media_type=member["media_type"])
+            note = f"[Replied-to {cached.kind} '{cached.display_name}' saved at: {cached.path}]"
+            adapter._attach_cached(event, cached, note, "[Telegram] Cached replied-to album %s at %s",
+                                   retype=not event.media_urls)
+            event.media_origin[cached.path] = "quoted"
+        return
     status, cached = await adapter._download_observed_media(reply_msg, "replied-to media")
     if status == "ok":
         spoken = getattr(reply_msg, "voice", None) is not None and not getattr(
