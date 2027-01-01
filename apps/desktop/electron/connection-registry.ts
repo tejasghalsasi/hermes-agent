@@ -819,10 +819,12 @@ export function shouldRetrySshInventory(
 
 const PROFILE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
 
-/** Turn `ls ~/.hermes/profiles` output into roster names. Always includes
- *  `default`. Drops rollback snapshots and junk lines. */
+/** Turn `ls ~/.hermes/profiles` output into roster names. Drops rollback snapshots and junk
+ *  lines. A host listing exactly one named profile and no `default` is a single-agent backend:
+ *  that profile is its only agent, so no `default` row is invented beside it. Everything else
+ *  includes `default` (an empty listing is still the default agent). */
 export function parseRemoteProfileListing(text: string): string[] {
-  const names = new Set<string>(['default'])
+  const names = new Set<string>()
 
   for (const raw of String(text || '').split(/\r?\n/)) {
     const name = raw.trim()
@@ -838,7 +840,13 @@ export function parseRemoteProfileListing(text: string): string[] {
     names.add(name)
   }
 
-  return ['default', ...[...names].filter(name => name !== 'default').sort()]
+  const named = [...names].filter(name => name !== 'default').sort()
+
+  if (!names.has('default') && named.length === 1) {
+    return named
+  }
+
+  return ['default', ...named]
 }
 
 /** The remote profile a source's `profile` scope actually runs: a pinned

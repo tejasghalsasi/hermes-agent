@@ -42,14 +42,20 @@ export interface SshProfileInventoryDeps {
   log: (line: string) => void
 }
 
-/** Profile names in an `/api/profiles` answer. The root HERMES_HOME is an agent too; older backends
- *  list only the named profiles. */
+/** Profile names in an `/api/profiles` answer. On a multi-agent host the root HERMES_HOME is an
+ *  agent too; older backends list only the named profiles, so `default` is added for them. A
+ *  backend answering with exactly one named profile is a single-agent backend: that profile is
+ *  its only agent, and nothing is invented beside it. */
 export function profileNamesFromApi(body: any): string[] {
   const names = Array.isArray(body?.profiles)
-    ? body.profiles.map(row => String(row?.name || '').trim()).filter(Boolean)
+    ? [...new Set<string>(body.profiles.map((row: any) => String(row?.name || '').trim()).filter(Boolean))]
     : []
 
-  return names.includes('default') ? names : ['default', ...names]
+  if (names.includes('default') || names.length === 1) {
+    return names
+  }
+
+  return ['default', ...names]
 }
 
 export function createSshProfileInventory(deps: SshProfileInventoryDeps) {

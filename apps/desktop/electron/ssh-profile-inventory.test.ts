@@ -74,7 +74,7 @@ it('an ssh machine with no Hermes is no agent machine until Hermes is found on i
   answer = 'HERMES_PRESENT\n'
   vi.advanceTimersByTime(10 * 60_000)
   expect(await inventory.read(box)).not.toBeNull()
-  expect(sshRosterCache.get('box')).toEqual(['default', 'coder'])
+  expect(sshRosterCache.get('box')).toEqual(['coder'])
   expect(notes.of(box)).toEqual({})
 })
 
