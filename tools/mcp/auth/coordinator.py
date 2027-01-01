@@ -1546,6 +1546,16 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 or not await self._is_invalid_client_at_token_endpoint(response)
             ):
                 return
+            # Without a user to authorize again (or a dashboard flow to hand the URL to), deleting the
+            # cached registration only makes the SDK register a fresh dynamic client before the redirect
+            # gate parks the flow: one dead client per retry, none of which can recover a refresh token
+            # bound to the old client. Raise the boundary error the redirect gate would raise, keeping
+            # the cached registration for an interactive `hermes mcp login`.
+            if _auth_flows.get_dashboard_oauth_flow() is None and not _is_interactive():
+                _auth_flows._raise_if_non_interactive(
+                    "MCP OAuth: the authorization server rejected the cached client registration "
+                    "(invalid_client) and no interactive session is available to sign in again."
+                )
             storage = self._hermes_storage()
             cimd_url = getattr(self.context, "client_metadata_url", None)
             if cimd_url and getattr(self.context.client_info, "client_id", None) == cimd_url:
@@ -1562,6 +1572,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 storage.poison_client_registration()
             self.context.client_info = None
             self._initialized = False
+        except OAuthNonInteractiveError:
+            raise
         except Exception as exc:
             self._log_nonfatal("invalid_client detection", exc)
 
