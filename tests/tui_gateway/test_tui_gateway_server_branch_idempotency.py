@@ -148,3 +148,110 @@ def test_session_branch_idempotency_key_dedupes_retry(monkeypatch, tmp_path):
         for k in list(server._sessions):
             server._sessions.pop(k, None)
         server._idempotency_keys.clear()
+
+
+def test_session_branch_concurrent_same_key_returns_one_child(monkeypatch, tmp_path):
+    """#181274: two OVERLAPPING session.branch RPCs carrying one idempotency key
+    answer the SAME child. The registry lookup and the publish are two separate
+    ``_sessions_lock`` acquisitions, so without a per-key lock both requests miss
+    the registry and each builds its own child. The barrier in ``_get_db`` forces
+    that overlap; its 1 s timeout lets a serialized implementation through."""
+
+    class ProfileDB:
+        """The profile store, also its own storage handle: every repository is the store itself."""
+
+        sessions = messages = property(lambda self: self)
+
+        def __init__(self, db_path=None):
+            pass
+
+        def get_title(self, _key):
+            return "parent"
+
+        def next_title_in_lineage(self, current):
+            return f"{current} (branch)"
+
+        def create(self, _spec):
+            pass
+
+        def append_batch(self, session_id, messages, **kwargs):
+            return types.SimpleNamespace(outcomes=())
+
+        def set_title(self, key, title):
+            return True
+
+        def get(self, key):
+            return types.SimpleNamespace(id=key, cwd=str(tmp_path), git_branch=None, git_repo_root=None,
+                                         system_prompt=None)
+
+        def update_cwd(self, *a, **k):
+            return None
+
+        def close(self):
+            return None
+
+    class FakeAgent:
+        def __init__(self):
+            self.model = "test-model"
+            self.session_id = None
+
+    parent = {
+        "session_key": "parent-key",
+        "history": [{"role": "user", "content": "hi"}],
+        "history_lock": threading.Lock(),
+        "running": False,
+        "cols": 80,
+        "profile_home": None,
+        "source": "tui",
+        "agent": FakeAgent(),
+        "created_at": 1.0,
+        "last_active": 1.0,
+        "cwd": str(tmp_path),
+    }
+    server._sessions["parent"] = parent
+    real_for, real_beside = server._persistence_for, server._persistence_beside
+    monkeypatch.setattr(server, "_persistence_beside", lambda db: db if isinstance(db, ProfileDB) else real_beside(db))
+    monkeypatch.setattr(server, "_persistence_for",
+                        lambda db: contextlib.nullcontext(db) if isinstance(db, ProfileDB) else real_for(db))
+    monkeypatch.setattr(server, "_claim_active_session_slot", lambda *a, **k: (None, None))
+    monkeypatch.setattr(server, "_make_agent", lambda *a, **k: FakeAgent())
+    monkeypatch.setattr(server, "_set_session_context", lambda *a, **k: {})
+    monkeypatch.setattr(server, "_clear_session_context", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_resolve_model", lambda: "test-model")
+    monkeypatch.setattr(server, "_session_cwd", lambda s: str(tmp_path))
+    monkeypatch.setattr(server, "_register_session_cwd", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_attach_worker", lambda *a, **k: None)
+    server._idempotency_keys.clear()
+    try:
+        params = {"session_id": "parent", "name": "forked", "idempotency_key": "branch-live-retry-1"}
+        start = threading.Barrier(2, timeout=6)
+        overlapping = threading.Barrier(2, timeout=1)
+
+        def get_db():
+            try:
+                overlapping.wait()
+            except threading.BrokenBarrierError:
+                pass
+            return ProfileDB()
+
+        monkeypatch.setattr(server, "_get_db", get_db)
+
+        def request(i):
+            start.wait()
+            return server.handle_request({"id": str(i), "method": "session.branch", "params": dict(params)})
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(request, [1, 2]))
+        assert all("result" in r for r in results), results
+        assert len({r["result"]["stored_session_id"] for r in results}) == 1, results
+        assert len({r["result"]["session_id"] for r in results}) == 1, results
+        children = [sid for sid in server._sessions if sid != "parent"]
+        assert len(children) == 1, children
+        # The per-key table is refcounted: nothing left behind once the requests settle.
+        assert server._branch_key_locks == {}
+    finally:
+        for k in list(server._sessions):
+            server._sessions.pop(k, None)
+        server._idempotency_keys.clear()

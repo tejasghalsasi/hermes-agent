@@ -5,6 +5,9 @@ the bodies close over server.py globals through ``method_ctx.bind_module`` exact
 publication still runs from the parent's ``register()``.
 """
 
+import contextlib
+import threading
+
 from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
@@ -142,10 +145,51 @@ def _branch_source_history(db, session: dict, old_key: str) -> list:
     return history or _visible_branch_history(in_memory_history)
 
 
+_branch_key_locks: dict[str, threading.Lock] = {}
+_branch_key_holders: dict[str, int] = {}
+_branch_key_locks_guard = threading.Lock()
+
+
+@contextlib.contextmanager
+def _branch_key_lock(idem_key: str):
+    """One lock per idempotency key, held from the registry lookup through publication (#181274).
+
+    The lookup and the publish sit in two separate ``_sessions_lock`` acquisitions, so two
+    concurrent retries with one key both missed the registry and each built a child. The
+    per-key lock is refcounted and dropped when its last holder leaves: unrelated keys never
+    wait on each other and the table only holds keys in flight.
+    """
+    with _branch_key_locks_guard:
+        lock = _branch_key_locks.get(idem_key)
+        if lock is None:
+            lock = threading.Lock()
+            _branch_key_locks[idem_key] = lock
+        _branch_key_holders[idem_key] = _branch_key_holders.get(idem_key, 0) + 1
+    try:
+        with lock:
+            yield
+    finally:
+        with _branch_key_locks_guard:
+            remaining = _branch_key_holders.get(idem_key, 1) - 1
+            if remaining > 0:
+                _branch_key_holders[idem_key] = remaining
+            else:
+                _branch_key_holders.pop(idem_key, None)
+                if _branch_key_locks.get(idem_key) is lock:
+                    _branch_key_locks.pop(idem_key, None)
+
+
 def _branch_live(rid, params: dict, session: dict, *, omit_messages: bool = False) -> dict:
+    idem_key = _str_param(params, "idempotency_key") or None
+    if idem_key is None:
+        return _branch_live_keyed(rid, params, session, None, omit_messages=omit_messages)
+    with _branch_key_lock(idem_key):
+        return _branch_live_keyed(rid, params, session, idem_key, omit_messages=omit_messages)
+
+
+def _branch_live_keyed(rid, params: dict, session: dict, idem_key, *, omit_messages: bool = False) -> dict:
     # Idempotency (#65410, same registry as session.create): a client retrying a
     # branch whose first response was lost gets the SAME child, not a duplicate.
-    idem_key = _str_param(params, "idempotency_key") or None
     if idem_key is not None:
         with _sessions_lock:
             now_gc = time.time()
@@ -186,11 +230,11 @@ def _branch_live(rid, params: dict, session: dict, *, omit_messages: bool = Fals
                             model=_session_default_route(session)[0], copy_fields=_BRANCH_COPY_FIELDS,
                             title_source="user" if params.get("name") else "derived",
                             user_id=_session_auth_user_id(session))
-        except Exception as e:
+        except Exception as e:  # health: allow BLE001 -- the RPC returns the cause to the caller as its error message
             return _err(rid, 5008, f"branch failed: {e}")
     try:
         agent = _build_branch_agent(session, new_sid, new_key, history, source)
-    except Exception as e:
+    except Exception as e:  # health: allow BLE001 -- the RPC returns the cause to the caller as its error message
         return _err(rid, 5000, f"agent init failed on branch: {e}")
     if idem_key is not None:
         with _sessions_lock:
