@@ -654,11 +654,15 @@ def _snapshot_text(path: Path) -> str | None:
 
 
 def _display_diff_path(path: Path) -> str:
-    """Prefer cwd-relative paths in diffs when available."""
+    """Prefer cwd-relative paths in diffs when available.
+
+    The header prefixes ``a/`` and ``b/`` itself, so an absolute path outside cwd drops its
+    leading separator: ``a/Users/...`` rather than ``a//Users/...``.
+    """
     try:
         return str(path.resolve().relative_to(Path.cwd().resolve()))
     except Exception:
-        return str(path)
+        return path.as_posix().lstrip("/")
 
 
 def _resolve_skill_manage_paths(args: dict) -> list[Path]:

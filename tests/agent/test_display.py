@@ -457,6 +457,23 @@ class TestEditSnapshotFileLimits:
                                  function_args={"path": str(created)}, snapshot=snapshot)
         assert diff is not None and "+fresh" in diff
 
+    def test_absolute_path_outside_cwd_keeps_one_slash_in_the_diff_header(self, tmp_path, monkeypatch):
+        cwd = tmp_path / "project"
+        cwd.mkdir()
+        monkeypatch.chdir(cwd)
+        created = tmp_path / "notes" / "created.txt"
+        created.parent.mkdir()
+        snapshot = capture_local_edit_snapshot("write_file", {"path": str(created)}, task_id="default")
+        created.write_text("fresh\n", encoding="utf-8")
+
+        diff = extract_edit_diff("write_file", '{"bytes_written": 6}',
+                                 function_args={"path": str(created)}, snapshot=snapshot)
+        assert diff is not None
+        shown = created.as_posix().lstrip("/")
+        assert f"--- a/{shown}\n" in diff
+        assert f"+++ b/{shown}\n" in diff
+        assert "a//" not in diff and "b//" not in diff
+
 
 class TestEditSnapshotNeedsAKnownLocalBackend:
     """A host snapshot is taken only when the call's backend is positively the local one."""
