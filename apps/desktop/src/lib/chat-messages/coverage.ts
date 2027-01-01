@@ -1,3 +1,5 @@
+import { effectiveToolCall } from '@/lib/tool-media-renderers'
+
 import { appendAssistantTextPart, chatMessageText, normalizeWs as normalizedText, partsText } from './parts'
 import type { ChatMessage, ChatMessagePart } from './types'
 
@@ -139,13 +141,22 @@ export function withoutCoveredAssistantPrefix(stored: ChatMessage[], local: Chat
 }
 
 export function sameToolCall(stored: ChatMessagePart, local: ChatMessagePart): boolean {
-  return (
-    stored.type === 'tool-call' &&
-    local.type === 'tool-call' &&
-    Boolean(stored.toolCallId) &&
-    stored.toolCallId === local.toolCallId &&
-    (!stored.toolName || !local.toolName || stored.toolName === local.toolName)
-  )
+  if (
+    stored.type !== 'tool-call' ||
+    local.type !== 'tool-call' ||
+    !stored.toolCallId ||
+    stored.toolCallId !== local.toolCallId
+  ) {
+    return false
+  }
+
+  // History stores a deferred-tool search call as `tool_call` with the real tool inside its
+  // arguments, while the live `tool.start` names the real tool (and non-card calls keep the
+  // bridge name in the saved row). Compare the effective names so the two copies pair.
+  const storedName = effectiveToolCall(stored).toolName
+  const localName = effectiveToolCall(local).toolName
+
+  return !storedName || !localName || storedName === localName
 }
 
 type ToolCall = Extract<ChatMessagePart, { type: 'tool-call' }>
