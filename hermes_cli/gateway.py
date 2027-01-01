@@ -1203,7 +1203,7 @@ def _wait_for_systemd_service_restart(
     if timeout is None:
         timeout = _systemd_restart_wait_timeout(system=system)
     deadline = time.monotonic() + timeout
-    printed_runtime_wait = False
+    printed_runtime_wait, seen_runtime = False, []
 
     while time.monotonic() < deadline:
         props = _read_systemd_unit_properties(system=system)
@@ -1217,12 +1217,11 @@ def _wait_for_systemd_service_restart(
 
         runtime_state = _read_gateway_runtime_status()
         runtime_pid = _runtime_state_pid(runtime_state)
-        if (
-            previous_pid is not None
-            and replacement_observed is not None
-            and not replacement_observed
-            and any(p > 0 and p != previous_pid for p in (new_pid or 0, runtime_pid))
-        ):
+        seen_runtime = seen_runtime or [runtime_state]
+        new_runtime = runtime_pid > 0 and runtime_pid != previous_pid and (
+            runtime_state != seen_runtime[0] or (runtime_state or {}).get("gateway_state") == "startup_failed")
+        if (previous_pid is not None and replacement_observed is not None and not replacement_observed
+                and ((new_pid is not None and new_pid > 0 and new_pid != previous_pid) or new_runtime)):
             replacement_observed.append(True)
 
         if active_state == "active" and new_pid and (previous_pid is None or new_pid != previous_pid):
