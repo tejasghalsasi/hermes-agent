@@ -22,6 +22,15 @@ from persistence.core.errors import AuthorityRefusal
 logger = logging.getLogger(__name__)
 
 
+def _frozen_json_object(raw):
+    """The JSON object a stored policy column holds, or ``{}`` for corrupt/non-object JSON."""
+    try:
+        value = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 class LocalSessionAdapter(BasePlatformAdapter):
     """Delivery stays in the canonical event stream; no second local transport."""
 
@@ -562,10 +571,13 @@ def _lazy_model(authority, policy):
     if policy is None:
         return None
     from hermes_cli.runtime_provider import nous_welcome_selected, uses_local_endpoint
-    config, model = policy.effective(authority, secrets=False)
+    try:
+        config, model = policy.effective(authority, secrets=False)
+    except (TypeError, ValueError):
+        config, model = {}, getattr(policy, 'model', None) or ''
     route = config.get('model') or {}
     provider = str(route.get('provider') or '').strip().lower()
-    if json.loads(policy.request_json).get('base_url') or uses_local_endpoint(route) or provider not in {'', 'auto', 'nous'}:
+    if _frozen_json_object(policy.request_json).get('base_url') or uses_local_endpoint(route) or provider not in {'', 'auto', 'nous'}:
         return model
     from gateway.session_authorities import owner_scope
     from hermes_cli.anon_auth import GUEST_MODEL
@@ -598,7 +610,10 @@ def _session_provider(authority, agent, policy):
             )
     if policy is None:
         return ''
-    effective, next_model = policy.effective(authority, secrets=False)
+    try:
+        effective, next_model = policy.effective(authority, secrets=False)
+    except (TypeError, ValueError):
+        effective, next_model = {}, getattr(policy, 'model', None)
     route = effective.get('model') or {}
     with scope:
         return _resolved_provider_identity(
@@ -677,7 +692,10 @@ def _resolve_session_effort_fields(
     elif policy is not None:
         from agent.fast_mode import parse_service_tier
         from hermes_constants import resolve_reasoning_config
-        effective, next_model = policy.effective(authority, secrets=False)
+        try:
+            effective, next_model = policy.effective(authority, secrets=False)
+        except (TypeError, ValueError):
+            effective, next_model = {}, model or getattr(policy, 'model', None)
         route = effective.get('model') or {}
         config = (None if tier_override is not None
                   else reasoning_override if reasoning_override is not None
@@ -747,7 +765,7 @@ def local_session_info(authority, ref):
             **({'cwd': policy.cwd} if policy else {}),
             # The backend this session's frozen terminal policy runs on, not the gateway's own: clients
             # gate host workspace features (Files, Git) on ``local``.
-            **({'terminal_backend': str(json.loads(policy.terminal_json).get('TERMINAL_ENV') or '').strip().lower()
+            **({'terminal_backend': str(_frozen_json_object(policy.terminal_json).get('TERMINAL_ENV') or '').strip().lower()
                 or 'local'} if policy else {}),
             # An ACP session's edit approval policy: every attached surface reads the same one.
             **({'edit_approval_policy': policy.edit_approval_policy} if policy and policy.source == 'acp' else {})}
@@ -764,7 +782,7 @@ def local_session_info(authority, ref):
     if policy:
         # The creation request the route was frozen with (secrets already extracted), so a
         # resuming client can tell "same flags again" from a real override attempt.
-        info['launch_request'] = json.loads(policy.request_json)
+        info['launch_request'] = _frozen_json_object(policy.request_json)
         from gateway.session_client import policy_client
         if (client := policy_client(policy)) is not None:  # only a client that named itself
             info['client'] = client

@@ -23,6 +23,15 @@ from persistence.conversation.sessions import parse_model_config
 logger = logging.getLogger(__name__)
 
 
+def _frozen_json_object(raw):
+    """The JSON object a stored policy column holds, or ``None`` for corrupt/non-object JSON."""
+    try:
+        value = json.loads(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
 def bind_native_transport(authority, actor, identity):
     # The machine owner signed in to the Webapp is the same person native Desktop is (owner_identity).
     from gateway.owner_identity import host_owner_subject
@@ -290,8 +299,9 @@ def follow_bot_chat(authority, session_id, policy, live, picked=()):
     reaches the profile's route.
     """
     from gateway.session_policy import FOLLOW_ADOPTED, SESSION_PINS, present_sections, profile_target
-    if (policy.follows_profile or policy.ignore_user_config
-            or 'follow_profile_config' in json.loads(policy.request_json)):
+    request = _frozen_json_object(policy.request_json)
+    if (policy.follows_profile or policy.ignore_user_config or request is None
+            or 'follow_profile_config' in request):
         return policy
     store = authority_persistence(authority)
     owner = store.sessions.get(session_id)
@@ -303,7 +313,9 @@ def follow_bot_chat(authority, session_id, policy, live, picked=()):
         if titled.session_id not in store.bindings.conversation_ids(session_id):
             return policy
     live = present_sections(live)
-    config = json.loads(policy.config_json)
+    config = _frozen_json_object(policy.config_json)
+    if config is None:
+        return policy
     model = config.get('model') if isinstance(config.get('model'), dict) else {}
     if composer_pick_holds(owner, live) or ('model' in picked and model.get('selection_profile') is None):
         # Recorded the way a create records a pick: it holds until the profile's model or provider moves.

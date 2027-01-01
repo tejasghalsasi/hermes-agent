@@ -27,7 +27,13 @@ def _local_backend(policy) -> bool:
     """The backend this turn's terminal runs on: a local session's frozen policy, else (a messaging
     turn, which has none) the profile's live terminal config the tool itself reads."""
     if policy is not None:
-        backend = json.loads(policy.terminal_json).get("TERMINAL_ENV")
+        try:
+            terminal = json.loads(policy.terminal_json)
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(terminal, dict):
+            return False
+        backend = terminal.get("TERMINAL_ENV")
     else:
         # Only the scope-aware backend name: the full tool config also parses timeouts, ports and
         # Docker JSON, and a typo there must not fail a turn that never runs a command.
