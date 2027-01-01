@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
 from agent.compaction.policy import MESSAGE_COUNT_LIMIT
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
+from agent.error_classifier_usage_limits import _USAGE_LIMIT_PATTERNS, _USAGE_LIMIT_TRANSIENT_SIGNALS
 from agent.google_quota_errors import google_quota_wall
 from agent.image_count_limit import IMAGE_COUNT_LIMIT_RE
 from agent.provider_error_resets import body_reset, names_spent_minute_window
@@ -203,14 +204,6 @@ _OVERLOADED_PATTERNS = (
     # CommandCode's 429 body for an unavailable upstream model — the key is healthy (#117111).
     "upstream model provider is temporarily unavailable. please try again in a moment.",
     "at capacity", "over capacity",
-)
-
-# Usage-limit patterns that need disambiguation (billing OR rate_limit), and
-# the signals that mark such a limit as transient (periodic quota, not billing).
-_USAGE_LIMIT_PATTERNS = ("usage limit", "quota", "limit exceeded", "key limit exceeded")
-_USAGE_LIMIT_TRANSIENT_SIGNALS = (
-    "try again", "retry", "resets at", "reset at", "resets until", "rests until", "reset in", "resets in", "reset after", "available in",
-    "wait", "requests remaining", "periodic", "window", "per minute", "per second",
 )
 
 # 413 from message text: proxies embed the status or re-wrap Anthropic's "request_too_large" without one.
@@ -760,6 +753,11 @@ def _billing_hints(error_msg: str) -> Verdict:
     return {**_V_BILLING, "error_context": ctx}
 
 
+def _usage_limit_400_hint(error_msg: str) -> Verdict:
+    """400 carrying usage-limit wording: a retry/reset hint makes it a rate limit, else a billing wall (#181661)."""
+    return _V_RATE_LIMIT if any(p in error_msg for p in _USAGE_LIMIT_TRANSIENT_SIGNALS) else _V_BILLING
+
+
 def _first_match(error_msg: str, rules: Sequence[tuple[Sequence[Any], Any]]) -> Optional[Verdict]:
     """Verdict of the first rule whose pattern list hits ``error_msg`` (a substring, or a compiled regex)."""
     for patterns, verdict in rules:
@@ -793,7 +791,8 @@ _404_RULES = (
 # model-not-found / rate-limit / billing as 400 instead of 404/429/402.
 _400_TAIL_RULES = _OVERFLOW_AS_5XX_RULES + (
     (_PROVIDER_POLICY_BLOCKED_PATTERNS, _V_POLICY_BLOCKED), (_MODEL_NOT_FOUND_MATCHERS, _V_MODEL_NOT_FOUND),
-    (_RATE_LIMIT_PATTERNS, _V_RATE_LIMIT), (_BILLING_PATTERNS, _billing_hints),
+    (_RATE_LIMIT_PATTERNS, _V_RATE_LIMIT), (_USAGE_LIMIT_PATTERNS, _usage_limit_400_hint),
+    (_BILLING_PATTERNS, _billing_hints),
 )
 
 # LM Studio / llama.cpp raise a bare status-less ``APIError`` when chat-template Jinja rendering
