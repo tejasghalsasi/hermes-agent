@@ -33,9 +33,12 @@ def completed_or_drop_stub(message, saw_message_delta: bool):
     if saw_message_delta or getattr(message, "stop_reason", None) is not None:
         return message
     from agent.chat_completion_helpers import _build_partial_stream_stub
+    from agent.minimax_markup import strip_minimax_markers
 
     blocks = getattr(message, "content", None) or []
-    text = "".join(getattr(b, "text", "") or "" for b in blocks if getattr(b, "type", None) == "text")
+    text = strip_minimax_markers(
+        "".join(getattr(b, "text", "") or "" for b in blocks if getattr(b, "type", None) == "text")
+    )
     logger.warning(
         "Clean EOF, no stop_reason: Anthropic stream sent message_stop without message_delta after "
         "delivering %s chars of text. The server or a proxy closed the stream cleanly.", len(text))

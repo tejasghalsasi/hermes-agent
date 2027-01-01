@@ -14,6 +14,7 @@ from session_rules.turns import (
     _HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, flatten_message_text, sanitize_context,
 )
 from agent.history_commentary import COMMENTARY_WITHHELD, commentary_items, visible_commentary
+from agent.minimax_markup import StreamingMinimaxScrubber
 from agent.reply_delivery import reply_held
 from agent.stream_diag import note_first_output
 from hermes_cli.gc_pace import note_streaming
@@ -102,6 +103,14 @@ def _handoff_hold(agent: Any) -> HandoffStreamHold | None:
     if hold is None:
         hold = agent._stream_handoff_hold = HandoffStreamHold()
     return hold if isinstance(hold, HandoffStreamHold) else None
+
+
+def _minimax_scrubber(agent: Any) -> StreamingMinimaxScrubber:
+    """The agent's MiniMax boundary-marker scrubber, made on first use (per-response state)."""
+    scrubber = getattr(agent, "_stream_minimax_scrubber", None)
+    if not isinstance(scrubber, StreamingMinimaxScrubber):
+        scrubber = agent._stream_minimax_scrubber = StreamingMinimaxScrubber()
+    return scrubber
 
 
 def _feed_handoff_hold(agent: Any, text: str) -> str:
@@ -196,6 +205,7 @@ class StreamDeliveryMixin:
         """
         think_scrubber = getattr(self, "_stream_think_scrubber", None)
         dsml_scrubber = getattr(self, "_stream_dsml_scrubber", None)
+        minimax_scrubber = getattr(self, "_stream_minimax_scrubber", None)
         ctx_scrubber = getattr(self, "_stream_context_scrubber", None)
         # Inline <think> text is forwarded to the reasoning pane only while no native reasoning delta
         # arrived for this model response (#89647).
@@ -223,7 +233,13 @@ class StreamDeliveryMixin:
             think_tail = think_scrubber.flush()
             if dsml_scrubber is not None:
                 think_tail = dsml_scrubber.feed(think_tail) + dsml_scrubber.flush()
+            if minimax_scrubber is not None and think_tail:
+                think_tail = minimax_scrubber.feed(think_tail)
             deliver(ctx_scrubber.feed(think_tail) if think_tail and ctx_scrubber is not None else think_tail)
+        if minimax_scrubber is not None:
+            minimax_tail = minimax_scrubber.flush()
+            if minimax_tail:
+                deliver(ctx_scrubber.feed(minimax_tail) if ctx_scrubber is not None else minimax_tail)
         if ctx_scrubber is not None:
             deliver(ctx_scrubber.flush())
         # A hold the finished reply never settled (a tool-call response) is dropped: its text reaches
@@ -408,7 +424,8 @@ class StreamDeliveryMixin:
         self._ensure_stream_writer_state()
         # A new attempt replaces the old one's response: text the old attempt's hold kept back dies with it.
         # So does a DSML call it was cut in, which would swallow the new attempt's text.
-        for stale in (_handoff_hold(self), getattr(self, "_stream_dsml_scrubber", None)):
+        for stale in (_handoff_hold(self), getattr(self, "_stream_dsml_scrubber", None),
+                      getattr(self, "_stream_minimax_scrubber", None)):
             if stale is not None:
                 stale.reset()
         with self._stream_writer_lock:
@@ -493,6 +510,7 @@ class StreamDeliveryMixin:
             text = think_scrubber.feed(text) if think_scrubber is not None else self._strip_think_blocks(text)
             if (dsml_scrubber := getattr(self, "_stream_dsml_scrubber", None)) is not None:
                 text = dsml_scrubber.feed(text)
+            text = _minimax_scrubber(self).feed(text)
             # Providers that inline reasoning (MiniMax-M3 <think>…</think>) send no reasoning delta, so the
             # live reasoning pane would stay empty; forward what the scrubber stripped instead (#89647).
             hidden = think_scrubber.last_hidden if think_scrubber is not None else ""
