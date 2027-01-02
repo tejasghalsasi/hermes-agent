@@ -251,14 +251,19 @@ class SessionEfficiency:
         The baseline is that coverage (previous read plus write tokens), not the whole prompt: a
         deliberately unmarked tail was never cached and cannot be newly lost. A read of zero is a
         miss; a non-zero read short by more than max(5k, 10% of the coverage) is a partial
-        rewrite. ``owner`` is the actual cache owner behind the exported route label (see
-        cache_owner_identity): a different owner is a route change, never a shortfall on one
-        cache. ``clock_state`` is the prompt-cache clock's verdict for this request from the last
-        request-bound, generation-valid window before this response updates it ("cold" past the
-        estimated end, "warm" before the guaranteed end, else "unknown"; None when no clock was
-        available): only a certainly cold window makes the miss plain expiry, so a gap past one
-        fixed TTL never labels a still-warm or unknown retention expired. Unreported counters, a
-        known constant floor, or contradictory provider totals never update the baseline."""
+        rewrite. A prompt shorter than that coverage (an /undo or a dropped turn) is judged on
+        its own size: a request cannot read more cache than it sent. ``owner`` is the actual cache
+        owner behind the exported route label (see cache_owner_identity): a different owner is a
+        route change, never a shortfall on one cache. ``clock_state`` is the prompt-cache clock's
+        verdict for this request from the last request-bound, generation-valid window before this
+        response updates it ("cold" past the estimated end, "warm" before the guaranteed end, else
+        "unknown"; None when no clock was available): only a certainly cold window makes the miss
+        plain expiry, so a gap past one fixed TTL never labels a still-warm or unknown retention
+        expired. An announced cause spends the old coverage before the reply is read, so a reply
+        without cache details still ends that baseline. Unreported counters, a known constant
+        floor, or contradictory provider totals never update the baseline."""
+        if expected:  # Hermes already counted the cause: the old coverage is spent by this reply
+            self.cache_covered = 0
         if not isinstance(usage, dict):
             return None
         if usage.get("cache_reported") is False or usage.get("prompt_reported") is False:
@@ -279,6 +284,9 @@ class SessionEfficiency:
         expired = clock_state == "cold"
         if read == 0:
             return "cache_expired" if expired else "provider_reported_miss"
+        sent = _int(usage.get("prompt_tokens"))
+        if sent:
+            prev_covered = min(prev_covered, sent)
         shortfall = prev_covered - read
         if shortfall <= max(_SHORTFALL_MIN_TOKENS, prev_covered * _SHORTFALL_FRACTION):
             return None

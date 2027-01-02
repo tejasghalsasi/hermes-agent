@@ -873,9 +873,12 @@ def normalize_usage(
         prompt_reported=prompt_size_reported(u, provider=provider, api_mode=api_mode),
         # A counter the producer documents as a constant floor cannot prove a warm baseline.
         cache_read_reliable=not (provider_name in {"minimax", "minimax-cn"} and mode == "anthropic_messages"),
-        # Inclusive wires (Chat/Responses) cannot hold more cached tokens than the prompt total.
+        # Inclusive wires (Chat/Responses) cannot hold more cached tokens than the prompt total;
+        # the Portkey shape above carries the uncached part alone, so input_tokens == prompt_total
+        # proves its own total (cached tokens included, the whole prompt is input + cache).
         prompt_total_consistent=(shape is _ANTHROPIC_USAGE_SHAPE
-                                 or prompt_total >= cache_read_tokens + cache_write_tokens),
+                                 or prompt_total >= cache_read_tokens + cache_write_tokens
+                                 or (bool(cached) and input_tokens == prompt_total)),
     )
 
 

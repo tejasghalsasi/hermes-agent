@@ -38,7 +38,7 @@ def _prompt_usage(prompt_total, cache_read, cache_write=0, output=100):
     return {
         "input_tokens": prompt_total - cache_read - cache_write, "output_tokens": output,
         "cache_read_tokens": cache_read, "cache_write_tokens": cache_write,
-        "total_tokens": prompt_total + output,
+        "total_tokens": prompt_total + output, "prompt_tokens": prompt_total,
     }
 
 
@@ -377,6 +377,78 @@ def test_partial_shortfall_respects_threshold_ttl_route_expected_and_coverage_ga
 
 
 @pytest.mark.usefixtures("direct_runtime")
+def test_a_shorter_prompt_is_judged_on_its_own_size_not_the_longer_baseline(tmp_path):
+    """After an /undo a prompt can be shorter than the coverage the previous reply proved; a
+    request cannot read more cache than it sent, so a shorter prompt fully read from cache is
+    not a shortfall."""
+    base = {"session_id": "s1", "task_id": "t1", "provider": "anthropic", "model": "claude-model"}
+    lifecycle.invoke_hook("pre_llm_call", **base, platform="cli")
+    replies = [
+        {"input_tokens": 20_000, "output_tokens": 100, "cache_read_input_tokens": 180_000,
+         "cache_creation_input_tokens": 0},  # warm: coverage 180,000 of a 200,000 prompt
+        {"input_tokens": 0, "output_tokens": 100, "cache_read_input_tokens": 150_000,
+         "cache_creation_input_tokens": 0},  # /undo: 150,000 sent, all of it read from cache
+    ]
+    for i, raw in enumerate(replies):
+        request = {**base, "api_request_id": f"r{i}"}
+        lifecycle.invoke_hook("pre_api_request", **request)
+        lifecycle.invoke_hook("post_api_request", **request,
+                              usage=_hook_summary("anthropic", "anthropic_messages", raw))
+    relay_shared_metrics.finish_task_run(session_id="s1", task_id="t1", platform="cli", result={"completed": True})
+
+    assert _rows(tmp_path, "hermes.cache_break.count") == []
+
+
+@pytest.mark.parametrize("reply", [None, {"input_tokens": 0, "output_tokens": 50}])
+@pytest.mark.usefixtures("direct_runtime")
+def test_an_announced_cause_spends_the_baseline_when_the_reply_names_no_cache(tmp_path, reply):
+    """A compaction reply with no cache details still consumes the announcement: the old
+    coverage is spent by that reply, so the next reply's read starts a fresh baseline instead
+    of reading as a shortfall against the pre-compaction prompt."""
+    agent = _agent()
+    base = {"session_id": "s1", "task_id": "t1", "provider": "openrouter", "model": "model-a"}
+    lifecycle.invoke_hook("pre_llm_call", **base, platform="cli")
+    request = {**base, "api_request_id": "r0"}
+    lifecycle.invoke_hook("pre_api_request", **request)
+    lifecycle.invoke_hook("post_api_request", **request, usage=_prompt_usage(200_000, 180_000))
+    eff.record_cache_break(agent, "compression")
+    request = {**base, "api_request_id": "r1"}
+    lifecycle.invoke_hook("pre_api_request", **request)
+    lifecycle.invoke_hook("post_api_request", **request, usage=reply)
+    request = {**base, "api_request_id": "r2"}
+    lifecycle.invoke_hook("pre_api_request", **request)
+    lifecycle.invoke_hook("post_api_request", **request, usage=_prompt_usage(40_000, 40_000))
+    relay_shared_metrics.finish_task_run(session_id="s1", task_id="t1", platform="cli", result={"completed": True})
+
+    assert _rows(tmp_path, "hermes.cache_break.count") == [
+        (_dims(**ROUTE, cause="compression", prefix_diverged_at="not_measured"), 1)]
+
+
+@pytest.mark.usefixtures("direct_runtime")
+def test_portkey_uncached_prompt_total_is_a_warm_baseline(tmp_path):
+    """A gateway whose prompt_tokens leaves out the cached tokens (the Portkey shape
+    normalize_usage detects) still proves its warm coverage: a following total miss reports
+    provider_reported_miss instead of being skipped as a contradictory total."""
+    base = {"session_id": "s1", "task_id": "t1", "provider": "openrouter", "model": "model-a"}
+    lifecycle.invoke_hook("pre_llm_call", **base, platform="cli")
+    replies = [
+        {"prompt_tokens": 20_000, "completion_tokens": 100, "total_tokens": 200_100,
+         "prompt_tokens_details": {"cached_tokens": 180_000}},  # uncached part only: 180,000 cached
+        {"prompt_tokens": 180_000, "completion_tokens": 100, "total_tokens": 180_100,
+         "prompt_tokens_details": {"cached_tokens": 0}},  # total miss
+    ]
+    for i, raw in enumerate(replies):
+        request = {**base, "api_request_id": f"r{i}"}
+        lifecycle.invoke_hook("pre_api_request", **request)
+        lifecycle.invoke_hook("post_api_request", **request,
+                              usage=_hook_summary("openrouter", "chat_completions", raw))
+    relay_shared_metrics.finish_task_run(session_id="s1", task_id="t1", platform="cli", result={"completed": True})
+
+    assert _rows(tmp_path, "hermes.cache_break.count") == [
+        (_dims(**ROUTE, cause="provider_reported_miss", prefix_diverged_at="unknown"), 1)]
+
+
+@pytest.mark.usefixtures("direct_runtime")
 def test_partial_shortfall_compares_the_cache_owner_not_just_the_route_label(tmp_path):
     """Two local endpoints share the exported label (custom/custom) and are still two caches:
     switching from one to the other is a route change, not a shortfall on one cache."""
@@ -505,6 +577,11 @@ def test_usage_validity_flags_for_conflicting_and_absent_counters():
                                "cache_read_input_tokens": 128, "cache_creation_input_tokens": 0},
                               provider="minimax", api_mode="anthropic_messages")
     assert not minimax.cache_read_reliable
+    portkey = normalize_usage({"prompt_tokens": 20_000, "completion_tokens": 5, "total_tokens": 200_005,
+                               "prompt_tokens_details": {"cached_tokens": 180_000}},
+                              provider="openrouter", api_mode="chat_completions")
+    assert portkey.prompt_total_consistent and portkey.input_tokens == 20_000
+    assert portkey.prompt_tokens == 200_000
     assert normalize_usage({"input_tokens": 60_000, "output_tokens": 5,
                             "cache_read_input_tokens": 128, "cache_creation_input_tokens": 0},
                            provider="anthropic", api_mode="anthropic_messages").cache_read_reliable
