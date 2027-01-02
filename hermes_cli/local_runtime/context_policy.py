@@ -154,14 +154,20 @@ def plan_launch(profile: ModelProfile, budget: HardwareBudget, *, mtp_capable: b
         decision = initial_window(posture, budget, overhead_bytes=overhead)
         initial[stacked] = decision
         if isinstance(decision, WindowDecision) and requested_window:
-            target = min(requested_window, profile.n_ctx_train or requested_window)
-            if target > decision.window and physics_check(
+            native_window = profile.n_ctx_train or requested_window
+            # The requested window is a bidirectional cap (window_overrides.json was growth-only):
+            # a lower value must be honored when it still passes physics, so a user can step a
+            # granted window down without editing the regenerated preset (#166953/#164748).
+            target = max(min(FLOOR, native_window), min(requested_window, native_window))
+            if target != decision.window and physics_check(
                     posture, budget, target, overhead_bytes=overhead) is None:
                 need = footprint_bytes(posture, target, overhead_bytes=overhead)
+                reason = (f"grown window restored ({target // 1024}K)" if target > decision.window
+                          else f"requested window cap ({target // 1024}K)")
                 decision = WindowDecision(
                     window=target, spill_bytes=max(0, need - budget.usable_vram_bytes),
                     kv_on_gpu=ctx_bytes(posture, target) + overhead <= budget.usable_vram_bytes,
-                    reasons=[f"grown window restored ({target // 1024}K)"])
+                    reasons=[reason])
         return LaunchPlan(decision, stacked, overhead, posture)
 
     if not mtp_capable:

@@ -21,6 +21,7 @@ from hermes_cli.local_runtime.context_policy import (
     initial_window,
     ladder,
     launch_args,
+    plan_launch,
     recurrent_spill_blocks,
     spill_overrides,
     ub_logits_bytes,
@@ -437,3 +438,17 @@ def test_kv_scale_prices_mtp_draft_context():
     # The safety direction: the estimate must never be BELOW measured.
     # (Calibration receipts: predicted-measured was +233..+1400 MiB.)
     assert scaled > base
+
+
+def test_requested_window_lowers_a_larger_granted_window():
+    """#166953: window_overrides.json/requested window must be a bidirectional cap, not growth-only."""
+    profile = dense(weights_gib=4, per_token_f16=512, native=1024 * 1024)
+    budget = card(64, ram_gib=64)
+    base = plan_launch(profile, budget)
+    assert isinstance(base.decision, WindowDecision)
+    assert base.decision.window == 1024 * 1024
+
+    capped = plan_launch(profile, budget, requested_window=262144)
+    assert isinstance(capped.decision, WindowDecision)
+    assert capped.decision.window == 262144, "a lower requested window must not be ignored"
+    assert launch_args(profile, capped.decision)[:2] == ["-c", "262144"]
