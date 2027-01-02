@@ -1051,6 +1051,17 @@ def _ensure_session_row(agent: Any, pending_cli_message: Any) -> None:
 PRE_LLM_BLOCK_EXIT_REASON = "blocked_by_plugin_pre_llm_call"
 
 
+def _stored_user_row_id_for_uid(store: Any, session_id: Any, turn_uid: str) -> Optional[int]:
+    try:
+        from persistence.conversation.messages import ConversationRequest
+        for message in reversed(store.read_conversation(session_id, ConversationRequest(include_row_ids=True))):
+            if (message.get("role") == "user" and isinstance(rid := message.get("_row_id"), int)
+                    and (message.get("message_uid") == turn_uid or turn_uid in (message.get("_absorbed_message_uids") or ()))):
+                return rid
+    except Exception: logger.debug("withheld prompt uid row lookup failed", exc_info=True)
+    return None
+
+
 def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: Any) -> None:
     """Store a vetoed prompt as the withheld placeholder. ``content`` is what compaction,
     session_search, memory providers and background review read, so the placeholder is the row's
@@ -1065,16 +1076,16 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
     from agent.session_persistence import _content_with_turn_override, _persist_lock, _turn_override
     from session_rules.turns import MERGED_TURN_SPANS
 
-    content, spans = turn_user_msg.get("content"), None
+    content, spans, typed_current, turn_uid = (
+        turn_user_msg.get("content"), None, typed, getattr(agent, "_current_turn_message_uid", None))
+
     if turn_user_msg.get(COMPRESSED_SUMMARY_METADATA_KEY):
         handoff = flatten_message_text(_handoff_only_content(content)).strip()
         withheld = f"{handoff}\n\n{PRE_LLM_BLOCK_WITHHELD_PROMPT}" if handoff else PRE_LLM_BLOCK_WITHHELD_PROMPT
     else:
-        turn_uid = agent._current_turn_message_uid
         typed = _content_with_turn_override(turn_user_msg, content, typed, turn_uid)
         withheld, spans = _turn_override(turn_user_msg, content, PRE_LLM_BLOCK_WITHHELD_PROMPT, turn_uid)
-    metadata = turn_user_msg.get("display_metadata")
-    metadata = {**(metadata if isinstance(metadata, dict) else {}), WITHHELD_PROMPT: str(_durable_content(typed) or "")}
+    metadata = {**(m if isinstance(m := turn_user_msg.get("display_metadata"), dict) else {}), WITHHELD_PROMPT: str(_durable_content(typed) or "")}
     # The vetoed text never reaches providers: the typed-ask stamp goes from the dict and (a null merges
     # as a delete) from the row.
     metadata.pop(TYPED_ASK, None)
@@ -1088,19 +1099,33 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
             turn_user_msg[MERGED_TURN_SPANS] = spans
         turn_user_msg["display_metadata"] = metadata
         _db = _turn_session_db(agent)
-        _row_id = turn_user_msg.get("_row_id")
-        if _db is None or not isinstance(_row_id, int):
+        if _db is None:
             return
         from agent.agent_init_session import agent_interface
         _store = agent_interface(agent)
-        # A submit-time row is addressed under the session that wrote it (a rotation may follow).
+        staged, _row_id = getattr(agent, "_current_turn_staged", None), turn_user_msg.get("_row_id")
         _row_session_id = turn_user_msg.get("_submit_row_session_id") or agent.session_id
+        if isinstance(staged, dict) and isinstance(staged.get("_row_id"), int) and (
+                not turn_uid or not (staged_uid := message_uid_or_none(staged)) or staged_uid == turn_uid):
+            _row_id = staged["_row_id"]
+            _row_session_id = staged.get("_submit_row_session_id") or _row_session_id
+        elif turn_uid and (not isinstance(_row_id, int) or message_uid_or_none(turn_user_msg) != turn_uid):
+            _row_id = None
+        if _row_id is None and isinstance(turn_uid, str) and turn_uid:
+            _row_id = _stored_user_row_id_for_uid(
+                _store.messages if _store is not None else _db, _row_session_id, turn_uid)
+        if not isinstance(_row_id, int):
+            return
+        _row_content = withheld if _row_id == turn_user_msg.get("_row_id") else PRE_LLM_BLOCK_WITHHELD_PROMPT
         try:
             if _store is not None:
-                _store.messages.set_user_message_content(_row_session_id, _row_id, withheld,
-                                                         display_metadata={**metadata, TYPED_ASK: None})
+                _store.messages.set_user_message_content(
+                    _row_session_id, _row_id, _row_content,
+                    display_metadata={WITHHELD_PROMPT: str(_durable_content(typed_current) or ""), TYPED_ASK: None})
             else:
-                _db.set_user_message_content(_row_session_id, _row_id, withheld, {**metadata, TYPED_ASK: None})
+                _db.set_user_message_content(
+                    _row_session_id, _row_id, _row_content,
+                    {WITHHELD_PROMPT: str(_durable_content(typed_current) or ""), TYPED_ASK: None})
         except Exception:
             logger.warning("withheld-prompt rewrite failed for session=%s", agent.session_id or "none", exc_info=True)
 
