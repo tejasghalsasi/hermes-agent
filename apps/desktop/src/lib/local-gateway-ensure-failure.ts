@@ -11,7 +11,10 @@ const PERMANENT_ENSURE_FAILURES = [
   // assertLocalGatewayEndpoint: a ready verdict that is not a loopback session-authority endpoint.
   'Invalid local gateway endpoint',
   // privateNode / the group-writable ticket refusal: needs a chmod/chown, never a re-ensure.
-  'Unsafe gateway control path'
+  'Unsafe gateway control path',
+  // assertProfileMayRunLocally: the profile is marked profiles_run_elsewhere/<profile>.json and this
+  // app has no plugin route for it. A transient plugin/connection error never carries this sentence.
+  'Hermes won\'t start it on this computer'
 ]
 
 export function isPermanentLocalGatewayEnsureError(error: unknown): boolean {
