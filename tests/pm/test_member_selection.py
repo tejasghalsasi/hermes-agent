@@ -223,7 +223,10 @@ def test_identical_buildable_copies_in_two_homes_join_the_workspace_once(tmp_pat
     assert kept["project"]["name"] == "hermes-custodian-plugin"  # still buildable, not renamed
 
     (profile / "__init__.py").write_text("VALUE = 2\n", encoding="utf-8")  # the copies diverge
-    assert len(members(tmp_path / "gen2")) == 2
+    from pm.package import InstallError
+
+    with pytest.raises(InstallError, match="Differing buildable copies"):
+        members(tmp_path / "gen2")
 
 
 # Packs every entry of the tree with its mode, as a backend packaging a root dotfile or a script
@@ -277,7 +280,8 @@ def test_buildable_copies_fold_exactly_when_their_real_builds_match(tmp_path, di
     """Folding hands one home's tree to every home, so it is only sound when the trees build the
     same wheel. A root dotfile a backend packages, a symlink against a file holding its target
     text, and a changed executable bit each build a different wheel under real ``uv build``, so
-    those copies stay separate members; copies differing only in the install record fold."""
+    those copies fail early with both homes named instead of emitting duplicate-name members;
+    copies differing only in the install record fold."""
     import tomllib
     import zipfile
 
@@ -308,12 +312,18 @@ def test_buildable_copies_fold_exactly_when_their_real_builds_match(tmp_path, di
         with zipfile.ZipFile(built) as archive:
             return {info.filename: (archive.read(info), info.external_attr) for info in archive.infolist()}
 
-    _generate_pyproject(trees, tmp_path / "gen", source=core, python=Path(sys.executable))
-    members = tomllib.loads((tmp_path / "gen" / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["uv"][
-        "workspace"]["members"]
     same_build = wheel(trees[0]) == wheel(trees[1])
     assert same_build is (diverge is _diverge_install_record)
-    assert (len(members) == 1) is same_build, members
+    if same_build:
+        _generate_pyproject(trees, tmp_path / "gen", source=core, python=Path(sys.executable))
+        members = tomllib.loads((tmp_path / "gen" / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["uv"][
+            "workspace"]["members"]
+        assert len(members) == 1, members
+    else:
+        from pm.package import InstallError
+
+        with pytest.raises(InstallError, match="Differing buildable copies"):
+            _generate_pyproject(trees, tmp_path / "gen", source=core, python=Path(sys.executable))
 
 
 def test_folding_never_loads_a_plugin_file_into_memory(tmp_path):
@@ -345,3 +355,47 @@ def test_folding_never_loads_a_plugin_file_into_memory(tmp_path):
             tracemalloc.stop()
         assert len(kept) == expected
         assert peak < 8 * 1024 * 1024, (trees, peak)
+
+
+def test_differing_buildable_copies_fail_early_with_both_homes_and_backup_hint(tmp_path):
+    """Two homes enabling differing buildable copies of one declared project.name cannot share a uv
+    workspace (uv exit 2: "Two workspace members are both named"). Fail before uv with the two
+    conflicting plugin trees and the backup-tree hint, instead of emitting duplicate members."""
+    import sys
+    from pathlib import Path
+
+    from pm.package import InstallError
+    from pm.workspace import _generate_pyproject
+
+    core = tmp_path / "core"
+    core.mkdir()
+    (core / "pyproject.toml").write_text('[project]\nname = "hermes-agent"\nversion = "1"\n', encoding="utf-8")
+
+    def copy_at(home: str, version: str) -> Path:
+        plugin = tmp_path / home / "plugins" / "custodian"
+        plugin.mkdir(parents=True)
+        (plugin / "pyproject.toml").write_text(
+            '[project]\nname = "hermes-custodian-plugin"\n'
+            f'version = "{version}"\n'
+            '[build-system]\nrequires = []\nbuild-backend = "backend"\n', encoding="utf-8")
+        (plugin / "__init__.py").write_text("VALUE = 1\n", encoding="utf-8")
+        return plugin
+
+    default = copy_at("home", "1.0.0")
+    profile = copy_at("home/profiles/bones", "1.0.1")
+    backup = tmp_path / "home" / "plugins" / "custodian.bak-2026"
+    backup.mkdir(parents=True)
+    (backup / "pyproject.toml").write_text((profile / "pyproject.toml").read_text(encoding="utf-8").replace("1.0.1", "1.0.2"),
+                                           encoding="utf-8")
+    (backup / "__init__.py").write_text("VALUE = 3\n", encoding="utf-8")
+
+    gen = tmp_path / "gen"
+    with pytest.raises(InstallError) as raised:
+        _generate_pyproject([default, profile, backup], gen, source=core, python=Path(sys.executable))
+    message = str(raised.value)
+    assert "hermes-custodian-plugin" in message
+    assert str(default.resolve()) in message
+    assert str(profile.resolve()) in message
+    assert "backup" in message.lower()
+    assert "align" in message.lower() and "disable" in message.lower()
+    assert not (gen / "pyproject.toml").exists()

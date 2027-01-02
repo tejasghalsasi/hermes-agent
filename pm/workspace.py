@@ -908,8 +908,11 @@ def _fold_identical_copies(candidates: Mapping[Path, Path], extras: Iterable[str
     the default home's, put one name into the workspace twice: every ``uv lock`` failed with
     "Two workspace members are both named" and no home's plugin dependencies could be prepared.
     Copies with the same build inputs build the same package, so the first in selection order
-    stands for all of them; each home still loads the plugin from its own tree. Copies that
-    differ stay separate members. Only names declared more than once are compared, so a plugin
+    stands for all of them; each home still loads the plugin from its own tree. A buildable
+    copy cannot be renamed (uv checks its declared name against the built metadata), and a
+    copy with different build inputs could build a different package, so a repeated declared
+    name with differing inputs fails early with the conflicting homes instead of emitting a
+    workspace uv will reject. Only names declared more than once are compared, so a plugin
     no other home holds is never read here.
     """
     from collections import Counter
@@ -922,14 +925,28 @@ def _fold_identical_copies(candidates: Mapping[Path, Path], extras: Iterable[str
              for identity, (_declaration, document) in buildable.items()}
     repeated = {name for name, count in Counter(names.values()).items() if count > 1}
     kept: dict[Path, Path] = {}
-    seen: set[tuple[str, str]] = set()
+    seen: dict[str, tuple[Path, str]] = {}
     for identity, entry in candidates.items():
-        if names.get(identity) in repeated:
-            fingerprint = (names[identity], _build_inputs_digest(identity, entry, *buildable[identity],
-                                                                 extras, target))
-            if fingerprint in seen:
-                continue
-            seen.add(fingerprint)
+        name = names.get(identity)
+        if name is not None and name in repeated:
+            declaration, document = buildable[identity]
+            digest = _build_inputs_digest(identity, entry, declaration, document, extras, target)
+            previous = seen.get(name)
+            if previous is not None:
+                previous_identity, previous_digest = previous
+                if previous_digest == digest:
+                    continue
+                declared = str(document.get("project", {}).get("name", "")).strip() or name
+                raise InstallError(
+                    "venv",
+                    f"Differing buildable copies of plugin '{declared}' are enabled from more than one home:\n"
+                    f"  {previous_identity}\n"
+                    f"  {identity}\n"
+                    "uv cannot give two workspace members the same declared package name. Align these copies\n"
+                    "(including any backup directories such as .bak-* inside a plugin tree) or disable the\n"
+                    "plugin in all but one home, then run again."
+                )
+            seen[name] = (identity, digest)
         kept[identity] = entry
     return kept
 
