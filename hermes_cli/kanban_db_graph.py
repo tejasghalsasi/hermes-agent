@@ -1,6 +1,7 @@
 """Task graph initialization and atomic decomposition persistence."""
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from typing import Any, Optional
@@ -22,6 +23,46 @@ def inherit_creator_origin(
         (creator_task_id, task_id),
     )
     _inherit_notify_subs(conn, task_id, (creator_task_id,), created_at=created_at)
+
+
+def refuse_decomposed_child_duplicate(
+    conn: sqlite3.Connection, creator_task_id: Optional[str], title: str,
+) -> None:
+    """Refuse an exact-title child recreated by a re-run decomposed root (#172820).
+
+    ``decomposed`` is the durable record of which children a root already fanned out. A
+    promoted/reclaimed/auto-promoted root receives the card body again and may hand-create the
+    same children; return the existing non-archived child id in the error so the worker can link
+    or reuse it instead of duplicating work. Matching is casefolded and whitespace-insensitive;
+    cross-root siblings and deliberately archived children (consistent with ``idempotency_key``)
+    remain allowed.
+    """
+    if not creator_task_id:
+        return
+    wanted = " ".join(title.split()).casefold()
+    if not wanted:
+        return
+    child_ids: set[str] = set()
+    for event in conn.execute(
+            "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'decomposed' ORDER BY id ASC",
+            (creator_task_id,)):
+        try:
+            payload = json.loads(event["payload"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        ids = payload.get("child_ids") if isinstance(payload, dict) else None
+        if isinstance(ids, list):
+            child_ids.update(str(cid) for cid in ids if cid)
+    if not child_ids:
+        return
+    placeholders = ",".join("?" * len(child_ids))
+    for row in conn.execute(
+            f"SELECT id, title FROM tasks WHERE id IN ({placeholders}) AND status != 'archived'",
+            tuple(child_ids)):
+        if " ".join((row["title"] or "").split()).casefold() == wanted:
+            raise ValueError(
+                f"decomposed child {row['id']} already exists with title {row['title']!r}; "
+                "link or reuse it instead of creating a duplicate")
 
 
 def initial_task_state(
