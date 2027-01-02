@@ -904,6 +904,11 @@ async def speak_stream_ws(ws: WebSocket) -> None:
                     buffered = chunker.buf.strip()
                     if not buffered or ("<think" in chunker.buf and "</think>" not in chunker.buf):
                         continue
+                    # A short buffer is not a speakable sentence yet: wait for more deltas so the
+                    # opener/partial word bundles with the next sentence (SentenceChunker min_len).
+                    # The end-of-text flush below still emits a genuine short final answer (#182063).
+                    if len(buffered) < chunker.min_len:
+                        continue
                     if buffered.endswith((".", "!", "?", "…", ":")) or idle_polls >= idle_polls_before_force_flush:
                         yield from chunker.flush()
                     continue

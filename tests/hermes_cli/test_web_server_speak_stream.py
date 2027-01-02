@@ -364,3 +364,59 @@ def _write_clip(provider):
         return json.dumps({"success": True, "provider": provider, "file_path": output_path})
 
     return synthesize
+
+
+def _drain_to_end(conn) -> int:
+    frames = 0
+    while True:
+        message = conn.receive()
+        if message.get("bytes") is not None:
+            frames += 1
+            continue
+        if json.loads(message["text"]) == {"type": "end"}:
+            return frames
+
+
+def test_idle_flush_does_not_speak_short_buffer_before_more_text(stream_client, monkeypatch):
+    """One idle poll after 'Yes.' must not launch a separate synthesis when min_len=100."""
+    streamer = _FakeStreamer([b"\x00\x00"])
+    _patch_provider(monkeypatch, streamer)
+    monkeypatch.setattr("tools.tts_tool._load_tts_config", lambda: {"streaming": {"min_len": 100}})
+
+    with stream_client.websocket_connect(_url()) as conn:
+        conn.send_text(json.dumps({"text": "Yes."}))
+        time.sleep(0.75)  # health: allow HX013 -- one 0.5s speak-stream idle poll has elapsed
+        assert streamer.requests == [], streamer.requests
+        conn.send_text(json.dumps({"text": " Later.", "done": True}))
+        _drain_to_end(conn)
+
+    assert streamer.requests == ["Yes. Later."], streamer.requests
+
+
+def test_idle_force_flush_does_not_split_a_partial_word(stream_client, monkeypatch):
+    """Four idle polls after 'Hel' must not emit it separately from 'lo.' with min_len=100."""
+    streamer = _FakeStreamer([b"\x00\x00"])
+    _patch_provider(monkeypatch, streamer)
+    monkeypatch.setattr("tools.tts_tool._load_tts_config", lambda: {"streaming": {"min_len": 100}})
+
+    with stream_client.websocket_connect(_url()) as conn:
+        conn.send_text(json.dumps({"text": "Hel"}))
+        time.sleep(2.3)  # health: allow HX013 -- four 0.5s idle polls (force-flush point) have elapsed
+        assert streamer.requests == [], streamer.requests
+        conn.send_text(json.dumps({"text": "lo.", "done": True}))
+        _drain_to_end(conn)
+
+    assert streamer.requests == ["Hello."], streamer.requests
+
+
+def test_short_final_answer_still_flushes_when_done_arrives(stream_client, monkeypatch):
+    """The fix must not drop a legitimate short final answer: done still flushes 'Yes.'."""
+    streamer = _FakeStreamer([b"\x00\x00"])
+    _patch_provider(monkeypatch, streamer)
+    monkeypatch.setattr("tools.tts_tool._load_tts_config", lambda: {"streaming": {"min_len": 100}})
+
+    with stream_client.websocket_connect(_url()) as conn:
+        conn.send_text(json.dumps({"text": "Yes.", "done": True}))
+        _drain_to_end(conn)
+
+    assert streamer.requests == ["Yes."], streamer.requests
