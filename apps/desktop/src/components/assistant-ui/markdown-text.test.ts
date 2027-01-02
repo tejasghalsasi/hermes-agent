@@ -548,6 +548,11 @@ describe('preprocessMarkdown', () => {
     ['**Qué cambia con $100** (medido hoy: el ATR de 4h está en 926 US$, 1,97% del precio):', []],
     ['$12$', ['12']],
     ['$5 + 3$', ['5 + 3']],
+    ['$2x = AB$', ['2x = AB']],
+    ['$2 \\times AB$', ['2 \\times AB']],
+    ['$2 + xy$', ['2 + xy']],
+    ['$2 \\frac{AB}{CD}$', ['2 \\frac{AB}{CD}']],
+    ['$2 \\sin x$', ['2 \\sin x']],
     ['Con $a + 5$ y $x^2$ sigue siendo formula.', ['a + 5', 'x^2']],
     ['the price is $100 and the fee is 20 $.', []],
     ['**US$ 0,50 por operación** y entre 9,6 y 87 US$ según la caja.', []]
