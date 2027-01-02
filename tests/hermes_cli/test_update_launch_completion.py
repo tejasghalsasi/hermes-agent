@@ -741,3 +741,82 @@ def test_completion_spawn_failure_does_not_spend_retry_budget(
         assert record.read_bytes() == prior_record
         assert record.stat().st_mtime == 5.0, "a pre-spawn failure restarted the backoff clock"
     assert pending.is_file(), "the unrun tail's pending obligation was lost"
+
+
+def _supervised_live_checkout(tmp_path, monkeypatch):
+    import pm
+    from hermes_cli import _launchers
+
+    root = _self_checkout(tmp_path, monkeypatch)
+    pending = venv_sync.arm_completion(root)
+    monkeypatch.setattr(pm, "venv_is_current", lambda **kw: True)
+    monkeypatch.setattr(_launchers, "resolve_store_python", lambda *_, **__: Path(sys.executable))
+    monkeypatch.setenv("HERMES_SUPERVISED_CHILD", "1")
+    return root, pending
+
+
+def test_supervised_launch_while_update_holds_lock_does_not_print_unfinished(
+        tmp_path, monkeypatch, capsys):
+    from hermes_cli.update_lock import UpdateLock
+
+    root, pending = _supervised_live_checkout(tmp_path, monkeypatch)
+    with UpdateLock(install_root=root) as lock:
+        assert lock.acquired
+        assert venv_sync.prepare_launch(root, ["gateway", "run"]) is None
+        assert pending.is_file()
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "a source update is unfinished" not in err
+    assert "run `hermes update`" not in err
+
+
+def test_supervised_launch_defers_retry_limit_advice_while_update_is_live(
+        tmp_path, monkeypatch, capsys):
+    import os
+    from hermes_cli.update_lock import UpdateLock
+
+    root, pending = _supervised_live_checkout(tmp_path, monkeypatch)
+    record = venv_sync._completion_attempts_path(root)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(f"{venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS}\n", encoding="utf-8")
+    os.utime(record, (1.0, 1.0))
+    with UpdateLock(install_root=root):
+        assert venv_sync.prepare_launch(root, ["gateway", "run"]) is None
+        assert pending.is_file()
+    _, err = capsys.readouterr()
+    assert "run `hermes update`" not in err
+    assert "could not be finished automatically" not in err
+
+
+def test_supervised_launch_after_updater_exited_pending_warns_once_at_retry_limit(
+        tmp_path, monkeypatch, capsys):
+    import os
+
+    root, pending = _supervised_live_checkout(tmp_path, monkeypatch)
+    record = venv_sync._completion_attempts_path(root)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(f"{venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS}\n", encoding="utf-8")
+    os.utime(record, (1.0, 1.0))
+    assert venv_sync.prepare_launch(root, ["gateway", "run"]) is None
+    assert pending.is_file()
+    _, err = capsys.readouterr()
+    assert err.count("run `hermes update`") == 1, err
+    assert "could not be finished automatically" not in err
+
+
+def test_supervised_launch_marker_cleared_during_interpreter_selection_stays_silent(
+        tmp_path, monkeypatch, capsys):
+    from hermes_cli import _launchers
+
+    root, pending = _supervised_live_checkout(tmp_path, monkeypatch)
+
+    def clear_then_resolve(*_, **__):
+        pending.unlink(missing_ok=True)
+        return Path(sys.executable)
+
+    monkeypatch.setattr(_launchers, "resolve_store_python", clear_then_resolve)
+    assert venv_sync.prepare_launch(root, ["gateway", "run"]) is None
+    assert not pending.exists()
+    _, err = capsys.readouterr()
+    assert "a source update is unfinished" not in err
+    assert "run `hermes update`" not in err

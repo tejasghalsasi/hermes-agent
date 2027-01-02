@@ -501,7 +501,7 @@ def _tree_matches_completed_stamp(root: Path) -> bool:
 _REPORT_ONLY_UPDATE_FLAGS = frozenset({"--check", "--plan", "--list-venv-holders", "--check-state-compat"})
 
 
-def _may_retry_completion(root: Path, command: list[str], *, current: bool) -> bool:
+def _may_retry_completion(root: Path, command: list[str], *, current: bool, defer_advice: bool = False) -> bool:
     """Whether this launch runs the owed repair now; a suppressed one says why when it matters."""
     import sys
 
@@ -513,12 +513,16 @@ def _may_retry_completion(root: Path, command: list[str], *, current: bool) -> b
     if not may_retry and attempts >= COMPLETION_RETRY_MAX_ATTEMPTS:
         # The tail has failed often enough that every relaunch re-running it
         # does more harm than good (#122206: "every launch burns ~4 minutes").
-        # Leave the marker for an explicit `hermes update`; say so once.
-        print(
-            f"hermes: a source update could not be finished automatically "
-            f"({attempts} attempts); run `hermes update` from a shell to finish it",
-            file=sys.stderr, flush=True,
-        )
+        # Leave the marker for an explicit `hermes update`; say so once. A
+        # supervised launch with a pending tail defers its advice to the final
+        # live-update/pending check so a restarted gateway does not get two
+        # false instructions while the update still owns the tail (#177400).
+        if not defer_advice:
+            print(
+                f"hermes: a source update could not be finished automatically "
+                f"({attempts} attempts); run `hermes update` from a shell to finish it",
+                file=sys.stderr, flush=True,
+            )
     elif not may_retry and not current:
         # Inside the backoff window a finished-dependencies tail waits silently (the record's age
         # tracks the wait); stale dependencies are worth one line in front of the user.
@@ -717,7 +721,7 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
 
     import pm
     from hermes_cli._launchers import resolve_store_python
-    from hermes_cli.update_lock import UpdateLock, read_live_update
+    from hermes_cli.update_lock import UpdateLock, read_live_update, update_in_progress
 
     current = _launch_venv_is_current(root)
     from pm.environments import owning_home_root
@@ -727,7 +731,7 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
         return _prepare_borrowed_launch(root, owner, current=current)
     pending = completion_pending_path(root)
     owed_to_cli = current and pending.is_file() and _supervised_child()
-    if not _may_retry_completion(root, command, current=current):
+    if not _may_retry_completion(root, command, current=current, defer_advice=owed_to_cli):
         if not current:
             # No repair ran, so this install is exactly as stale as it was: a relaunch would land
             # back here with the same answer and exec again, forever. Boot on the previous
@@ -779,9 +783,11 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
     if not current or not same:
         publish_launchers(root)
         return _relaunch_target(root, python, same=same)
-    if owed_to_cli:
+    if owed_to_cli and not update_in_progress(root) and pending.is_file():
         # Left owed, not dropped: say so (once, in the process that boots) where an
-        # operator of the unit will read it.
+        # operator of the unit will read it. A live update (marker or held checkout
+        # lock) is still finishing the tail; a marker cleared during interpreter
+        # selection is already done — neither is an obligation (#177400).
         print("hermes: a source update is unfinished; run `hermes update` from a shell to finish it",
               file=sys.stderr, flush=True)
     return None
