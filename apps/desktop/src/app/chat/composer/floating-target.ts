@@ -21,6 +21,9 @@ const surfaces = new Map<string, Omit<FloatingComposerOwner, 'id'>>()
 const captureOwners = new Set<string>()
 let pointer: { x: number; y: number } | null = null
 let pointerDownTarget: Element | null = null
+/** The press started text in the chat whose message box already held the keyboard: the
+ *  browser's own mousedown focus move should stand, not be undone on pointerup. */
+let pointerDownInOwnComposer = false
 let keyboardNavigation = false
 let floatingLayerFocused = false
 let reconcileQueued = false
@@ -161,12 +164,35 @@ function surfaceAt(target: Element): string | undefined {
   return [...surfaces].find(([, surface]) => surface.groupId === groupId)?.[0]
 }
 
+/** A non-control press inside the chat whose message box already holds the keyboard. */
+function pressedInOwnComposer(target: Element | null): boolean {
+  if (!target || isActivateOnEnterTarget(target)) {
+    return false
+  }
+
+  const pressedId = surfaceAt(target)
+  const owner = $floatingComposerOwner.get()
+
+  if (!pressedId || owner?.id !== pressedId) {
+    return false
+  }
+
+  const active = document.activeElement
+
+  return (
+    active instanceof HTMLElement &&
+    active.dataset.slot === 'composer-rich-input' &&
+    active.closest<HTMLElement>('[data-composer-owner]')?.dataset.composerOwner === pressedId
+  )
+}
+
 function trackPointer(event: PointerEvent) {
   const target = event.target instanceof Element ? event.target : null
 
   if (event.type === 'pointerdown') {
     pointerDownTarget = target
     keyboardNavigation = false
+    pointerDownInOwnComposer = pressedInOwnComposer(target)
   } else {
     if (pointer?.x === event.clientX && pointer.y === event.clientY) {
       return
@@ -216,11 +242,14 @@ function trackPointer(event: PointerEvent) {
 function releasePointer(event: PointerEvent) {
   const pressed = pointerDownTarget
   const active = document.activeElement
+  const keepFocusMove = pointerDownInOwnComposer
   pointerDownTarget = null
+  pointerDownInOwnComposer = false
 
   if (
     event.button === 0 &&
     pressed &&
+    !keepFocusMove &&
     !isActivateOnEnterTarget(pressed) &&
     surfaceAt(pressed) === $floatingComposerOwner.get()?.id &&
     (!active || active === document.body || active.matches('[data-slot="composer-rich-input"]'))
@@ -379,6 +408,7 @@ export function registerFloatingComposer(id: string, surface: Omit<FloatingCompo
       releaseKeys()
       pointer = null
       pointerDownTarget = null
+      pointerDownInOwnComposer = false
       keyboardNavigation = false
       floatingLayerFocused = false
     }
