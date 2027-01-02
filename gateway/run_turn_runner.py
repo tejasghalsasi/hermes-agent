@@ -189,6 +189,11 @@ class _ExecApprovalDeclined(RuntimeError):
     """
 
 
+class _ApprovalUndelivered(RuntimeError):
+    """Both approval lanes failed definitively (not ``ambiguous``): nothing is on screen to answer,
+    so it must reach ``_await_gateway_decision`` as a failed notify instead of being logged away."""
+
+
 from gateway.run_turn_progress import GatewayTurnProgressMixin
 from gateway.session_execution import GatewaySessionAgentMixin, ready_to_build_agent
 
@@ -992,6 +997,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.run_turn_runner_approval_settle import register_timeout_notice
         from gateway.run_turn_runner_approval_text import approval_text_prompt, kind_and_body
         from gateway.approval_actor import request_audience_line
+        from gateway.session_context import NON_MESSAGING_SESSION_SURFACES
         ctx = self._ctx
         adapter = ctx._status_adapter
         # Slack's assistant_threads_setStatus disables the compose box, so the user can't type
@@ -1111,10 +1117,16 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 # No card to edit on the text path: the prompt has no buttons to drop and carries
                 # the /approve instructions, so the timeout notice is posted as a new message.
                 register_timeout_notice(self, approval_data, command=cmd, card_message_id=None)
-            if background and outcome not in ("sent", "ambiguous"):
-                # Nobody else can still show a background child's prompt: undelivered fails it closed.
-                raise (_ExecApprovalDeclined if outcome == "declined" else RuntimeError)(
+            # API and webhook runs answer through their own run (the API server's ``send()`` always fails):
+            # their prompt is published after this returns, so a failed chat send must not refuse it.
+            platform = getattr(getattr(getattr(ctx, "source", None), "platform", None), "value", "")
+            own_run = bool(platform) and platform in NON_MESSAGING_SESSION_SURFACES
+            if outcome not in ("sent", "ambiguous") and not own_run:
+                # This was the last lane: left pending, the tool would block for the whole approval timeout.
+                raise (_ExecApprovalDeclined if outcome == "declined" else _ApprovalUndelivered)(
                     "Approval notification was not delivered")
+        except (_ExecApprovalDeclined, _ApprovalUndelivered):
+            raise
         except Exception as e:
             logger.error("Failed to send approval request: %s", e)
             if background:
