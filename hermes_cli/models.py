@@ -28,7 +28,10 @@ from agent.proxy_bypass import is_loopback_host
 from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_mode_overrides
 from hermes_cli.catalog_reach import catalog_request
 from hermes_cli.models_cache_lock import _cache_entry, _cache_entry_valid, _live_result_entry, discovery_route
-from hermes_cli.models_process_fingerprint import drop_outdated_catalog_memo, plugin_settings_identity, process_catalog_identity
+from hermes_cli.models_process_fingerprint import (
+    _auth_store_identity, add_auth_store_identity, drop_outdated_catalog_memo, plugin_settings_identity,
+    process_catalog_identity,
+)
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.urllib_security import open_credentialed_url
 from hermes_cli.version_info import hermes_user_agent
@@ -69,11 +72,9 @@ from hermes_cli.models_local import (
 
 logger = logging.getLogger(__name__)
 
-
 def _urlopen_model_catalog_request(req: urllib.request.Request, *, timeout: float, ssl_context=None):
     """Open catalog requests without forwarding headers across origins."""
     return catalog_request()(open_credentialed_url)(req, timeout=timeout, ssl_context=ssl_context)
-
 
 def _get_json(
     url: str, *, timeout: float, headers: Optional[dict[str, str]] = None, opener=None, **open_kwargs: Any
@@ -86,7 +87,6 @@ def _get_json(
         if req.get_header("Accept-encoding") == "gzip" and resp.headers.get("Content-Encoding", "").lower() == "gzip":
             body = gzip.decompress(body)
         return json.loads(body.decode())
-
 
 def _read_json_cache(path: Path, *, errors=Exception) -> Optional[dict]:
     """Load a JSON-object cache file; None when missing, unreadable, or not a dict."""
@@ -1903,8 +1903,8 @@ def _credential_fingerprint(provider: str) -> str:
     else:
         try:
             from hermes_constants import get_hermes_home
-            for rel in ("auth.json", "credentials.json"):
-                _mtime_part(rel, get_hermes_home() / rel)
+            add_auth_store_identity(parts, get_hermes_home() / "auth.json", _mtime_part)
+            _mtime_part("credentials.json", get_hermes_home() / "credentials.json")
         except Exception:
             pass
         from agent.credential_sources import adopt_external_logins_enabled

@@ -7,9 +7,46 @@ import json
 import logging
 import os
 from collections.abc import Mapping
-from typing import Any
+from pathlib import Path
+from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
+
+# Credential-pool bookkeeping rewritten on ordinary requests: not part of a credential's identity.
+_AUTH_BOOKKEEPING_KEYS = frozenset({
+    "updated_at", "active_provider", "request_count", "last_status", "last_status_at",
+    "last_error_code", "last_error_reason", "last_error_message", "last_error_reset_at",
+    "last_auth_error", "status_cleared_at", "model_cooldowns", "model_cooldown_kinds",
+    "model_cooldown_provider_dated", "failure_reason", "cooldown_kind", "transient_strikes",
+    "transient_at",
+})
+
+
+def _auth_store_identity(path: Path) -> Optional[str]:
+    """Stable digest of auth.json without the pool's per-request bookkeeping (#170046).
+
+    Returns None when the file is missing or not valid JSON; callers fall back to the old
+    whole-file digest so malformed/unreadable stores still invalidate on any change.
+    """
+    def _strip(node: Any) -> Any:
+        if isinstance(node, dict):
+            return {k: _strip(v) for k, v in node.items() if k not in _AUTH_BOOKKEEPING_KEYS}
+        return [_strip(v) for v in node] if isinstance(node, list) else node
+
+    try:
+        stable = json.dumps(_strip(json.loads(path.read_text(encoding="utf-8-sig"))), sort_keys=True)
+    except (OSError, ValueError):
+        return None
+    return hashlib.blake2b(stable.encode("utf-8", errors="replace"), digest_size=8).hexdigest()
+
+
+def add_auth_store_identity(parts: list[str], path: Path, unreadable: Callable[[str, Path], None]) -> None:
+    """Append auth.json's identity, or let the caller use the old file digest on failure."""
+    identity = _auth_store_identity(path)
+    if identity is None:
+        unreadable("auth.json", path)
+    else:
+        parts.append(f"auth.json@{identity}")
 
 
 def process_catalog_identity(provider: str) -> tuple[Any | None, list[str]]:
