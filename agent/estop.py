@@ -20,7 +20,7 @@ from typing import Optional
 
 # Same profile-aware / fleet-root resolvers the file-safety guards use (fail-open to ~/.hermes).
 from agent.file_safety import _hermes_home_path as _hermes_home, _hermes_root_path as _canonical_root
-from agent.i18n import t
+from agent.i18n import get_language, t
 
 SENTINEL_NAME = "ESTOP"
 logger = logging.getLogger(__name__)
@@ -128,8 +128,15 @@ def paused_reply() -> Optional[str]:
     state = get_state()
     if state is None:
         return None
-    tag = f" ({state['reason']})" if state.get("reason") else ""
-    return f"⏸️ Hermes is paused{tag}. New work is on hold; run `hermes resume` to pick things back up."
+    suffix = t("gateway.pause.reason_suffix", reason=state["reason"]) if state.get("reason") else ""
+    # Language packs may provide the dedicated reply key; bundled catalogs predate it, so
+    # fall back to their translated /pause text (or the established English wording).
+    reply = t("gateway.pause.reply", suffix=suffix)
+    if reply != "gateway.pause.reply":
+        return reply
+    if get_language() != "en":
+        return t("gateway.pause.paused", suffix=suffix)
+    return f"⏸️ Hermes is paused{suffix}. New work is on hold; run `hermes resume` to pick things back up."
 
 
 def pause_command(args: str) -> str:
