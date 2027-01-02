@@ -74,6 +74,8 @@ class PluginRegistration:
 
 
 class PluginLedgerMixin:
+    _ownership_ledger: dict[str, list[PluginRegistration]]
+    _registration_order: list[PluginRegistration]
     _hooks: dict[str, list[Callable]]
     _hook_owners: dict[tuple[str, int], str]
     _unload_generation: int
@@ -98,6 +100,34 @@ class PluginLedgerMixin:
         if not persistent:
             self._registration_order.append(registration)
         return registration
+
+    def _dispose_superseded_registrations(
+        self, manifest: PluginManifest, kind: str, key: str, keep: PluginRegistration,
+    ) -> None:
+        """Dispose this plugin's older active handles for one scoped registration slot.
+
+        ``_track_scoped_registration`` records every generation so unload can undo it in reverse
+        order, but a plugin that re-registers the same tool keeps its superseded handle in the
+        ledger/order forever. Once the replacement is live and owns the slot, the same plugin's
+        older handles have no slot left to restore; dispose them so their leases (and snapshots)
+        can be collected. Other plugins' handles are never touched.
+        """
+        owned = list(self._ownership_ledger.get(manifest_key(manifest), ()))
+        for registration in reversed(owned):
+            if (
+                registration is keep
+                or not registration.active
+                or registration.kind != kind
+                or registration.key != key
+            ):
+                continue
+            try:
+                registration.dispose()
+            except Exception:  # pragma: no cover - defensive cleanup, keep the live replacement
+                logger.warning(
+                    "Failed to dispose superseded registration %s/%s for plugin %s",
+                    kind, key, registration.plugin_key, exc_info=True,
+                )
 
     def _track_scoped_registration(
         self, manifest: PluginManifest, kind: str, name: str, registry: Any, current: Any,

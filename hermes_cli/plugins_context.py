@@ -606,6 +606,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                 self.manifest, "tool", name, registry, registered, previous,
                 finalize=lambda: self._manager._remove_tool_name_if_unowned(name),
             )
+            self._manager._dispose_superseded_registrations(self.manifest, "tool", name, handle)
         _facade().logger.debug("Plugin %s registered tool: %s%s", self.manifest.name, name,
                                " (override)" if override else "")
         return handle
