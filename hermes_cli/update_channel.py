@@ -377,7 +377,11 @@ def default_channel(project_root: Optional[Path] = None) -> str:
     """The channel an unconfigured install tracks.
 
     A source checkout of the official repository follows the latest published
-    stable release. Forks, mirrors and checkout-less trees keep following main.
+    stable release. A Nix install (an external steward with its embedded revision
+    and no checkout) also follows the latest published stable release by default:
+    its flake input is pinned to a release rather than to unreleased ``main``
+    commits (its updates remain owned by Nix). Forks, mirrors and other
+    checkout-less trees keep following main.
     ``electron-updater`` and ``app-installer`` bundles report their artifact
     channel: a canary artifact tracks canary, every other bundle
     tracks stable. The stamp's ``tag`` is the authority, the same fact
@@ -391,6 +395,8 @@ def default_channel(project_root: Optional[Path] = None) -> str:
     root = Path(project_root) if project_root is not None else install_root()
     stamp = _read_stamp(root)
     if not _package_channel(stamp):
+        if stamp.get("source") == "nix" or stamp.get("distribution") == "nix":
+            return CHANNEL_STABLE
         return CHANNEL_STABLE if _tracks_official_origin(root) else CHANNEL_MAIN
     if stamp.get("source") == "channel-build":
         request = stamp.get("channelBuild")

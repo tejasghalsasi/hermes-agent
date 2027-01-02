@@ -915,3 +915,48 @@ def test_a_release_whose_ledger_is_only_in_the_backend_schema_does_not_predate_t
         200, "SCHEMA_SQL = 'CREATE TABLE IF NOT EXISTS session_admissions (seq INTEGER)'\n")
 
     assert source_check._github_predates_runtime("fixture/fork", sha, home / "runtime.json") is False
+
+
+def _nix_stamp(root):
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "install-stamp.json").write_text(json.dumps({
+        "schemaVersion": 2,
+        "payload": "bootstrap",
+        "distribution": "nix",
+        "updateMechanism": "external",
+        "tag": None,
+        "source": "nix",
+        "baseVersion": "1.0.8",
+        "displayVersion": "1.0.8",
+    }), encoding="utf-8")
+
+
+def test_nix_embedded_release_is_not_an_update_when_main_advances(installation, monkeypatch):
+    from hermes_cli import config, source_check
+    from hermes_cli.source_releases import OFFICIAL_REPOSITORY, SourceTarget
+
+    _root, _linked, home, _base, head, responses, _requests, _git = installation
+    _nix_stamp(home)
+    monkeypatch.setenv("HERMES_REVISION", head)
+    monkeypatch.setattr(config, "get_project_root", lambda: home)
+    monkeypatch.setattr(config, "detect_install_method", lambda root: "nix")
+    target_main = "f" * 40
+    calls = []
+
+    def resolve(channel, git_cmd=None, cwd=None, **kwargs):
+        calls.append(channel)
+        if channel == "stable":
+            return SourceTarget("stable", "stable", OFFICIAL_REPOSITORY, commit=head, version="1.0.8")
+        return SourceTarget("main", "main", OFFICIAL_REPOSITORY, branch="main")
+
+    monkeypatch.setattr(source_check, "resolve_source_target", resolve)
+    monkeypatch.setattr(source_check, "_branch_tip", lambda *a, **k: (target_main, None, None))
+    responses[f"/repos/{OFFICIAL_REPOSITORY}/compare/{head}...{target_main}"] = (
+        200, {"ahead_by": 5, "commits": []})
+
+    status = source_check.check_for_updates(home=home, force=True)
+
+    assert calls == ["stable"]
+    assert status.get("channel") == "stable"
+    assert status["updateAvailable"] is False
+    assert status["behind"] == 0
