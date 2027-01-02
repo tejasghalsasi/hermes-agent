@@ -351,6 +351,9 @@ function rosterEntry(
 
 export const canonicalLocalGroupMember = (member: GroupMember) => rosterEntry(member, [member], null, false)
 
+/** One Bot on another connection as a room member, pinned to the gateway that lends it. */
+export const canonicalPeerGroupMember = (member: GroupMember, pin: CanonicalPeerPin) => rosterEntry(member, [member], pin, true)
+
 /** The members `groups.create` would receive, or why these Bots cannot form a gateway group. A Bot on
  *  another connection is seated only when `peer` pins it to its own gateway (`rosterEntry`). Local
  *  profiles, handles (with the reserved `@all` and `@everyone`) and member ids are unique. */

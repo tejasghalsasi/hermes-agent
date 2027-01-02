@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 
 import { type GroupMethods, groupSeatableProfiles } from './canonical-group-capabilities'
 import { agentMemberName } from './canonical-group-names'
-import { type CanonicalGroupBinding, canonicalGroupRequest, canonicalLocalGroupMember, type CanonicalRoom, type CanonicalRoomMember, onCanonicalConnection } from './canonical-groups'
+import { peerRoute, peerTargetKey, type PeerTargetState, readPeerTargets, savedMachineTargets, seatPeer } from './canonical-group-peers'
+import { type CanonicalGroupBinding, canonicalGroupRequest, canonicalLocalGroupMember, canonicalPeerGroupMember, type CanonicalRoom, type CanonicalRoomMember, onCanonicalConnection } from './canonical-groups'
 import { $botMeta, $lastRoster } from './data'
 import { GROUP_CHAT_MAX_MEMBERS } from './group-chat'
 import { groupReasonText } from './group-reason-text'
@@ -11,12 +12,17 @@ import { RoomBotAvatar } from './group-room-avatar'
 import { useBots } from './i18n'
 import { displayName } from './labels'
 import { botRosterMeta } from './routing'
+import type { ProfileRoute } from './types'
 
 interface Candidate {
   member: CanonicalRoomMember
   label: string
   conflict?: true
   unavailable?: true
+  /** A saved remote seat (not in the room yet): its own gateway and route, used to join it after Save. */
+  peer?: { route: ProfileRoute; target: PeerTargetState }
+  /** A peer already seated in the room; existing remote seats stay read-only. */
+  seededPeer?: true
 }
 
 interface EditorProps {
@@ -55,10 +61,11 @@ export function useCanonicalGroupMemberEditor({ binding, methods, onSaved, room,
 
 // Saved seats keep their exact wire descriptors independently of roster availability; live Bots join as
 // candidates or name conflicts.
-function memberCandidates({ bots, connectionId, meta, picked, room, roster, seatable, selected }: {
+function memberCandidates({ bots, connectionId, meta, peers = [], picked, room, roster, seatable, selected }: {
   bots: Parameters<typeof canonicalLocalGroupMember>[0][]
   connectionId: string
   meta: Parameters<typeof botRosterMeta>[1]
+  peers?: Candidate[]
   picked: ReadonlyMap<string, Candidate>
   room: CanonicalRoom
   roster: Parameters<typeof agentMemberName>[3]
@@ -66,7 +73,8 @@ function memberCandidates({ bots, connectionId, meta, picked, room, roster, seat
   selected: ReadonlySet<string>
 }) {
   const candidates = new Map<string, Candidate>(room.members.map(member => [member.member_id, {
-    member, label: agentMemberName(connectionId, member, meta, roster) || member.display_name || displayName({ name: member.profile })
+    member, label: agentMemberName(connectionId, member, meta, roster) || member.display_name || displayName({ name: member.profile }),
+    ...(member.target?.kind === 'peer' ? { seededPeer: true as const } : {})
   }]))
 
   const seatedLocally = new Map(room.members.filter(member => member.target?.kind !== 'peer').map(member => [member.profile, member.member_id]))
@@ -90,6 +98,20 @@ function memberCandidates({ bots, connectionId, meta, picked, room, roster, seat
     }
   }
 
+  for (const peer of peers) {
+    const entry = peer.member
+
+    if (candidates.has(entry.member_id)) {
+      continue
+    }
+
+    if (occupiedIds.has(entry.member_id.toLowerCase()) || occupiedHandles.has(entry.handle.toLowerCase())) {
+      conflicts.push({ ...peer, conflict: true })
+    } else {
+      candidates.set(entry.member_id, peer)
+    }
+  }
+
   // A checked Bot that left the live candidates stays checked and blocks Save until it returns or is unchecked.
   for (const [id, pick] of picked) {
     if (selected.has(id) && !candidates.has(id)) {candidates.set(id, { ...pick, unavailable: true })}
@@ -107,6 +129,8 @@ export function CanonicalGroupMemberEditor({ binding, onClose, onSaved, returnFo
   const bots = roster.filter(bot => !bot.ghost && onCanonicalConnection(binding, bot))
   const meta = useValue($botMeta)
   const [seatable, setSeatable] = useState<Set<string> | null>(null)
+  const [snapshot, setSnapshot] = useState<unknown>(null)
+  const [peerCandidates, setPeerCandidates] = useState<Candidate[]>([])
   const [loadFailed, setLoadFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [query, setQuery] = useState('')
@@ -123,23 +147,83 @@ export function CanonicalGroupMemberEditor({ binding, onClose, onSaved, returnFo
       result => {
         if (!open) {return}
         const profiles = groupSeatableProfiles(result)
+        setSnapshot(result)
         setSeatable(profiles)
         setLoadFailed(profiles === null)
       },
-      () => { if (open) {setLoadFailed(true)} }
+      () => { if (open) {setLoadFailed(true); setSnapshot(null); setSeatable(null)} }
     )
 
     return () => {open = false}
   }, [binding, attempt])
 
-  const { candidates, conflicts } = memberCandidates({ bots, connectionId: binding.connectionId, meta, picked, room, roster, seatable, selected })
+  // Bots on other saved Machines are seats too: resolve their gateway/catalog through the home's
+  // saved-machine link (or the machine's own capabilities) before offering them beside local Bots.
+  useEffect(() => {
+    const remoteBots = snapshot
+      ? roster.filter(bot => !bot.ghost && peerRoute(bot, binding.connectionId))
+      : []
+
+    if (!snapshot || !remoteBots.length) {
+      setPeerCandidates([])
+
+      return
+    }
+
+    let cancelled = false
+
+    void (async () => {
+      const targets = new Map<string, PeerTargetState>(await savedMachineTargets(binding, snapshot, remoteBots))
+      const rest = remoteBots.filter(bot => {
+        const route = peerRoute(bot, binding.connectionId)
+
+        return Boolean(route && !targets.get(peerTargetKey(route))?.ready)
+      })
+
+      for (const [key, target] of rest.length ? await readPeerTargets(rest, binding.connectionId) : []) {
+        if (target.ready || target.outdated || !targets.has(key)) {targets.set(key, target)}
+      }
+
+      if (cancelled) {return}
+
+      const next: Candidate[] = []
+
+      for (const bot of remoteBots) {
+        const route = peerRoute(bot, binding.connectionId)
+
+        if (!route) {continue}
+
+        const target = targets.get(peerTargetKey(route))
+        const label = displayName(bot, botRosterMeta(bot, meta))
+
+        if (target?.ready) {
+          next.push({ member: canonicalPeerGroupMember(bot, target), label, peer: { route, target } })
+        } else {
+          // A saved Machine that cannot be reached stays visible as unreachable instead of vanishing.
+          const placeholder = canonicalPeerGroupMember(bot, {
+            installationId: bot.installId ? `install:${bot.installId}` : 'install:unreachable',
+            catalogDigest: '0'.repeat(64),
+            profile: route.targetProfile
+          })
+          next.push({ member: placeholder, label, unavailable: true })
+        }
+      }
+
+      setPeerCandidates(next)
+    })()
+
+    return () => {cancelled = true}
+  }, [binding, meta, roster, snapshot])
+
+  const { candidates, conflicts } = memberCandidates({ bots, connectionId: binding.connectionId, meta, peers: peerCandidates, picked, room, roster, seatable, selected })
   const unavailable = [...candidates.values()].some(entry => entry.unavailable && selected.has(entry.member.member_id))
   const matches = query.trim().toLowerCase()
 
   const visible = [...candidates.values(), ...conflicts].filter(({ label, member }) =>
     label.toLowerCase().includes(matches) || `@${member.handle.toLowerCase()}`.includes(matches))
 
-  const members = [...candidates.values()].map(({ member }) => member).filter(member => selected.has(member.member_id))
+  const selectedCandidates = [...candidates.values()].filter(candidate => selected.has(candidate.member.member_id))
+  const members = selectedCandidates.map(({ member }) => member)
   const changed = members.length !== room.members.length || members.some((member, index) => member !== room.members[index])
   const canSave = !roomBusy && !saving && !unavailable && members.length >= 2 && members.length <= GROUP_CHAT_MAX_MEMBERS && changed
 
@@ -152,9 +236,19 @@ export function CanonicalGroupMemberEditor({ binding, onClose, onSaved, returnFo
     if (intent.current?.key !== key) {intent.current = { key, id: randomUuid() }}
 
     try {
-      await canonicalGroupRequest(binding, 'groups.members.update', {
+      const result = await canonicalGroupRequest<{ room?: CanonicalRoom }>(binding, 'groups.members.update', {
         room_id: binding.roomId, event_id: intent.current.id, expected_revision: room.revision, members
       })
+      const updatedRoom = result?.room ?? { ...room, members }
+      const newlySeated = selectedCandidates.filter(candidate => candidate.peer &&
+        !room.members.some(member => member.member_id === candidate.member.member_id))
+
+      await Promise.allSettled(newlySeated.map(candidate => seatPeer(binding, updatedRoom, {
+        member: updatedRoom.members.find(member => member.member_id === candidate.member.member_id) ?? candidate.member,
+        route: candidate.peer!.route,
+        renewal: candidate.peer!.target.ready ? candidate.peer!.target.renewal : false,
+        savedConnectionId: candidate.peer!.target.ready ? candidate.peer!.target.savedConnectionId : undefined
+      })))
     } catch (failure) {
       const refusal = failure as { data?: { reason?: unknown; detail?: unknown }; message?: unknown } | null
       const detail = refusal?.data?.detail
@@ -187,7 +281,7 @@ export function CanonicalGroupMemberEditor({ binding, onClose, onSaved, returnFo
       <SearchField aria-label={group.searchToAdd} containerClassName="w-full" inputClassName="w-full"
         onChange={setQuery} placeholder={group.searchToAddPlaceholder} value={query} />
       <div className="grid max-h-[min(18rem,42dvh)] gap-0.5 overflow-y-auto overscroll-contain">
-        {visible.map(({ conflict, label, member, unavailable: gone }) => {
+        {visible.map(({ conflict, label, member, seededPeer, unavailable: gone }) => {
           const checked = !conflict && selected.has(member.member_id)
           const remote = member.target?.kind === 'peer'
 
@@ -196,12 +290,12 @@ export function CanonicalGroupMemberEditor({ binding, onClose, onSaved, returnFo
             <span className="min-w-0 flex-1">
               <span className="block truncate text-xs font-medium text-foreground">{label}</span>
               <span className="block truncate text-xs text-(--ui-text-tertiary)">@{member.handle}</span>
-              {remote && <span className="block text-xs text-(--ui-text-secondary)">{group.remoteMemberLocked}</span>}
+              {remote && seededPeer && <span className="block text-xs text-(--ui-text-secondary)">{group.remoteMemberLocked}</span>}
               {conflict && <span className="block text-xs text-(--ui-text-secondary)">{group.memberNameConflict}</span>}
               {gone && <span className="block text-xs text-(--ui-text-secondary)">{group.memberUnavailable}</span>}
             </span>
             <Checkbox aria-label={`${label} (@${member.handle})`} checked={checked}
-              disabled={roomBusy || saving || remote || conflict || (!checked && members.length >= GROUP_CHAT_MAX_MEMBERS)}
+              disabled={roomBusy || saving || Boolean(seededPeer) || Boolean(gone) || conflict || (!checked && members.length >= GROUP_CHAT_MAX_MEMBERS)}
               onCheckedChange={value => {
                 if (value === true && !gone) {setPicked(current => new Map(current).set(member.member_id, { label, member }))}
                 setSelected(current => {
