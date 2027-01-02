@@ -2,7 +2,9 @@
 import base64
 import binascii
 from contextlib import contextmanager
+import logging
 import os
+import re
 from pathlib import Path
 import tempfile
 
@@ -10,6 +12,38 @@ from gateway.hosted_room_attachments import HostedRoomAttachmentStore, MAX_ATTAC
 from gateway.session_ingress_media import HOSTED_DOCUMENT_LINE
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
+from persistence.gateway.hosted_rooms import HostedRoomError
+
+logger = logging.getLogger(__name__)
+_MENTION_RE = re.compile(r"@([A-Za-z0-9_.-]+)")
+
+
+class AttachmentsUnsupportedOnRoute(HostedRoomError):
+    """Compose-time refusal: the addressed peer route advertises attachments: false (#168888)."""
+
+    reason = "attachments_unsupported_on_route"
+    admitted = False
+
+
+def _unaddressed_peer_members_without_attachments(service, room_id: str, room: dict, text: str) -> list[dict]:
+    """Peer targets a user message reaches whose stored route cannot carry attached files (#168888)."""
+    members = [m for m in room.get("members", []) if isinstance(m, dict)]
+    mentioned = {match.group(1).casefold() for match in _MENTION_RE.finditer(text)}
+    everyone = bool(mentioned & {"all", "everyone"})
+    targets = (members if not mentioned or everyone
+               else [m for m in members if str(m.get("handle") or "").casefold() in mentioned])
+    peers = [m for m in targets if isinstance(m.get("target"), dict) and m["target"].get("kind") == "peer"]
+    if not peers:
+        return []
+    try:
+        from gateway import hosted_room_links
+        links, _ = hosted_room_links.load_room_links_tolerant(service.store, placement=service.placement)
+    except Exception:
+        logger.warning("hosted room %s: attachments_unsupported_on_route: cannot read peer routes", room_id, exc_info=True)
+        return peers
+    catalogs = {(link.room_id, link.member_id): link.catalog for link in links}
+    return [m for m in peers
+            if not getattr(catalogs.get((room_id, m["member_id"])), "attachments", False)]
 
 
 def _authorize(service, actor, params, capability):
@@ -78,6 +112,17 @@ def read_download(service, room_id, params):
 def append_user_event(service, *, room_id, event_id, payload, gateway_id, epoch):
     from gateway import hosted_rooms
     manifest = payload.get('attachments', [])
+    if manifest:
+        room = service._room(room_id)
+        blocked = _unaddressed_peer_members_without_attachments(
+            service, room_id, room, str(payload.get('text') or ''))
+        if blocked:
+            handles = ", ".join("@" + str(m.get("handle") or m.get("member_id")) for m in blocked)
+            reason = ("attachments_unsupported_on_route: peer member " + handles
+                      + " cannot receive attached files; send the files to local members or have the peer "
+                      "member join with attachments support.")
+            logger.warning("hosted room %s: %s", room_id, reason)
+            raise AttachmentsUnsupportedOnRoute(reason)
     transitioned = []
     with _room_attachments(service) as store:
         store.prepare()

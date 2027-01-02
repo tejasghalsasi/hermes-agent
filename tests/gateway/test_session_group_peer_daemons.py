@@ -262,17 +262,13 @@ def test_peer_member_on_another_gateway_joins_replies_stops_recovers_and_is_revo
             uploaded = (await rpc(home_ws, 'groups.attachment.upload', room_id='linked', upload_id='pixel',
                                   kind='image', name='pixel.png', mime='image/png', data_base64=_PIXEL))['result']
             manifest = [{k: uploaded[k] for k in ('attachment_id', 'kind', 'name', 'size', 'mime')}]
-            sent = await rpc(home_ws, 'groups.send', room_id='linked', event_id='file', payload={
+            refused = await rpc(home_ws, 'groups.send', room_id='linked', event_id='file', payload={
                 'text': '@reviewer FILE_PROOF', 'thread_id': 'thread', 'attachments': manifest})
-            assert sent['result']['accepted'], sent
-            failed = (await _events(home_ws, 'turn.failed', count=2))[-1]
-            assert failed['payload']['error'].startswith('attachments_unsupported_on_route'), failed
+            assert 'error' in refused, refused
+            assert refused['error']['data'].get('admitted') is False, refused
+            assert 'attachments_unsupported_on_route' in refused['error']['message'], refused
             assert len(g.target_model.requests) == 1
-            # Finish the file-refusal scenario before starting the independent Stop scenario.
-            await _wait_rpc(home_ws, 'groups.log', lambda result: any(
-                event['kind'] == 'room.activity' and event['payload'].get('discussion_event_id') ==
-                failed['payload']['discussion_event_id'] for event in result['events']),
-                timeout=30, room_id='linked')
+            assert len(await _events(home_ws, 'turn.failed')) == 1
 
             # Stop reaches the work running on the other gateway.
             held, release = g.target_model.gates['HOLD_STOP']
