@@ -7,6 +7,7 @@ import { hasHttpUrlHost } from '@/app/chat/composer/url-refs'
 import { referenceRe, unquoteReferenceValue } from '@/components/assistant-ui/reference-kinds'
 import { CodeCard, CodeCardBody } from '@/components/chat/code-card'
 import { ExpandableBlock } from '@/components/chat/expandable-block'
+import { exceedsHighlightBudget } from '@/components/chat/highlight-budget'
 // The cache scope lives in shiki-config (dependency-free) so this module
 // computes the same cache key as the lazy chunk without importing the
 // highlighter.
@@ -24,6 +25,7 @@ import { cn } from '@/lib/utils'
 import type { CachedShikiBlockProps } from './shiki-block'
 import { ShikiChunkBoundary } from './shiki-chunk-boundary'
 import { PlainShiki } from './shiki-plain'
+export { exceedsHighlightBudget } from '@/components/chat/highlight-budget'
 export { SHIKI_THEME } from '@/components/chat/shiki-config'
 
 /**
@@ -54,8 +56,6 @@ interface HermesSyntaxHighlighterProps extends SyntaxHighlighterProps {
   streaming?: boolean
 }
 
-const MAX_HIGHLIGHT_CHARS = 150_000
-const MAX_HIGHLIGHT_LINES = 3_000
 const CHUNK_LINES = 200
 const EST_LINE_PX = 16
 
@@ -94,13 +94,16 @@ const ShikiBlock = lazy(importShikiBlock)
  *  fence degrades to the same plain block the Suspense fallback shows, the
  *  warn in ShikiChunkBoundary keeps desktop.log diagnosable, and the rest of
  *  the message keeps rendering through Streamdown (#95995). */
-export const LazyShiki: FC<CachedShikiBlockProps> = ({ language, code, theme }) => (
-  <ShikiChunkBoundary fallback={<PlainShiki code={code} />}>
-    <Suspense fallback={<PlainShiki code={code} />}>
-      <ShikiBlock code={code} language={language} theme={theme} />
-    </Suspense>
-  </ShikiChunkBoundary>
-)
+export const LazyShiki: FC<CachedShikiBlockProps> = ({ language, code, theme }) =>
+  exceedsHighlightBudget(code) ? (
+    <PlainShiki code={code} />
+  ) : (
+    <ShikiChunkBoundary fallback={<PlainShiki code={code} />}>
+      <Suspense fallback={<PlainShiki code={code} />}>
+        <ShikiBlock code={code} language={language} theme={theme} />
+      </Suspense>
+    </ShikiChunkBoundary>
+  )
 
 /**
  * A fence this far outside the viewport still counts as about to be read, so
@@ -147,25 +150,6 @@ export const ViewportShiki: FC<CachedShikiBlockProps> = ({ language, code, theme
   }
 
   return <LazyShiki code={code} language={language} theme={theme} />
-}
-
-export function exceedsHighlightBudget(code: string): boolean {
-  if (code.length > MAX_HIGHLIGHT_CHARS) {
-    return true
-  }
-
-  let lines = 1
-  let idx = code.indexOf('\n')
-
-  while (idx !== -1) {
-    if ((lines += 1) > MAX_HIGHLIGHT_LINES) {
-      return true
-    }
-
-    idx = code.indexOf('\n', idx + 1)
-  }
-
-  return false
 }
 
 interface CodeChunk {

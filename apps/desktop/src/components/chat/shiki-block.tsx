@@ -18,6 +18,7 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 
+import { exceedsHighlightBudget } from '@/components/chat/highlight-budget'
 import { highlightToHtml } from '@/components/chat/highlight-engine'
 import { highlightScope, type HighlightTheme, SHIKI_THEME } from '@/components/chat/shiki-config'
 import { highlightCache, highlightCacheKey } from '@/components/chat/shiki-highlight-cache'
@@ -67,6 +68,10 @@ export default function CachedShikiBlock({ language, code, theme = SHIKI_THEME }
     }
 
     const timer = window.setTimeout(() => {
+      if (exceedsHighlightBudget(code)) {
+        return
+      }
+
       try {
         const result = highlightToHtml(language, code, theme)
 

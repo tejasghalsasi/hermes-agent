@@ -4,6 +4,7 @@ import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useMemo
 import { flushSync } from 'react-dom'
 
 import { chunkTextLines, type TextLineChunk } from '@/components/chat/fixed-row-window'
+import { exceedsHighlightBudget } from '@/components/chat/highlight-budget'
 import type { HighlightTheme } from '@/components/chat/shiki-config'
 import { registerFindVirtualSource } from '@/lib/find-virtual-source'
 
@@ -38,6 +39,10 @@ function useHighlight(code: string, language: string, theme: HighlightTheme): nu
 
   useEffect(() => {
     let cancelled = false
+
+    if (exceedsHighlightBudget(code)) {
+      return
+    }
 
     // Dynamic import keeps the highlighter off the cold-start path. Without it
     // the rows stay plain, which is the same layout.

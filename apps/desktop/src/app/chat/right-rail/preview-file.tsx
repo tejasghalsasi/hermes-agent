@@ -18,8 +18,10 @@ import { CodeEditor } from '@/components/chat/code-editor'
 import { FileDiffPanel } from '@/components/chat/diff-lines'
 import { FileHistoryButton } from '@/components/chat/file-history-button'
 import { chunkTextLines, useFixedRowWindow } from '@/components/chat/fixed-row-window'
+import { exceedsHighlightBudget } from '@/components/chat/highlight-budget'
 import { SOURCE_VIEW_THEME as SHIKI_THEME } from '@/components/chat/shiki-config'
 import { LazyShiki as ShikiHighlighter, ViewportShiki } from '@/components/chat/shiki-highlighter'
+import { PlainShiki } from '@/components/chat/shiki-plain'
 import { ShowInFolderFrom } from '@/components/chat/show-in-folder'
 import { PageLoader } from '@/components/page-loader'
 import { Tip, TipHintLabel, TipKeybindLabel } from '@/components/ui/tooltip'
@@ -824,7 +826,11 @@ function ScrollingSource({ language, renderGutterCell, text, theme }: SourceBody
               data-find-row-start={chunk.start}
               data-selectable-text="true"
             >
-              <ShikiHighlighter code={chunk.text} language={language || 'text'} theme={theme} />
+              {exceedsHighlightBudget(chunk.text) ? (
+                <PlainShiki code={chunk.text} />
+              ) : (
+                <ShikiHighlighter code={chunk.text} language={language || 'text'} theme={theme} />
+              )}
             </div>
           </Fragment>
         ))}
