@@ -555,7 +555,18 @@ describe('preprocessMarkdown', () => {
     ['$2 \\sin x$', ['2 \\sin x']],
     ['Con $a + 5$ y $x^2$ sigue siendo formula.', ['a + 5', 'x^2']],
     ['the price is $100 and the fee is 20 $.', []],
-    ['**US$ 0,50 por operación** y entre 9,6 y 87 US$ según la caja.', []]
+    ['**US$ 0,50 por operación** y entre 9,6 y 87 US$ según la caja.', []],
+    ['precios de $5 a 20$ por kilo.', []],
+    ['Saltó de $5 a 20$ en un tick.', []],
+    ['cuesta $5 y 20$ al día.', []],
+    ['cuesta $5 o 20$ al día.', []],
+    ['cuesta $5 de 20$ al día.', []],
+    ['cuesta $5 al 20$ al día.', []],
+    ['cuesta $5 en 20$ al día.', []],
+    ['$2 AB + 3 CD$', ['2 AB + 3 CD']],
+    ['$3 AB - 2 CD$', ['3 AB - 2 CD']],
+    ['$10 kg + 20 kg$', ['10 kg + 20 kg']],
+    ['$2 kg + 3 kg$', ['2 kg + 3 kg']]
   ])('renders %j with inline math %j and every other dollar as text', (input, math) => {
     expect(renderedInlineMath(preprocessMarkdown(input))).toEqual(math)
   })

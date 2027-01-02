@@ -1033,17 +1033,20 @@ function isLikelyNumericInlineMath(body: string, followingCharacter: string): bo
 
   // Separate words make the body a sentence between two prices rather than an
   // expression: `$5 and US$, done`, `$5 and 45$, done`, `$100** (medido ...
-  // 926 US$`. A unit glued to its number (`$10kg$`) is still math, and LaTeX
-  // commands (`\in`, `\text{...}`, `\frac{AB}{CD}`) are not words.
+  // 926 US$`, `$5 a 20$`. A unit glued to its number (`$10kg$`) or a short
+  // identifier (`$2 AB + 3 CD$`) is still math, and LaTeX commands (`\in`,
+  // `\text{...}`, `\frac{AB}{CD}`) are not words.
   const words = value.replace(/\\[A-Za-z]+(?:\s*\{[^{}]*\}){0,2}/gu, '').split(/\s+/u)
   const letters = words
     .filter(word => !/\d/u.test(word))
     .map(word => word.replace(/[^\p{L}]+/gu, ''))
-    .filter(word => word.length >= 2)
-  // Two words in a row are a sentence. A single word is prose only when it
-  // reads as a lowercase word (`and`, `per`), not a short math identifier
-  // (`AB`, `xy`) or a unit (`kg`).
-  if (letters.length >= 2 || letters.some(word => word === word.toLowerCase() && word.length >= 3)) {
+    .filter(Boolean)
+  // A token reads as prose when it is a lowercase word of 3+ letters (`and`,
+  // `per`, `medido`) or one of the short connector words that sit between two
+  // prices (`$5 a 20$`, `$5 y 20$`, `$5 de 20$`). Short identifiers and units
+  // (`AB`, `xy`, `kg`) stay math.
+  const connectorWords = new Set(['a', 'y', 'o', 'e', 'de', 'al', 'del', 'el', 'en', 'un'])
+  if (letters.some(word => word === word.toLowerCase() && (word.length >= 3 || connectorWords.has(word)))) {
     return false
   }
 
