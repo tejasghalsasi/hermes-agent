@@ -53,9 +53,25 @@ _CHALLENGE_PHRASES = (
 )
 
 
+_NOT_FOUND_PAGE_ERROR = (
+    "Page not found: the site answered with a short not-found page instead of its content, so nothing was read. "
+    "Check the URL for typos or try another source."
+)
+# A 200-status not-found page is short; an article/docs page explaining HTTP 404/503 is much longer.
+_NOT_FOUND_PAGE_MAX_CHARS = 600
+# English-only title heuristic, matching the reporter's real-page set: MDN 404/503, Wikipedia HTTP 404,
+# Next.js not-found all have longer bodies (and the last two do not start with these titles anyway).
+_NOT_FOUND_TITLE_RE = re.compile(r"^(?:page not found|error 404|404)(?:\b|$)")
+
+
+def _is_short_not_found_page(title: str, content: str) -> bool:
+    return bool(title) and len(content) <= _NOT_FOUND_PAGE_MAX_CHARS and _NOT_FOUND_TITLE_RE.match(title) is not None
+
+
 def _mark_challenge_pages(results: list[dict]) -> None:
-    """Turn anti-bot challenge pages, which backends report as a normal success, into per-URL errors, so the
-    model learns the page was not read and the challenge is never cached as its content."""
+    """Turn anti-bot challenge pages and short English 200-status not-found pages (which backends report as a
+    normal success) into per-URL errors, so the model learns the page was not read and neither is cached as
+    its content. The length guard keeps longer real articles/docs about HTTP 404/503."""
     for result in results:
         content = result.get("raw_content") or result.get("content") or ""
         if result.get("error") or not isinstance(content, str) or len(content) > _CHALLENGE_PAGE_MAX_CHARS:
@@ -64,6 +80,8 @@ def _mark_challenge_pages(results: list[dict]) -> None:
         body = _QUOTED_RE.sub("", content.casefold()) if len(content) <= _CHALLENGE_PHRASES_MAX_CHARS else ""
         if title in _CHALLENGE_TITLES or sum(phrase in body for phrase in _CHALLENGE_PHRASES) >= 2:
             result.update(content="", raw_content="", error=_CHALLENGE_PAGE_ERROR)
+        elif _is_short_not_found_page(title, content):
+            result.update(content="", raw_content="", error=_NOT_FOUND_PAGE_ERROR)
 
 
 def _web_extract_url(value: Any) -> Optional[str]:
