@@ -329,13 +329,14 @@ export function resetSidebarBatchCapability() {
 }
 
 // Compatibility fallback: reassemble the three sidebar slices from the
-// per-slice endpoint, mirroring the batched route's semantics (min_messages=1,
-// archived excluded, recency order; every slice scoped to the caller's profile).
-// Rides the same Electron remote-splice
-// interception as the pre-batching desktop, so remote profiles stay correct.
+// per-slice endpoint. Recents keep new/empty chats (min_messages=0); cron and
+// messaging keep the noise-suppressing floor (1). Archived excluded, recency
+// order; every slice scoped to the caller's profile. Rides the same Electron
+// remote-splice interception as the pre-batching desktop, so remote profiles
+// stay correct.
 async function listSidebarSessionsLegacy(req: SidebarSessionsRequest): Promise<SidebarSessionsResponse> {
   const [recents, cron, messaging] = await Promise.all([
-    listAllProfileSessions(req.recentsLimit, 1, 'exclude', 'recent', req.recentsProfile, {
+    listAllProfileSessions(req.recentsLimit, 0, 'exclude', 'recent', req.recentsProfile, {
       excludeSources: req.recentsExclude,
       perConnection: true
     }),

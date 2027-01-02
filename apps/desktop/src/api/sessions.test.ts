@@ -501,6 +501,37 @@ describe('listAllProfileSessions multi-connection windowing', () => {
     }
   })
 
+  it('legacy sidebar fallback asks recents for min_messages=0 while cron/messaging keep 1', async () => {
+    hermesApi.mockImplementation(async request => {
+      if (request.path.startsWith('/api/profiles/sessions/sidebar')) {
+        throw new Error('404: {"detail":"Not Found"}')
+      }
+      return { sessions: [], total: 0 } as never
+    })
+    const rpc = await import('@/lib/gateway-rpc')
+    const spy = vi.spyOn(rpc, 'isMissingRestEndpoint').mockReturnValue(true)
+    try {
+      await listSidebarSessions({
+        cronLimit: 20,
+        messagingExclude: [],
+        messagingLimit: 40,
+        recentsExclude: [],
+        recentsLimit: 50,
+        recentsProfile: 'all'
+      })
+      const paths = hermesApi.mock.calls.map(([request]) => request.path).filter(path => path.startsWith('/api/profiles/sessions?'))
+      const recents = paths.find(path => path.includes('limit=50') && !path.includes('source=cron'))
+      const cron = paths.find(path => path.includes('source=cron'))
+      const messaging = paths.find(path => path.includes('limit=40') && !path.includes('source=cron'))
+      expect(recents).toContain('min_messages=0')
+      expect(cron).toContain('min_messages=1')
+      expect(messaging).toContain('min_messages=1')
+    } finally {
+      spy.mockRestore()
+      resetSidebarBatchCapability()
+    }
+  })
+
   it('preserves connection-tagged slice errors when primary and secondary both report partial failures', async () => {
     hermesApi.mockResolvedValueOnce({
       cron: { sessions: [] },

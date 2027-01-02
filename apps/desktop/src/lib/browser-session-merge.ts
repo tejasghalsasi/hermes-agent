@@ -517,6 +517,7 @@ async function deepenSidebarRecents(
   }
 
   const base = buildSidebarSessionSliceParams(searchParams).recents
+  base.set('min_messages', '0') // recents keep new/empty chats for the webapp/mobile sidebar
 
   const reads = await Promise.all(
     deeper.map(async profile => {
@@ -597,6 +598,7 @@ async function fetchGatewaySessions(
 
     if (pathname === '/api/profiles/sessions/sidebar') {
       const slices = buildSidebarSessionSliceParams(searchParams)
+      slices.recents.set('min_messages', '0') // webapp recents keep new/empty chats; cron/messaging stay at 1
       const [recents, cron, messaging] = await Promise.all([
         fetchSliceFallback(bootstrap, request, slices.recents, options),
         fetchSliceFallback(bootstrap, request, slices.cron, options),

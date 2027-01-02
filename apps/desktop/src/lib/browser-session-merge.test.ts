@@ -14,7 +14,7 @@ const win = window as unknown as ServedWindow
 // recents per profile and has no offset; the per-slice list pages by offset, 500 rows a page.
 const SERVER_CAP = 500
 
-function stubGateway(chats: Record<string, number>) {
+function stubGateway(chats: Record<string, number>, urls: string[] = []) {
   const rows = (profile: string) =>
     Array.from({ length: chats[profile] }, (_, n) => ({
       id: `${profile}-${n}`,
@@ -26,6 +26,7 @@ function stubGateway(chats: Record<string, number>) {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: URL) => {
+      urls.push(url.toString())
       const params = url.searchParams
       const limit = Number(params.get('limit') ?? params.get('recents_limit'))
 
@@ -71,7 +72,8 @@ describe('a Webapp sidebar read', () => {
   // Load more past the gateway's 500-row sidebar cap got 500 rows back for a 550-row page, which
   // reads as the end of the profile's history: its older chats could never be listed.
   it('pages a profile past the gateway cap, and only the profiles that have more', async () => {
-    stubGateway({ default: 700, work: 10 })
+    const urls: string[] = []
+    stubGateway({ default: 700, work: 10 }, urls)
     win.__HERMES_DASHBOARD_PROFILE__ = 'default'
     seedWebappSession('served-token')
     expect(installBrowserDesktopBridge()).toBe(true)
@@ -84,5 +86,37 @@ describe('a Webapp sidebar read', () => {
 
     expect([count('default'), count('work')]).toEqual([550, 10])
     expect(sidebar.recents.profiles_truncated).toEqual({ default: true, work: false })
+    expect(urls.filter(url => url.includes('/api/profiles/sessions?') && url.includes('profile=default'))).not.toHaveLength(0)
+    expect(urls.filter(url => url.includes('/api/profiles/sessions?') && url.includes('profile=default'))
+      .every(url => url.includes('min_messages=0'))).toBe(true)
+  })
+
+  it('remounts the recents fallback slice with min_messages=0 while cron/messaging keep 1', async () => {
+    const urls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL) => {
+        urls.push(url.toString())
+        if (url.pathname.endsWith('/api/profiles/sessions/sidebar')) {
+          return Response.json({ detail: 'Not Found' }, { status: 404 })
+        }
+        return Response.json({ sessions: [], total: 0 })
+      })
+    )
+    win.__HERMES_DASHBOARD_PROFILE__ = 'default'
+    seedWebappSession('served-token')
+    expect(installBrowserDesktopBridge()).toBe(true)
+
+    await win.hermesDesktop!.api({
+      path: '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=20&cron_limit=50&messaging_limit=100'
+    })
+
+    const slices = urls.filter(url => url.includes('/api/profiles/sessions?'))
+    const recents = slices.find(url => url.includes('limit=20') && !url.includes('source=cron'))
+    const cron = slices.find(url => url.includes('source=cron'))
+    const messaging = slices.find(url => url.includes('limit=100') && !url.includes('source=cron'))
+    expect(recents).toContain('min_messages=0')
+    expect(cron).toContain('min_messages=1')
+    expect(messaging).toContain('min_messages=1')
   })
 })
