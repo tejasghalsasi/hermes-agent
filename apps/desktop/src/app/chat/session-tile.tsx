@@ -23,6 +23,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { useModelControls } from '@/app/session/hooks/use-model-controls'
 import { MAX_RESUME_STALL_ATTEMPTS, resumeStallDelayMs } from '@/app/session/hooks/use-resume-reattach'
+import { isTerminalResumeMessage } from '@/app/session/hooks/use-session-actions/resume-verdicts'
 import { probeStoredSession, resolveStoredSession } from '@/app/session/hooks/use-session-actions/utils'
 import { ModelMenuPanel } from '@/app/shell/model-menu-panel'
 import { ReasoningMenuPanel } from '@/app/shell/reasoning-menu-panel'
@@ -942,9 +943,11 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
             {portal ? t.desktop.sessionOpenFailed : "Couldn't open this session"}
           </div>
           <div className="break-words text-(--ui-text-quaternary)">{content.error}</div>
-          <Button onClick={() => retryTileFromCard(storedSessionId)} size="sm" variant="outline">
-            {portal ? t.common.retry : 'Retry'}
-          </Button>
+          {!isTerminalResumeMessage(content.error) && (
+            <Button onClick={() => retryTileFromCard(storedSessionId)} size="sm" variant="outline">
+              {portal ? t.common.retry : 'Retry'}
+            </Button>
+          )}
         </div>
       </div>
     )

@@ -24,7 +24,7 @@ import {
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $preservedDraftReconcile, clearPendingDraftPick } from '@/store/draft-url-sync'
 import { currentNewChatIntent, invalidateNewChatIntent, pinNewChatRoute } from '@/store/profile'
-import { type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/session'
+import { $resumeFailure, type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
 import { beginResumeVisit, expireResumeVisit, rememberResumeRuntime, restoreResumeVisit, resumeRetryOwner } from '@/store/session-resume-visit'
 import { markSelectionRestore } from '@/store/session-states'
@@ -798,6 +798,14 @@ export function useRouteResume({
     if (retrySessionIdRef.current !== routedSessionId) {
       retrySessionIdRef.current = routedSessionId
       retryAttemptRef.current = 0
+    }
+
+    const terminalFailure = $resumeFailure.get()?.sessionId === routedSessionId && Boolean($resumeFailure.get()?.terminal)
+
+    if (terminalFailure) {
+      setResumeExhaustedSessionId(routedSessionId)
+
+      return
     }
 
     if (retryAttemptRef.current >= MAX_RESUME_RETRIES) {

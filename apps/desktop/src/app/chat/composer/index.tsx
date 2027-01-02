@@ -237,7 +237,7 @@ function ComposerAboveStrip({
           historySignIn={connection.historySignIn}
           machine={connection.connectionName}
           message={connection.banner}
-          onRetry={connection.startGateway ?? (connection.gatewaySilent ? undefined : connection.retry)}
+          onRetry={connection.startGateway ?? (connection.gatewaySilent || connection.resumeTerminal ? undefined : connection.retry)}
           reconnecting={connection.reconnecting}
           startsGateway={Boolean(connection.startGateway)}
         />

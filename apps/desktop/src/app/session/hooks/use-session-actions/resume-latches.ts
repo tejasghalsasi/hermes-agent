@@ -2,7 +2,9 @@ import { atom } from 'nanostores'
 
 import { isRedialingError } from '@/store/gateway-dial-failures'
 import { clearNotifications, notifyError } from '@/store/notifications'
-import { setResumeExhaustedSessionId, setResumeFailedSessionId, setResumeReattachSessionId } from '@/store/session'
+import { clearResumeFailure, setResumeExhaustedSessionId, setResumeFailedSessionId, setResumeFailure, setResumeReattachSessionId } from '@/store/session'
+
+import { resumeFailureOf } from './resume-verdicts'
 
 export interface ResumeAttemptOptions {
   authoritativeSnapshot?: boolean
@@ -25,6 +27,7 @@ export function clearResumeLatches(storedSessionId: string): void {
   setResumeFailedSessionId(retire)
   setResumeExhaustedSessionId(retire)
   setResumeReattachSessionId(retire)
+  clearResumeFailure(storedSessionId)
 }
 
 // One backoff for both resume self-heals (use-route-resume's stranded retry and
@@ -62,6 +65,9 @@ export function notifyResumeFailed(
   storedSessionId: string,
   options: ResumeAttemptOptions | undefined
 ): void {
+  const failure = resumeFailureOf(error)
+  setResumeFailure({ message: failure.message, sessionId: storedSessionId, terminal: failure.terminal })
+
   // A machine still being redialed is not a failure of this chat: the resume runs again once it is open.
   if (!options?.reattach && !isRedialingError(error)) {
     notifyError(error, fallback, { id: resumeFailedToastId(storedSessionId) })

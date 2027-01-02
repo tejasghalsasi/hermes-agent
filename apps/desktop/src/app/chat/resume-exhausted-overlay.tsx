@@ -15,11 +15,15 @@ import { requestFreshSession } from '@/store/profile'
 export function ResumeExhaustedOverlay({
   historySignIn,
   onRetryResume,
+  resumeError,
+  resumeTerminal = false,
   sessionId
 }: {
   onRetryResume: (sessionId: string) => void
   sessionId: string
   historySignIn?: ChatSignIn
+  resumeError?: string
+  resumeTerminal?: boolean
 }) {
   const { t } = useI18n()
 
@@ -27,21 +31,23 @@ export function ResumeExhaustedOverlay({
     <div className="absolute inset-0 z-10 grid place-items-center bg-(--ui-chat-surface-background) px-8 py-10">
       <ErrorState
         className="max-w-sm"
-        description={historySignIn ? t.boot.errors.gatewaySignInRequiredDetail : t.desktop.resumeStrandedBody}
+        description={historySignIn ? t.boot.errors.gatewaySignInRequiredDetail : resumeError || t.desktop.resumeStrandedBody}
         title={historySignIn ? signedOutTitle(historySignIn.connectionId) : t.desktop.resumeStrandedTitle}
       >
         <div className="grid justify-items-center gap-1.5">
           <Button onClick={() => requestFreshSession()} size="sm" variant="outline">
             {t.assistant.thread.errorStartNewSession}
           </Button>
-          <Button
-            disabled={historySignIn?.pending}
-            onClick={historySignIn?.signIn ?? (() => onRetryResume(sessionId))}
-            size="sm"
-            variant="outline"
-          >
-            {historySignIn ? t.boot.errors.signInAgain : t.desktop.resumeRetry}
-          </Button>
+          {!resumeTerminal && (
+            <Button
+              disabled={historySignIn?.pending}
+              onClick={historySignIn?.signIn ?? (() => onRetryResume(sessionId))}
+              size="sm"
+              variant="outline"
+            >
+              {historySignIn ? t.boot.errors.signInAgain : t.desktop.resumeRetry}
+            </Button>
+          )}
         </div>
       </ErrorState>
     </div>

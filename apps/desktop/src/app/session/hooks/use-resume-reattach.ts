@@ -5,7 +5,9 @@ import { useMachineState } from '@/store/machine-status'
 import { dismissNotification } from '@/store/notifications'
 import {
   $resumeExhaustedSessionId,
+  $resumeFailure,
   $resumeReattachSessionId,
+  clearResumeFailure,
   setResumeExhaustedSessionId,
   setResumeReattachSessionId
 } from '@/store/session'
@@ -97,6 +99,15 @@ export function useResumeReattach({
     }
 
     if (currentView !== 'chat' || ownerState !== 'open' || !routedSessionId || reattachSessionId !== routedSessionId) {
+      return
+    }
+
+    const terminalFailure = $resumeFailure.get()?.sessionId === routedSessionId && Boolean($resumeFailure.get()?.terminal)
+
+    if (terminalFailure) {
+      setResumeReattachSessionId(current => (current === routedSessionId ? null : current))
+      setResumeExhaustedSessionId(routedSessionId)
+
       return
     }
 
@@ -203,6 +214,7 @@ export function useResumeStallReattach({
     // implies) goes with it. Only the current resume can bind the view.
     if (activeSessionId && routedSessionId && $resumeExhaustedSessionId.get() === routedSessionId) {
       setResumeExhaustedSessionId(null)
+      clearResumeFailure(routedSessionId)
     }
 
     // Another self-heal (failed / detached / exhausted) already owns this chat, or only a sign-in can

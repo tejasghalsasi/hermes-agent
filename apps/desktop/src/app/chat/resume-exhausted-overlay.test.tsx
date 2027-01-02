@@ -34,6 +34,19 @@ describe('stranded resume overlay escape (#106217)', () => {
     expect(onRetryResume).not.toHaveBeenCalled()
   })
 
+  it('shows the real resume refusal and drops Retry when retrying cannot succeed', async () => {
+    const tooLong = 'This session is too long to reload safely (20001 messages; limit 20000).'
+    const onRetryResume = vi.fn()
+
+    render(
+      <ResumeExhaustedOverlay onRetryResume={onRetryResume} resumeError={tooLong} resumeTerminal sessionId="session-1" />
+    )
+
+    expect(await screen.findByText(tooLong)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Start new session' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+
   it('keeps Retry resuming the stranded session', async () => {
     const onRetryResume = vi.fn()
 

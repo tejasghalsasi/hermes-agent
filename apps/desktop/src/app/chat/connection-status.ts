@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useMemo } from 'react'
 
+import { isTerminalResumeMessage } from '@/app/session/hooks/use-session-actions/resume-verdicts'
 import { $historySignIn, type HistorySignIn } from '@/app/session/hooks/use-session-actions/transcript-reauth'
 import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-loading'
 import { useI18n } from '@/i18n'
@@ -15,7 +16,7 @@ import { $stoppedGateways, startStoppedGateway } from '@/store/gateway-stopped'
 import { $signedOutMachines } from '@/store/machine-sign-in'
 import { useMachineState } from '@/store/machine-status'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $resumeExhaustedSessionId } from '@/store/session'
+import { $resumeExhaustedSessionId, $resumeFailure, type ResumeFailure } from '@/store/session'
 import { useGatewaySilent } from '@/store/silent-gateways'
 
 export type ChatSignIn = Omit<HistorySignIn, 'storedSessionId'>
@@ -42,6 +43,10 @@ export interface ChatConnectionStatus {
   resumeExhausted: boolean
   /** The chat's machine refused this app's sign-in: the one action that ends it. */
   historySignIn?: ChatSignIn
+  /** The real resume failure text (server reason), when one was captured. */
+  resumeMessage?: string
+  /** Retrying this resume is futile until the limit/config changes (e.g. 4130 too long). */
+  resumeTerminal?: boolean
   /** The machine's gateway was stopped there: start it, then reconnect. */
   startGateway?: () => void
   /** Reconnect this chat's machine and re-arm its parked resume, one click. */
@@ -159,7 +164,9 @@ function connectionNotice({
     return t.desktop.machineUnreachable(connectionName ?? '')
   }
 
-  return (resumeError || resumeExhausted) && hasPaintedTranscript ? t.desktop.sessionReconnectFailed : null
+  return (resumeError || resumeExhausted) && hasPaintedTranscript
+    ? resumeError || t.desktop.sessionReconnectFailed
+    : null
 }
 
 /** The calm line for a machine whose connection is open while its gateway answers nobody. */
@@ -233,6 +240,20 @@ function useStoppedMachine(connectionId: null | string, connectionLost: boolean)
  * whose resume failed. The transcript stays visible under both — the composer
  * strip carries the error instead of a full-pane wall.
  */
+/** The real resume failure text/terminal state for this chat, falling back to the tile error. */
+function resumeStatusFor(
+  resumeFailure: ResumeFailure | null,
+  resumeError: string | undefined,
+  resumeId: null | string
+): { message: string | undefined; terminal: boolean } {
+  const matched = resumeFailure?.sessionId === resumeId ? resumeFailure : null
+
+  return {
+    message: matched?.message || resumeError,
+    terminal: Boolean(matched?.terminal || (resumeError && isTerminalResumeMessage(resumeError)))
+  }
+}
+
 export function useChatConnectionStatus({
   connectionId,
   hasPaintedTranscript,
@@ -267,12 +288,14 @@ export function useChatConnectionStatus({
   const starting = useStore($hermesStarting)
   const restarting = isRestarting(transition)
   const exhaustedSessionId = useStore($resumeExhaustedSessionId)
+  const resumeFailure = useStore($resumeFailure)
   const pendingHistorySignIn = useStore($historySignIn)
   const signedOutMachines = useStore($signedOutMachines)
   const effectiveProfile = String(resolvedProfile || activeProfile).trim() || 'default'
   // The bounded auto-retry in use-route-resume gave up on this routed session
   // (gateway RPC + REST fallback failed through every attempt). Gated on the
   // route matching so a stale latch from another session can't blank this one.
+  const { message: resumeErrorMessage, terminal: resumeTerminal } = resumeStatusFor(resumeFailure, resumeError, resumeId)
   const { blocksFullPane, historySignIn, resumeExhausted, resumeFailed } = chatResumeState({
     activeConnectionId,
     connectionId: resolvedConnectionId,
@@ -280,7 +303,7 @@ export function useChatConnectionStatus({
     hasPaintedTranscript,
     isPrimary,
     pendingHistorySignIn,
-    resumeError,
+    resumeError: resumeErrorMessage,
     resumeId
   })
   // An open socket does not mean a displayed transcript has a live send target.
@@ -301,7 +324,7 @@ export function useChatConnectionStatus({
     hasPaintedTranscript,
     historySignIn: signIn,
     restarting,
-    resumeError,
+    resumeError: resumeErrorMessage,
     resumeExhausted,
     t
   })
@@ -348,6 +371,8 @@ export function useChatConnectionStatus({
       notice,
       reconnecting,
       resumeExhausted,
+      resumeMessage: resumeErrorMessage,
+      resumeTerminal,
       retry,
       startGateway: gatewayStopped ? startGateway : undefined
     }),
@@ -362,6 +387,8 @@ export function useChatConnectionStatus({
       notice,
       reconnecting,
       resumeExhausted,
+      resumeErrorMessage,
+      resumeTerminal,
       retry,
       gatewayStopped,
       startGateway

@@ -1320,6 +1320,27 @@ export function getSessionOwnerHint(
 // clears it and resets the retry counter. Null whenever the active route has a
 // healthy, in-flight, or still-auto-retrying resume.
 export const $resumeExhaustedSessionId = atom<string | null>(null)
+
+/** The real server reason for a failed resume, kept beside the latch so the reconnect banner
+ *  shows why instead of replacing it with generic Retry copy. `terminal` means retrying the
+ *  same session.resume can never succeed until the limit/config changes (e.g. 4130
+ *  ResumeTooLarge). */
+export interface ResumeFailure {
+  message: string
+  sessionId: string
+  terminal: boolean
+}
+export const $resumeFailure = atom<ResumeFailure | null>(null)
+
+export function setResumeFailure(failure: ResumeFailure | null): void {
+  $resumeFailure.set(failure)
+}
+
+export function clearResumeFailure(sessionId: string): void {
+  if ($resumeFailure.get()?.sessionId === sessionId) {
+    $resumeFailure.set(null)
+  }
+}
 export const $currentModel = atom(shownComposerSelection.model)
 export const $currentProvider = atom(shownComposerSelection.provider)
 // What the open chat runs at. New chats start from the user's own picks (composer-owner-pick.ts), never these.

@@ -8,6 +8,26 @@ export function isSessionGoneError(err: unknown): boolean {
   return message.includes('404') || /session not found/i.test(message)
 }
 
+const RESUME_TOO_LARGE_CODE = 4130
+const RESUME_TOO_LARGE_PATTERN = /session is too long to reload safely|too long to reload safely/i
+
+/** A resume refusal is terminal when re-issuing the same session.resume cannot succeed:
+ *  the gateway's 4130 ResumeTooLarge guard (sessions.max_resume_messages). */
+export function isTerminalResumeMessage(message: string): boolean {
+  return RESUME_TOO_LARGE_PATTERN.test(message)
+}
+
+export function resumeFailureOf(err: unknown): { message: string; terminal: boolean } {
+  const message = (err instanceof Error ? err.message : typeof err === 'string' ? err : '').trim()
+  const record = err && typeof err === 'object' ? err as { cause?: { code?: unknown }; code?: unknown } : null
+  const code = record?.code ?? record?.cause?.code
+
+  return {
+    message,
+    terminal: code === RESUME_TOO_LARGE_CODE || isTerminalResumeMessage(message)
+  }
+}
+
 /**
  * What to do when a resume's RPC and REST fallback BOTH came back
  * gone-looking (#88540).

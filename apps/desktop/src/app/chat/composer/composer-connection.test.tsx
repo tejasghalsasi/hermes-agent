@@ -178,6 +178,16 @@ describe('useChatConnectionStatus', () => {
     expect(result.current.banner).toBe("Couldn't reconnect to this session")
   })
 
+  it('shows the real resume refusal instead of the generic reconnect copy and marks a too-long session terminal', () => {
+    const tooLong = 'This session is too long to reload safely (20001 messages; limit 20000).'
+    const { result } = renderHook(() =>
+      useChatConnectionStatus({ ...statusArgs, resumeError: tooLong })
+    )
+
+    expect(result.current.banner).toBe(tooLong)
+    expect(result.current.resumeTerminal).toBe(true)
+  })
+
   it('stands the unreachable notice down across a planned backend restart', () => {
     $backendTransitions.set({ default: { kind: 'restarting', profile: 'default', since: 0, source: 'launcher' } })
     setGatewayState('closed')
