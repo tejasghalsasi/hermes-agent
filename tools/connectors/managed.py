@@ -268,8 +268,23 @@ def _prepare(client: Any, action: str, force: bool) -> Callable[[ConnectionOpera
         # account either way: the connector-wide flag reports any account.
         named = _alias_status(operation.targets)
         if force:
-            # The re-mint names a new account; the watcher reads that one, never the old row.
+            # Prefer the existing account id for a forced repair: for an unnamed account a mint
+            # without one makes the gateway create a second account and retire the healthy row.
             account = next((s["connection_id"] for s in (named or {}).values() if s.get("connection_id")), None)
+            if account is None and len(operation.targets) == 1:
+                target = operation.targets[0]
+                if not target.alias and not target.repair_id:
+                    try:
+                        rows = portal_accounts()
+                    except ToolGatewayError as exc:
+                        logger.debug("connector account lookup for forced reconnect failed: %s", exc)
+                        rows = []
+                    mine = [r for r in rows if str(r.get("connector", "")).lower() == target.name
+                            and not r.get("disabled")]
+                    row = next((r for r in mine if r.get("active")), None) or next(
+                        (r for r in mine if r.get("status") == "active"), None)
+                    if row and row.get("connectionId"):
+                        account = str(row["connectionId"])
             mint(client, operation, names, reinitiate=True, actor=Actor.backend_watcher, connection_id=account)
             _mark_unknown(client, operation)
             return

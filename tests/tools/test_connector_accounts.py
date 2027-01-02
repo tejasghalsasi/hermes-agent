@@ -133,6 +133,14 @@ def test_reconnect_of_an_unnamed_account_by_its_label_repairs_that_account_by_id
                               "connection_id": "ca_gmail_old-label"}]
 
 
+def test_reconnect_force_of_an_unnamed_active_account_repairs_by_its_id():
+    accounts = [_account(None, "me@example.com")]
+    gateway = _Gateway(connected={"gmail"})
+    _run({"action": "reconnect", "connectors": ["gmail"], "force": True}, gateway, accounts)
+    assert gateway.mints == [{"connectors": ("gmail",), "reinitiate": True, "alias": None,
+                              "connection_id": "ca_me@example.com"}]
+
+
 def test_reconnect_of_a_healthy_unnamed_account_by_label_mints_nothing_unless_forced():
     accounts = [_account("home", "me@example.com"), _account(None, "gmail_old-label")]
     gateway = _Gateway()
