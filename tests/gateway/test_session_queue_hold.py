@@ -1638,3 +1638,32 @@ async def test_a_send_cancelled_during_its_write_leaves_the_stop_to_its_row(tmp_
         assert db.admissions.queue_hold(session_id='s') == {'x'}
         assert retries.live.held_requests == {'x'} and not retries.live.hold_successors
         assert [r.request_id for r in db.admissions.list(session_id='s') if r.status == 'queued'] == ['x']
+
+
+@pytest.mark.asyncio
+async def test_delete_explains_a_paused_queue_until_cancel(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+    conn = _connection(authority)
+    with db:
+        queued = await _submit(authority, 'pending')
+        delete = dict(operation='delete', payload={}, expected_revision=0, expected_generation=0)
+        # An old hold must not make an unrelated queued message look paused.
+        db.admissions.hold_queue(epoch=authority.epoch, session_id='s', request_ids=['old'])
+        busy = await _call(conn, 'session.mutate', request_id='before', **delete)
+        assert busy['error']['message'] == 'session_busy', busy
+        assert 'field' not in busy['error']['data']
+
+        stopped = await _call(conn, 'session.interrupt', execution_generation=0, hold_queue=True)
+        assert 'error' not in stopped, stopped
+        refused = await _call(conn, 'session.mutate', request_id='held', **delete)
+        data = refused['error']['data']
+        assert (data['reason'], data.get('field')) == ('session_busy', 'queue_held'), refused
+        assert 'remove' in data.get('detail', '') and 'resume' in data.get('detail', '')
+        assert _ledger(authority.persistence) == [('pending', 'queued', None)]
+
+        cancelled = await _call(conn, 'prompt.cancel', admission_id=queued.admission_id)
+        assert 'error' not in cancelled, cancelled
+        deleted = await _call(conn, 'session.mutate', request_id='after', **delete)
+        assert deleted['result']['deleted_ids'] == ['s'], deleted

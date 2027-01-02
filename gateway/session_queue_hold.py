@@ -329,3 +329,32 @@ async def resume_queue(connection, ref, params):
                                            epoch=authority.epoch, session_id=ref.session_id),
                         lambda stored: release(authority, ref, stops=stops, stored=stored), ordered=True)
     return asdict(authority._handle(ref))
+
+DELETE_QUEUE_HELD_DETAIL = (
+    "Stop paused the queue. Open the chat and remove the queued messages or resume to send them, "
+    "then try deleting again."
+)
+
+
+def held_queue_delete_detail(store, session_id: str) -> str | None:
+    """Why a delete's ``session_busy`` is only Stop's durable queue hold, or None.
+
+    Called after the delete guard refused. It enriches the refusal only when the delete target has
+    pending admissions, all of them are ``queued`` (no started/unknown turn), every queued request
+    is named by the durable Stop hold for this chat, and no live worker is running elsewhere. A
+    running/unknown admission or worker, a stale hold naming another request, or a store error
+    keeps the original ``session_busy`` refusal unchanged.
+    """
+    try:
+        pending = store.admissions.list(session_id=session_id, pending_only=True)
+        if not pending or any(row.status != 'queued' for row in pending):
+            return None
+        held = store.admissions.queue_hold(session_id=session_id)
+        if not held or any(row.request_id not in held for row in pending):
+            return None
+        if store.worker_executions.has_live_worker():
+            return None
+        return DELETE_QUEUE_HELD_DETAIL
+    except Exception:  # store failure keeps the original refusal (never mask the real answer)
+        logger.debug('Could not inspect a held queue after a refused delete', exc_info=True)
+        return None

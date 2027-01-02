@@ -176,7 +176,15 @@ async def mutate_session(authority, actor, ref, params):
     # A request socket can disappear while its writer is inside to_thread. The owner task keeps
     # the session gate until commit AND publication finish, and retirement joins that same task.
     task = track_mutation(authority, _owned_mutation_and_rehome(authority, actor, ref, params))
-    return await asyncio.shield(task)
+    try:
+        return await asyncio.shield(task)
+    except AuthorityRefusal as exc:
+        if params.get('operation') == 'delete' and exc.reason == 'session_busy':
+            from gateway.session_queue_hold import held_queue_delete_detail
+            detail = await asyncio.to_thread(held_queue_delete_detail, authority_persistence(authority), ref.session_id)
+            if detail is not None:
+                raise AuthorityRefusal('session_busy', field='queue_held', detail=detail) from exc
+        raise
 
 
 async def _owned_mutation_and_rehome(authority, actor, ref, params):
