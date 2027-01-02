@@ -101,6 +101,8 @@ def _refresh_local_compaction(agent: Any) -> None:
 
 
 class GatewaySessionAgentMixin:
+    _runner: Any  # TurnRunner owns the mixin and supplies both attributes
+    _ctx: Any
     # ── agent resolution (cache reuse vs fresh build) ───────────────────────────────────────
 
     @dataclasses.dataclass
@@ -108,6 +110,46 @@ class GatewaySessionAgentMixin:
         agent: Any = None
         reused: bool = False
         evicted: Any = None  # agent evicted under the lock; released off-lock on a daemon thread
+
+    def _context_files_digest(self, skip_context_files: bool) -> str:
+        """Change digest of SOUL.md / project context files read into a frozen system prompt."""
+        from gateway.context_file_digest import context_files_digest
+        from agent.runtime_cwd import resolve_context_cwd
+        from gateway.session_policy import policy_for_source
+        policy = policy_for_source(self._runner, self._ctx.source)
+        cwd = resolve_context_cwd()
+        return context_files_digest(
+            cwd=str(cwd) if cwd is not None else None,
+            include_project=not skip_context_files,
+            include_soul=not bool(policy and policy.ignore_rules))
+
+    def _sync_context_files_digest(self, digest: str) -> None:
+        """A changed context digest invalidates the continuing session's stored system prompt.
+
+        The cached agent rebuild alone cannot replace a stored prompt (``_restore_or_build_system_prompt``
+        restores it verbatim for prompt-cache warmth); requesting a prompt refresh makes the next turn
+        rebuild and persist SOUL.md / context edits exactly once, like ``sessions refresh-prompts``.
+        """
+        ctx = self._ctx
+        store = getattr(self._runner, "persistence", None)
+        if store is None or not ctx.session_id:
+            return
+        try:
+            from persistence.conversation.sessions import parse_model_config
+            row = store.sessions.list_row(ctx.session_id)
+            if row is None:
+                return
+            stored = parse_model_config(getattr(row, "model_config", None)).get("context_files_digest")
+            if stored == digest or (not digest and stored in (None, "")):
+                return
+            if getattr(row, "system_prompt", None):
+                store.sessions.request_prompt_refresh(ctx.session_id)
+            store.sessions.patch_model_config(ctx.session_id, {"context_files_digest": digest})
+        except Exception:
+            logger.warning(
+                "Could not track context-file digest for session %s; the next turn may reuse the stored prompt.",
+                ctx.session_id, exc_info=True,
+            )
 
     def _skip_context_files(self, platform_key) -> bool:
         """gateway.platforms.<plat>.skip_context_files: messaging platforms may opt out of
@@ -284,12 +326,15 @@ class GatewaySessionAgentMixin:
         cache_keys = runner._extract_cache_busting_config(ctx.user_config)
         if device:
             cache_keys = {**cache_keys, "user_device.fingerprint": device_fingerprint(device)}
+        context_files_digest = self._context_files_digest(skip_context_files)
+        self._sync_context_files_digest(context_files_digest)
         sig = runner._agent_config_signature(
             turn_route["model"], turn_route["runtime"], ctx.enabled_toolsets, combined_ephemeral,
             cache_keys=cache_keys,
             user_id=getattr(ctx.source, "user_id", None),
             user_id_alt=getattr(ctx.source, "user_id_alt", None),
             skip_context_files=skip_context_files,
+            context_files_digest=context_files_digest,
         )
         cache_lock = getattr(runner, "_agent_cache_lock", None)
         cache = getattr(runner, "_agent_cache", None)
