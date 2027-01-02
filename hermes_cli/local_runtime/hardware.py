@@ -459,16 +459,25 @@ def prompt_cache_bytes(live: HardwareBudget | None, model_bytes: int, residents:
     """Size for llama-server's prompt cache beside a model of ``model_bytes`` (the estimate the
     window was planned with), or None when the engine default applies.
 
-    Windows unified memory only: each loaded model's cache comes out of the same commit as the
-    models, so each of the ``residents`` models the router may hold at once (its ``--models-max``)
-    gets an even share of what they leave.
+    Windows unified memory uses live commit room: each loaded model's cache comes out of the same
+    commit as the models, and each of the ``residents`` models the router may hold at once (its
+    ``--models-max``) gets an even share of what they leave. Other unified-memory hosts have no
+    commit charge: their budget's ``usable_vram_bytes`` already carries the UMA headroom, so the
+    cache is sized from its remaining headroom against the plain model footprint. Windows without
+    a live commit reading and non-UMA hosts keep returning None.
     """
-    room = live.commit_room_bytes if live is not None else None
-    if room is None or model_bytes <= 0:
+    if live is None or model_bytes <= 0:
+        return None
+    if live.commit_room_bytes is not None:
+        room = live.commit_room_bytes
+        model_charge = model_commit_bytes(model_bytes)
+    elif live.uma and live.platform not in ("", "win32"):
+        room = live.usable_vram_bytes
+        model_charge = model_bytes
+    else:
         return None
     residents = max(1, residents)
-    model_commit = model_commit_bytes(model_bytes)
-    cache = min(_PROMPT_CACHE_MAX, max(0, room - residents * model_commit) // residents)
+    cache = min(_PROMPT_CACHE_MAX, max(0, room - residents * model_charge) // residents)
     return cache if cache >= _PROMPT_CACHE_MIN else 0
 
 

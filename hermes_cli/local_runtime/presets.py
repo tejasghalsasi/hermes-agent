@@ -247,8 +247,14 @@ def preset_for_model(gguf: Path, budget: HardwareBudget,
         mtp_draft_depth=entry.mtp_draft_depth if entry is not None else 3))
     keys["model"] = str(gguf)
     from hermes_cli.local_runtime.hardware import prompt_cache_bytes
-    cache = prompt_cache_bytes(live, footprint_bytes(plan.profile, decision.window,
-                                                     overhead_bytes=plan.overhead_bytes), residents)
+    cache_budget = live
+    if cache_budget is None and budget.uma and budget.platform not in ("", "win32"):
+        # Non-Windows UMA has no Windows commit-room reading; its capacity budget already
+        # carries the UMA headroom. Windows keeps the live commit-room path above.
+        cache_budget = budget
+    cache = prompt_cache_bytes(
+        cache_budget, footprint_bytes(plan.profile, decision.window, overhead_bytes=plan.overhead_bytes), residents
+    )
     if cache is not None:
         keys["cache-ram"] = str(cache >> 20)  # MiB; 0 turns the cache off
     if profile.lazy_bytes:
