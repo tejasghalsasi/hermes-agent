@@ -838,6 +838,16 @@ def _publish_enabled(group: list) -> None:
                                settled=[key for entry in group for key in (entry.name, *entry.aliases)])
 
 
+def _sync_plugin_cron_jobs(name: str, aliases=(), *, enable: bool) -> None:
+    """Pause a plugin's owned cron jobs on disable and resume the ones it paused on enable."""
+    try:
+        from cron.jobs import disable_plugin_jobs, enable_plugin_jobs
+        owners = {name, *(aliases or ())} - {""}
+        (enable_plugin_jobs if enable else disable_plugin_jobs)(owners)
+    except Exception:
+        logger.warning("Failed to sync owned cron jobs for plugin %s", name, exc_info=True)
+
+
 def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, unless_disabled: bool = False,
                         together: Optional[Callable[[], None]] = None, exact: bool = False) -> bool:
     """Submit the command's delta with the version of the selection it read. Enabling a non-bundled plugin
@@ -862,6 +872,7 @@ def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, un
         "[dim]Waiting for the default plugin install to finish…[/dim]"))
     if enable and together is not None and not unless_disabled:
         _enable_together(name, aliases, together)
+        _sync_plugin_cron_jobs(name, aliases, enable=True)
         return True
     with _selection_lock():
         expected_config = _plugin_selection_version()
@@ -876,6 +887,7 @@ def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, un
                                    action=f"{'Enable' if enable else 'Disable'} '{name}'",
                                    expected_config=expected_config, plugin=name if enable else None,
                                    settled=(name, *aliases))
+    _sync_plugin_cron_jobs(name, aliases, enable=enable)
     return True
 
 

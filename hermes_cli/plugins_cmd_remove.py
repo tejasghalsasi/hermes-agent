@@ -238,6 +238,8 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
         link.unlink()
         if link.name not in remaining:  # the tree the link pointed at stays installed with its own notice
             _clear_update_notice(link.name)
+        from cron.jobs import remove_plugin_jobs
+        remove_plugin_jobs({link.name})
         return {"ok": True, "name": name, **_pc()._forget_plugin_config({link.name} - remaining)}
     rows = [e for e in entries if e[3] in ("user", "git")]
     # The exact path first: a linked category lists the same tree again under another key.
@@ -273,6 +275,8 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     _remove_plugin_core(target)
     forget_plugin_grants(grant_key)  # a later plugin installed under the same key must not inherit the sign-in
     _clear_update_notice(target.name)
+    from cron.jobs import remove_plugin_jobs
+    remove_plugin_jobs(aliases | {key})
     return {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases, mcp_servers=owned_mcp_servers)}
 
 
@@ -292,6 +296,8 @@ def _forget_missing_plugin(name: str, *, force: bool = False) -> dict[str, Any] 
     forget_plugin_grants(name)
     # An older name of this plugin can be another plugin's own: that entry stays.
     result = {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases - live_plugin_names(entries))}
+    from cron.jobs import remove_plugin_jobs
+    remove_plugin_jobs(aliases | {name})
     _pc()._update_install_record(name, lambda _current: None)
     _clear_update_notice(name)
     return result

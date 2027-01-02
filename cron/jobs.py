@@ -430,7 +430,13 @@ def fire_claim_fence(job_id: str, *, expected_owner: str):
 # Fields that must never change after creation: ``id`` is a path component under OUTPUT_DIR, so an
 # update could leak ``../escape``/absolute/nested values into output writes/deletes; ``owner_plugin``
 # binds ownership of a plugin-created job and must stay fixed once recorded.
-_IMMUTABLE_JOB_FIELDS = frozenset({"id", "paused_draft", "owner_plugin"})
+_IMMUTABLE_JOB_FIELDS = frozenset({"id", "paused_draft", "owner_plugin", "plugin_disabled_by", "plugin_disabled_resume"})
+
+# Set on a job while its owning plugin is disabled; the plugin lifecycle clears it on enable and
+# deletes the job on uninstall. plugin_disabled_resume distinguishes a schedule this lifecycle
+# paused (resume on enable) from an explicit user pause (keep paused).
+PLUGIN_DISABLED_FIELD = "plugin_disabled_by"
+PLUGIN_DISABLED_RESUME_FIELD = "plugin_disabled_resume"
 
 
 def _job_output_dir(job_id: str) -> Path:
@@ -2110,10 +2116,16 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
     bad_fields = _IMMUTABLE_JOB_FIELDS.intersection(updates or {})
     if bad_fields:
         raise ValueError(f"Cron job field(s) cannot be updated: {', '.join(sorted(bad_fields))}")
+    if job.get(PLUGIN_DISABLED_FIELD) and (
+            updates.get("enabled") is True or updates.get("state") == "scheduled"):
+        raise ValueError(
+            f"Cannot enable or resume job '{job_id}': owning plugin '{job[PLUGIN_DISABLED_FIELD]}' is disabled.")
     _rederive_repeat_for_schedule_change(job, updates)
     _normalize_job_updates(job, updates)
     _apply_pin_update(job, updates)
     updated = _apply_skill_fields({**job, **updates})
+    if updates.get("enabled") is False or updates.get("state") == "paused":
+        updated.pop(PLUGIN_DISABLED_RESUME_FIELD, None)
     drop_default_mark_on_tool_edit(job, updated)
     _reject_terminal_activation(job, updated, job_id)
     # Re-check on the MERGED record; scoped to changed fields so legacy records keep loading.
@@ -2204,6 +2216,10 @@ def plan_resume(job: dict[str, Any]) -> dict[str, Any]:
     fire or a logged skip, never a silent re-anchor past it (#113603). One-shots and future
     instants recompute from now as before.
     """
+    if job.get(PLUGIN_DISABLED_FIELD):
+        raise ValueError(
+            f"Cannot resume job '{job.get('name', job.get('id'))}': owning plugin "
+            f"'{job[PLUGIN_DISABLED_FIELD]}' is disabled.")
     schedule, next_run_at = job["schedule"], job.get("next_run_at")
     skip_missed = bool(job.get(SKIP_MISSED_ON_RESUME))
     if skip_missed or schedule.get("kind") not in {"cron", "interval"} or not _already_due(next_run_at):
@@ -2253,6 +2269,10 @@ def trigger_job(job_id: str, extra_prompt: Optional[str] = None) -> Optional[dic
     job = resolve_job_ref(job_id)
     if not job:
         return None
+    if job.get(PLUGIN_DISABLED_FIELD):
+        raise ValueError(
+            f"Cannot run: job '{job.get('name', job_id)}' belongs to disabled plugin "
+            f"'{job[PLUGIN_DISABLED_FIELD]}'. Enable the plugin first.")
     if is_terminal_job(job):
         name = job.get("name", job_id)
         raise ValueError(
@@ -2360,6 +2380,91 @@ def remove_job(job_id: str) -> bool:
         with _fire_fence_locks_guard:
             _fire_fence_locks.pop(_fence_key, None)
         return True
+
+
+def _plugin_owner_set(owners: Any) -> set[str]:
+    if isinstance(owners, str):
+        return {owners} if owners else set()
+    return {str(owner) for owner in (owners or ()) if owner}
+
+
+def disable_plugin_jobs(owners: Any) -> list[str]:
+    """Pause every job owned by the given plugin id(s) while the plugin is disabled.
+
+    Jobs the plugin's own lifecycle paused are marked for resume on enable; a job the user
+    already paused explicitly keeps its paused state/reason and stays paused after enable.
+    """
+    wanted = _plugin_owner_set(owners)
+    if not wanted:
+        return []
+    with _jobs_lock():
+        jobs = load_jobs()
+        changed = False
+        ids: list[str] = []
+        now = _hermes_now().isoformat()
+        for job in jobs:
+            owner = job.get("owner_plugin")
+            if owner not in wanted or job.get(PLUGIN_DISABLED_FIELD):
+                continue
+            job[PLUGIN_DISABLED_FIELD] = owner
+            if job.get("enabled", True) and not is_terminal_job(job):
+                job["enabled"] = False
+                job["state"] = "paused"
+                job["paused_at"] = now
+                job["paused_reason"] = f"Plugin '{owner}' is disabled."
+                job[PLUGIN_DISABLED_RESUME_FIELD] = True
+                job.pop("pending_slot", None)
+            else:
+                job.pop(PLUGIN_DISABLED_RESUME_FIELD, None)
+            changed = True
+            ids.append(job["id"])
+        if changed:
+            save_jobs(jobs)
+        return ids
+
+
+def enable_plugin_jobs(owners: Any) -> list[str]:
+    """Undo ``disable_plugin_jobs`` for the given plugin id(s).
+
+    Only jobs this lifecycle paused resume; explicit user pauses keep their pause marker.
+    """
+    wanted = _plugin_owner_set(owners)
+    if not wanted:
+        return []
+    with _jobs_lock():
+        jobs = load_jobs()
+        changed = False
+        ids: list[str] = []
+        for job in jobs:
+            owner = job.get(PLUGIN_DISABLED_FIELD)
+            if owner not in wanted:
+                continue
+            resume = bool(job.pop(PLUGIN_DISABLED_RESUME_FIELD, False))
+            job.pop(PLUGIN_DISABLED_FIELD, None)
+            if resume and job.get("enabled") is False:
+                try:
+                    job.update(plan_resume(job))
+                except ValueError:
+                    logger.warning("Plugin-owned cron job %s could not resume when plugin %s enabled",
+                                   job.get("id"), owner, exc_info=True)
+            changed = True
+            ids.append(job["id"])
+        if changed:
+            save_jobs(jobs)
+        return ids
+
+
+def remove_plugin_jobs(owners: Any) -> list[str]:
+    """Retire (delete) every cron job owned by the uninstalled plugin id(s), paused included."""
+    wanted = _plugin_owner_set(owners)
+    if not wanted:
+        return []
+    ids = [job["id"] for job in load_jobs() if job.get("owner_plugin") in wanted]
+    removed: list[str] = []
+    for job_id in ids:
+        if remove_job(job_id):
+            removed.append(job_id)
+    return removed
 
 
 def cancel_job_run(job_id: str, reason: Optional[str] = None) -> dict[str, Any]:
@@ -3321,6 +3426,8 @@ def _get_due_jobs_locked() -> list[dict[str, Any]]:
         # run/persist.
         try:
             if is_terminal_job(job) and not _is_recoverable_error_job(job):
+                continue
+            if job.get(PLUGIN_DISABLED_FIELD):
                 continue
             if not job.get("enabled", True):
                 continue
