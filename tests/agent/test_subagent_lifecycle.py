@@ -381,6 +381,23 @@ def test_a_wrong_tool_list_is_refused_before_the_child_is_built(lifecycle, monke
     assert [call.kwargs["toolsets"] for call in build.call_args_list] == [["file"], ["image_gen"], ["delegation"]]
 
 
+def test_empty_allowed_toolsets_is_refused_before_the_child_is_built(lifecycle, monkeypatch):
+    """#181991: an explicit empty allowed_toolsets=() names no toolset at all, so it is refused like any other
+    list that gives the child no tool. It must not collapse to None and inherit every parent toolset."""
+    build = Mock(side_effect=lambda **_kw: FakeChild("sa-inherits"))
+    monkeypatch.setattr("agent.subagents.spawn._build_child_agent", build)
+
+    for request in (SubagentLaunchRequest(goal="review", allowed_toolsets=()),
+                    {"goal": "review", "allowed_toolsets": []}):
+        with pytest.raises(SubagentLifecycleError, match="allowed_toolsets is empty"):
+            lifecycle.launch(request)
+    build.assert_not_called()
+
+    handle = lifecycle.launch(SubagentLaunchRequest(goal="review"))
+    assert build.call_args.kwargs["toolsets"] is None
+    assert lifecycle.wait(handle, timeout_seconds=2).state is SubagentState.SUCCEEDED
+
+
 def test_provider_is_plugin_facing_only():
     """``provider`` lives on the plugin request; no model-facing delegate_task field can carry a route."""
     import dataclasses

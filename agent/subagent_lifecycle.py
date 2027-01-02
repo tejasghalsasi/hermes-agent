@@ -231,6 +231,9 @@ _REQUEST_REJECTIONS: tuple[tuple[Callable[[Any], bool], str], ...] = (
      "working_directory is not supported because Hermes delegates use isolated task environments."),
     (lambda r: bool(r.blocked_tools),
      "Per-tool blocking is not supported; use allowed_toolsets. Hermes always blocks unsafe child tools."),
+    (lambda r: r.allowed_toolsets is not None and not r.allowed_toolsets,
+     "allowed_toolsets is empty: name at least one toolset, or leave it unset to inherit the parent's "
+     "toolsets. Nothing was started."),
 )
 
 
@@ -302,7 +305,7 @@ class SubagentLifecycleService:
             raise SubagentLifecycleError(str(exc)) from exc
         child = _build_child_preserving_parent_tools(
             task_index=0, goal=request.goal, context=request.context,
-            toolsets=list(request.allowed_toolsets) if request.allowed_toolsets else None,
+            toolsets=list(request.allowed_toolsets) if request.allowed_toolsets is not None else None,
             model=creds["model"], max_iterations=_get_max_iterations(),
             task_count=1, parent_agent=parent, role=request.role, **_credential_overrides(creds, routing_cfg),
         )
@@ -467,7 +470,7 @@ class SubagentLifecycleService:
             raise SubagentLifecycleError("metadata must be JSON-serializable.") from exc
         if metadata_bytes > _MAX_METADATA_BYTES:
             raise SubagentLifecycleError("metadata exceeds 8192 bytes.")
-        if not request.allowed_toolsets:
+        if request.allowed_toolsets is None:
             return
         # Plugin and registry-alias toolsets count as known, as they do for delegate_task.
         from agent.subagents.toolsets import plugin_list_error

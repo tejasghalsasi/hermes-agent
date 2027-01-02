@@ -83,7 +83,9 @@ is built, so it costs no model call:
   (`Unknown toolsets: fiel (did you mean 'file'?)`);
 - a toolset the parent session does not have enabled, by name;
 - a list whose toolsets are all disabled or unavailable in this session, when the
-  child would start with no tool at all.
+  child would start with no tool at all;
+- an empty list (`allowed_toolsets=()`), which names no toolset at all; leave
+  `allowed_toolsets` unset to inherit the parent's toolsets.
 
 Under the default `delegation.inherit_mcp_toolsets: true` the child also gets the
 parent's MCP toolsets, as a narrowed `delegate_task` child does. If those are the
