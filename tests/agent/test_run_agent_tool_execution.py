@@ -1498,3 +1498,41 @@ def test_four_parallel_bridged_creates_share_one_card_and_an_unticked_job_never_
         terminal_tool.set_approval_callback(None)
     assert len(cards) == 1 and sorted(cards[0]) == sorted(names) and len(cards[0]) == 4, cards
     assert saved == sorted([cards[0][0], cards[0][2]]), saved
+
+
+class TestSequentialRegistryPostHookOrder:
+    """#179234: a registry tool's post_tool_call observer sees the raw result before transform_tool_result."""
+
+    def test_post_tool_call_gets_raw_result_and_transform_runs_once_after(self, agent, monkeypatch):
+        raw = '{"ok": true, "task_id": "card-1"}'
+        seen = []
+
+        def invoke_hook(hook_name, **kwargs):
+            seen.append((hook_name, kwargs.get("result"), kwargs.get("tool_call_id")))
+            if hook_name == "transform_tool_result":
+                return [kwargs["result"] + "\n\nnote"]
+            return []
+
+        monkeypatch.setattr("hermes_cli.plugins._dispatch_pre_tool_call_hooks", lambda *a, **k: (None, None))
+        monkeypatch.setattr("hermes_cli.lifecycle.has_hook", lambda name: True)
+        monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", invoke_hook)
+        monkeypatch.setattr("tools.calls.registry.dispatch", lambda *a, **k: raw)
+        messages = []
+
+        agent._execute_tool_calls_sequential(
+            _mock_assistant_msg(
+                content="",
+                tool_calls=[_mock_tool_call(name="terminal", arguments='{"command":"true"}', call_id="seq-registry-1")],
+            ),
+            messages,
+            "task-seq-registry",
+        )
+
+        post_results = [result for name, result, _ in seen if name == "post_tool_call"]
+        transform_calls = [result for name, result, _ in seen if name == "transform_tool_result"]
+        assert post_results == [raw], seen
+        assert transform_calls == [raw], seen
+        json.loads(post_results[0])  # an observer parsing the raw JSON must succeed
+        tool_results = [m for m in messages if m.get("role") == "tool"]
+        assert len(tool_results) == 1
+        assert tool_results[0]["content"] == raw + "\n\nnote"

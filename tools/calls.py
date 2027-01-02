@@ -529,7 +529,11 @@ def _apply_transform_tool_result_hook(function_name: str, function_args: dict[st
 
     Runs after post_tool_call and before the result enters context. Fail-open;
     first string return wins. Gated on has_hook so the no-listener path is cheap.
+    When an outer executor suppresses post_tool_call, it emits that observer on the raw result
+    and calls this hook once itself afterward; skip the inner transform here (#179234).
     """
+    if _post_tool_call_hook_suppressed.get():
+        return result
     try:
         from hermes_cli.lifecycle import has_hook, invoke_hook
         if has_hook("transform_tool_result"):
