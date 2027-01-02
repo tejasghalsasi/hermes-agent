@@ -450,6 +450,12 @@ def _script_argv(
         argv, env_overlay = _posix_cron_script_argv(path)
         return argv, env_overlay, None
     python_exe, env_overlay = _windows_cron_python_invocation(sys.executable)
+    if not Path(python_exe).is_file():
+        return None, {}, (
+            f"Cron script interpreter is missing: {python_exe}. The gateway may still be running "
+            "from an old Hermes package; restart the gateway from the active Hermes app package, "
+            "then retry the job."
+        )
     if env_overlay:
         return _windows_cron_bootstrap_argv(python_exe, env_overlay, str(path)), env_overlay, None
     return [python_exe, str(path)], env_overlay, None
