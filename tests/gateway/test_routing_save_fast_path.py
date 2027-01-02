@@ -72,11 +72,10 @@ class TestRestartRebindWithoutMirror:
         store = _make_store(tmp_path, monkeypatch)
         entry = store.get_or_create_session(_source())
         sessions_json = tmp_path / "sessions" / "sessions.json"
-        assert sessions_json.exists()  # structural save wrote the mirror
+        assert not sessions_json.exists()  # a brand-new route is a single-key UPSERT (#167938)
 
-        # Remove the mirror, then do fast-path-only writes: they must NOT
-        # recreate it (proves the fast path ran) and must not need it.
-        sessions_json.unlink()
+        # Fast-path-only writes must NOT create the mirror (proves the fast path ran) and must
+        # not need it for restart rebinding.
         store.update_session(entry.session_key, last_prompt_tokens=42)
         again = store.get_or_create_session(_source())
         assert again.session_id == entry.session_id

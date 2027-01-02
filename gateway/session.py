@@ -892,8 +892,9 @@ class _RouteDecision:
     """What the locked apply-phase decided for one routing transition."""
     entry: Optional[SessionEntry] = None
     needs_save: bool = False
-    # Healthy-path saves take the single-row UPSERT fast path; structural
-    # transitions (recover/create) keep the full rewrite.
+    # Healthy-path saves and brand-new routes take the single-row UPSERT fast
+    # path; structural transitions on an existing key (recover/reset/force-new/
+    # heal) keep the full rewrite + mirror.
     metadata_only_save: bool = False
     # The save would only advance updated_at (no origin / receiving-bot repair, no heal).
     touch_only: bool = False
@@ -1302,6 +1303,10 @@ class SessionStore(
                 self._rows_pending.add(session_id)  # the caller settles it once create_kwargs land
         decision.entry = current
         decision.needs_save = True
+        # A brand-new route (observed was None: webhook delivery, cron tick) only inserts one
+        # gateway_routing row; a full DELETE+re-INSERT of every route + 15.7 MB mirror would
+        # starve state.db writers (#167938). Existing routes still need the structural rewrite.
+        decision.metadata_only_save = observed is None
         return create_kwargs if current is candidate else None
 
     def adopt_compression_child(self, session_key: str | None, parent_session_id: str | None,
