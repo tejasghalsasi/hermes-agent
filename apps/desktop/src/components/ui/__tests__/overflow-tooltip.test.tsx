@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { OverflowTip } from '@/components/ui/tooltip'
 
@@ -156,5 +156,79 @@ describe('OverflowTip dismissal', () => {
     act(() => void fireEvent.pointerLeave(title))
 
     expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+})
+
+describe('OverflowTip sub-pixel ellipsis', () => {
+  const nativeRangeRect = Range.prototype.getBoundingClientRect
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    Range.prototype.getBoundingClientRect = nativeRangeRect
+    document.documentElement.style.removeProperty('--browser-ui-scale')
+  })
+
+  /** A fitting chip reading "East": 10px per character, 8px padding each side,
+   *  drawn at `scale`. The range is as wide as the text it actually selects. */
+  function focusFittingChip({ scale, status }: { scale: number; status?: string }) {
+    Range.prototype.getBoundingClientRect = function () {
+      return { width: this.toString().length * 10 * scale } as DOMRect
+    }
+
+    document.documentElement.style.setProperty('--browser-ui-scale', String(scale))
+
+    render(
+      <button data-testid="row">
+        <OverflowTip label="East">
+          <span data-testid="title" style={{ paddingLeft: 8, paddingRight: 8, textOverflow: 'ellipsis' }}>
+            East
+            {status && <span style={{ position: 'absolute' }}>{status}</span>}
+          </span>
+        </OverflowTip>
+      </button>
+    )
+
+    const title = screen.getByTestId('title')
+    const row = screen.getByTestId('row')
+
+    measure(title, { clientWidth: 56, scrollWidth: 56 })
+    vi.spyOn(title, 'getBoundingClientRect').mockReturnValue({ width: 56 * scale } as DOMRect)
+    stubFocusVisible(row, true)
+    fireEvent.keyDown(title, { key: 'Tab' })
+
+    act(() => row.focus())
+  }
+
+  it('ignores screen-reader text that sits outside the ellipsized line', () => {
+    focusFittingChip({ scale: 1, status: 'Connected' })
+
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('stays closed on a fitting chip under web app zoom', () => {
+    focusFittingChip({ scale: 0.8 })
+
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('opens for an ellipsized label clipped by less than the rounding slack', () => {
+    render(<Harness label={TITLE} />)
+
+    const title = screen.getByTestId('title')
+    const row = screen.getByTestId('row')
+
+    title.style.textOverflow = 'ellipsis'
+    measure(title, { clientWidth: 184, scrollWidth: 186 })
+    vi.spyOn(title, 'getBoundingClientRect').mockReturnValue({ width: 184 } as DOMRect)
+    vi.spyOn(document, 'createRange').mockReturnValue({
+      getBoundingClientRect: () => ({ width: 185.5 }),
+      selectNodeContents: () => {}
+    } as unknown as Range)
+    stubFocusVisible(row, true)
+    fireEvent.keyDown(title, { key: 'Tab' })
+
+    act(() => row.focus())
+
+    expect(screen.getByRole('tooltip').textContent).toContain(TITLE)
   })
 })
