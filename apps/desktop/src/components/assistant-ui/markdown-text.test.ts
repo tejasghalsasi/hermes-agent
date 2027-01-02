@@ -545,7 +545,12 @@ describe('preprocessMarkdown', () => {
     ['صرف 259.70$ خلال 7 أيام، والبيعة 21.64$', []],
     ['costs $5 and US$, done', []],
     ['costs $5 and 45$, done', []],
-    ['**Qué cambia con $100** (medido hoy: el ATR de 4h está en 926 US$, 1,97% del precio):', []]
+    ['**Qué cambia con $100** (medido hoy: el ATR de 4h está en 926 US$, 1,97% del precio):', []],
+    ['$12$', ['12']],
+    ['$5 + 3$', ['5 + 3']],
+    ['Con $a + 5$ y $x^2$ sigue siendo formula.', ['a + 5', 'x^2']],
+    ['the price is $100 and the fee is 20 $.', []],
+    ['**US$ 0,50 por operación** y entre 9,6 y 87 US$ según la caja.', []]
   ])('renders %j with inline math %j and every other dollar as text', (input, math) => {
     expect(renderedInlineMath(preprocessMarkdown(input))).toEqual(math)
   })
