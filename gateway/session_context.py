@@ -263,7 +263,12 @@ def _bound_session_value(name: str) -> Any:
     if name in _ACTOR_VAR_NAMES and getattr(_SESSION_TURN_EVENT.get(), "user_id", None) == "":
         return ""  # another sender's input joined the running turn: it has no single actor any more
     var = _VAR_MAP.get(name)
-    return _UNSET if var is None else var.get()
+    value = _UNSET if var is None else var.get()
+    if isinstance(value, str):
+        # Environment values cannot hold NUL or lone surrogates; sanitize at the reader so every
+        # bridge (terminal, execute_code kernel) sees the same valid display name.
+        return value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+    return value
 
 
 def bound_turn_origin() -> str | None:
