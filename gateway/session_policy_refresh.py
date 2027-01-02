@@ -178,8 +178,10 @@ def _prepare(authority, session_id, mcp_only=False, adopt_only=False):
     generation = store.sessions.get(session_id).runtime_generation
     stored = store.bindings.receipt(session_id).policy
     old = restore_policy(stored)
-    # A bypass launch never reads the profile; cron, Kanban and room routes are not resumed CLI sessions.
-    if old.ignore_user_config or old.source not in SURFACES:
+    # A bypass launch never reads the profile; cron, Kanban and room routes are not resumed CLI
+    # sessions. Only an explicit MCP-only reload may refresh a hosted room member, keeping its
+    # approvals and the rest of its tool policy frozen while adopting the profile's MCP servers.
+    if old.ignore_user_config or (old.source not in SURFACES and not (mcp_only and old.source == 'bot_room')):
         return None
     home = store.scope.profile_dir
     terminal = {} if mcp_only or adopt_only else build_profile_terminal_scope(home)
@@ -390,3 +392,24 @@ def publish_committed_policy(authority, ref):
     # refused as stale) and repaints from the refreshed policy, as a reasoning/workspace edit publishes.
     authority._publish_pending(ref)
     publish_local_session_info(authority, ref)
+
+def room_mcp_toolsets(policy, config):
+    """Hosted room member (*policy.source == 'bot_room'*) next-turn toolsets: keep every frozen
+    non-MCP toolset, subtract the server toolsets its old config named, and add only the MCP
+    servers the room's effective *config* selects now (``platform_toolsets`` / ``no_mcp`` /
+    disabled entries respected). Approvals and the rest of the tool policy stay frozen."""
+    from gateway.session_policy import _resolve_toolsets
+    from persistence.core.errors import AuthorityRefusal
+    from tools.toolsets import enabled_mcp_server_names
+
+    try:
+        selected = _resolve_toolsets({}, json.loads(json.dumps(config)), policy.source,
+                                     policy.safe_mode, policy.coding_posture)
+    except AuthorityRefusal:
+        return policy.toolsets
+    old = json.loads(policy.config_json).get('mcp_servers') or {}
+    new = config.get('mcp_servers') or {}
+    known = {str(name) for mapping in (old, new) if isinstance(mapping, dict) for name in mapping}
+    servers = selected & enabled_mcp_server_names(config)
+    drop = _server_toolsets(known, servers)
+    return tuple(sorted((set(policy.toolsets) - drop) | servers))

@@ -320,17 +320,22 @@ class LocalSessionPolicy:
 
     @cached_property
     def follows_mcp(self):
-        """Whether this session re-reads the profile's live toolsets and ``mcp_servers`` each turn:
-        a following local-surface session without editor MCP servers or an explicit toolset pick."""
-        return (self.follows_profile and self.source in SURFACES and self.editor_mcp_json is None
-                and 'toolsets' not in json.loads(self.request_json))
+        """Whether this session re-reads the profile's live MCP servers each turn: a following
+        local-surface session, or a hosted room member (whose model and approvals stay frozen),
+        without editor MCP servers or an explicit toolset pick."""
+        if self.editor_mcp_json is not None or 'toolsets' in json.loads(self.request_json):
+            return False
+        if self.source == 'bot_room' and not self.ignore_user_config:
+            return True
+        return self.follows_profile and self.source in SURFACES
 
     @property
     def followed_sections(self):
-        # The hosted member's stored policy already identifies its owner, including
-        # rooms created before route following. Keep its tool and approval policy frozen.
+        # The hosted member's stored policy already identifies its owner, including rooms
+        # created before route following. Keep its tool and approval policy frozen; its MCP
+        # servers (and the platform allowlist/no_mcp that gates them) move on the next turn.
         if self.source == 'bot_room' and not self.ignore_user_config:
-            return FOLLOW_MODEL_SECTIONS
+            return (*FOLLOW_SECTIONS, 'mcp_servers') if self.follows_mcp else FOLLOW_MODEL_SECTIONS
         if not self.follows_profile:
             return ()
         return (*FOLLOW_SECTIONS, 'mcp_servers') if self.follows_mcp else FOLLOW_SECTIONS
@@ -354,6 +359,9 @@ class LocalSessionPolicy:
         toolset pick runs the profile's current selection (main #124211), else the frozen launch set."""
         if not self.follows_mcp:
             return self.toolsets
+        if self.source == 'bot_room':
+            from gateway.session_policy_refresh import room_mcp_toolsets
+            return room_mcp_toolsets(self, config)
         # The workspace decision is the creation-time one: a project file the agent writes mid-session must
         # not switch this conversation's toolsets (prompt cache). Only a profile change (``focus`` off) does.
         return tuple(sorted(_resolve_toolsets({}, config, self.source, self.safe_mode, self.coding_posture)))
@@ -1551,7 +1559,7 @@ def policy_scope(policy, *, authority=None, home=None):
     # A following session's turn reads its profile once; every resolution in the turn uses that read.
     profile_token = _TURN_PROFILE.set((policy, live))
     active = policy
-    if policy.follows_profile:
+    if policy.follows_profile or policy.follows_mcp:
         from dataclasses import replace
         active = replace(policy, toolsets=policy.current_toolsets(policy.config(authority, secrets=False)))
     cwd_token = set_session_cwd(policy.cwd)
