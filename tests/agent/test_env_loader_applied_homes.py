@@ -184,6 +184,7 @@ def test_a_reset_during_a_pull_discards_that_pull_and_re_pulls(tmp_path, monkeyp
     assert env_loader.hydrate_profile_secret_sources(home) == {"W2_KEY": "after"}
 
 
+@pytest.mark.platforms("posix")  # the command secret provider is POSIX-only
 def test_helper_with_no_key_value_map_stays_retryable(tmp_path, monkeypatch):
     """#166299: a ``secrets.command`` helper that answers ok with zero KEY=VALUE secrets is a
     misconfiguration, not a completed apply — fixing it in-process must take effect on the next load."""
@@ -252,6 +253,7 @@ def test_an_ok_source_with_failed_reads_still_latches_the_home(tmp_path, monkeyp
     assert hermes_home_key(home) in env_loader._APPLIED_HOMES
 
 
+@pytest.mark.platforms("posix")  # the command secret provider is POSIX-only
 def test_mixed_report_with_applied_source_and_command_empty_map_stays_retryable(tmp_path, monkeypatch):
     """F4: another source applying a secret in the same pass must not latch a home whose command
     helper answered with no map, or fixing the helper in-process still does nothing."""
@@ -301,6 +303,7 @@ def test_mixed_report_with_applied_source_and_command_empty_map_stays_retryable(
     monkeypatch.delenv("MIXED_COMMAND_TOKEN", raising=False)
 
 
+@pytest.mark.platforms("posix")  # the command secret provider is POSIX-only
 def test_hydration_keeps_command_empty_map_retryable(tmp_path):
     """F5: hydrate_profile_secret_sources must not latch a warning-only ok command report either."""
     home = tmp_path / ".hermes"
@@ -329,6 +332,7 @@ def test_hydration_keeps_command_empty_map_retryable(tmp_path):
     assert key in env_loader._APPLIED_HOMES
 
 
+@pytest.mark.platforms("posix")  # the command secret provider is POSIX-only
 def test_no_map_command_helper_is_ready_but_still_retryable(tmp_path, monkeypatch):
     """F6: after an apply where only the command helper's empty map blocked latching, the home is
     settled for loop-side callers (secret_sources_ready True) without entering the retry cache
@@ -366,6 +370,7 @@ def test_no_map_command_helper_is_ready_but_still_retryable(tmp_path, monkeypatc
     monkeypatch.delenv("F6_TOKEN", raising=False)
 
 
+@pytest.mark.platforms("posix")  # the command secret provider is POSIX-only
 def test_hydration_no_map_command_helper_is_ready_but_still_retryable(tmp_path):
     """F6 (hydrate path): a hydrated home whose command helper returned no map is settled for
     secret_sources_ready but stays retryable, and fixing the helper applies on the next hydrate."""
@@ -425,6 +430,7 @@ def _run_secret_pass(pass_path: str, home: Path) -> None:
 
 
 @pytest.mark.parametrize("pass_path", ["apply", "hydrate"])
+@pytest.mark.platforms("posix")  # the command secret provider is POSIX-only
 def test_failing_mixed_report_discards_attempted_home(tmp_path, monkeypatch, pass_path):
     """F8: once a home is in _ATTEMPTED_HOMES, a later report with the warning-only command
     helper plus a failing source (Bitwarden enabled without its token) must discard the marker,
@@ -449,6 +455,7 @@ def test_failing_mixed_report_discards_attempted_home(tmp_path, monkeypatch, pas
 
 
 @pytest.mark.parametrize("pass_path", ["apply", "hydrate"])
+@pytest.mark.platforms("posix")  # the command secret provider is POSIX-only
 def test_disabled_config_discards_attempted_home(tmp_path, pass_path):
     """F8: an early return for a disabled source config must discard a stale _ATTEMPTED_HOMES
     entry, so secret_sources_ready() cannot stay true from the previous pass."""
@@ -500,6 +507,7 @@ def test_scope_state_reads_ready_and_retry_pending_atomically(tmp_path):
 
 
 @pytest.mark.parametrize("pass_path", ["apply", "hydrate"])
+@pytest.mark.platforms("posix")  # the command secret provider is POSIX-only
 def test_removed_secrets_config_discards_attempted_home(tmp_path, pass_path):
     """F8: an early return for an empty/removed secrets config must discard a stale
     _ATTEMPTED_HOMES entry; readiness then comes from the absent section, not the old pass."""

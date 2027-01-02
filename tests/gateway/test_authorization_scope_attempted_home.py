@@ -12,6 +12,8 @@ import threading
 
 import pytest
 
+pytestmark = pytest.mark.platforms("posix")  # the command secret provider is POSIX-only
+
 
 @pytest.fixture
 def attempted_home(tmp_path, monkeypatch):

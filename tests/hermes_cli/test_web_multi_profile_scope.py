@@ -147,6 +147,7 @@ def test_concurrent_launch_and_secondary_native_requests_keep_their_own_secrets(
     assert seen["b"] == {"a_ref": "${A_ONLY_TOKEN}", "b_ref": B_VAL}
 
 
+@pytest.mark.platforms("posix")  # the command secret provider is POSIX-only
 def test_attempted_command_helper_profile_hydrates_off_loop_on_request(two_homes, monkeypatch):
     """F7: a secondary profile whose only blocker is a warning-only ``secrets.command`` helper
     reports ready via ``secret_sources_ready`` without a loaded snapshot (#166299). A dashboard
