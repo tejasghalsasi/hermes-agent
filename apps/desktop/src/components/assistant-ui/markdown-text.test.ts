@@ -542,7 +542,10 @@ describe('preprocessMarkdown', () => {
     ['- $5\n- **$x$2**', []],
     ['| a | b |\n| - | - |\n| $5 | **$x$2** |', []],
     ['| $5 per seat, **$x$2** promo |\n| - |', []],
-    ['صرف 259.70$ خلال 7 أيام، والبيعة 21.64$', []]
+    ['صرف 259.70$ خلال 7 أيام، والبيعة 21.64$', []],
+    ['costs $5 and US$, done', []],
+    ['costs $5 and 45$, done', []],
+    ['**Qué cambia con $100** (medido hoy: el ATR de 4h está en 926 US$, 1,97% del precio):', []]
   ])('renders %j with inline math %j and every other dollar as text', (input, math) => {
     expect(renderedInlineMath(preprocessMarkdown(input))).toEqual(math)
   })

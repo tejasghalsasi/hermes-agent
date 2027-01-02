@@ -1031,6 +1031,15 @@ function isLikelyNumericInlineMath(body: string, followingCharacter: string): bo
     return false
   }
 
+  // Separate words make the body a sentence between two prices rather than an
+  // expression: `$5 and US$, done`, `$5 and 45$, done`, `$100** (medido ...
+  // 926 US$`. A unit glued to its number (`$10kg$`) is still math, and LaTeX
+  // commands (`\in`, `\text{...}`) are not words.
+  const words = value.replace(/\\[A-Za-z]+(?:\s*\{[^{}]*\})?/gu, '').split(/\s+/u)
+  if (words.some(word => !/\d/u.test(word) && /^\p{L}{2,}$/u.test(word.replace(/[^\p{L}]+/gu, '')))) {
+    return false
+  }
+
   // A dollar immediately followed by a letter/number is more likely the next
   // opener in prose such as `$5 and $10` or `$5 and $x$`. Preserve it only
   // when the candidate body itself carries an unambiguous math signal.
