@@ -53,6 +53,20 @@ logger = logging.getLogger(__name__)
 # cua-driver's anonymous PostHog telemetry gate ("0" disables; absent => ON upstream).
 _CUA_TELEMETRY_ENV_VAR = "CUA_DRIVER_RS_TELEMETRY_ENABLED"
 _CUA_NATIVE_WAYLAND_ENV_VAR = "CUA_DRIVER_RS_ENABLE_WAYLAND"
+_CUA_A11Y_ADVERTISE_ENV_VAR = "CUA_DRIVER_RS_A11Y_ADVERTISE_MODE"
+_DESKTOP_SESSION_ENV_KEYS = (
+    "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION", "WAYLAND_DISPLAY", "DISPLAY",
+)
+
+
+def _desktop_session_env(base_env: dict[str, str]) -> dict[str, str]:
+    """Fill missing graphical-session variables from the systemd user manager (Linux)."""
+    if sys.platform != "linux" or base_env.get("XDG_CURRENT_DESKTOP"):
+        return {}
+    if not (base_env.get("XDG_RUNTIME_DIR") or base_env.get("DBUS_SESSION_BUS_ADDRESS")):
+        return {}
+    from hermes_cli.gateway_runtime_service import desktop_session_environment  # health: allow PLC0415 -- avoid importing gateway service deps at cua_backend import time
+    return desktop_session_environment()
 
 
 def _computer_use_cfg() -> dict[str, Any]:
@@ -171,6 +185,18 @@ def cua_driver_child_env(base_env: Optional[dict[str, str]] = None) -> dict[str,
     # cua-driver never acts on a seat the human is sitting at (#90374 class) and headless hosts get a display.
     from bots.desktop.runtime import desktop_env as _bot_desktop_env
     env = _bot_desktop_env(env)
+    if sys.platform == "linux" and not env.get("XDG_CURRENT_DESKTOP"):
+        for key, value in _desktop_session_env(env).items():
+            if key in _DESKTOP_SESSION_ENV_KEYS and not env.get(key):
+                env[key] = value
+    if _CUA_A11Y_ADVERTISE_ENV_VAR not in env:
+        configured = str(_computer_use_cfg().get("a11y_advertise_mode", "") or "").strip()
+        if configured:
+            env[_CUA_A11Y_ADVERTISE_ENV_VAR] = configured
+        elif sys.platform == "linux" and not str(env.get("XDG_CURRENT_DESKTOP") or "").strip():
+            # Unknown desktop makes cua-driver advertise ScreenReaderEnabled=true and start Orca
+            # (#169728); keep Chromium/Electron trees (IsEnabled) without claiming a screen reader.
+            env[_CUA_A11Y_ADVERTISE_ENV_VAR] = "is_enabled_only"
     if _cua_telemetry_disabled():
         env[_CUA_TELEMETRY_ENV_VAR] = "0"
     if sys.platform == "linux" and env.get("WAYLAND_DISPLAY") and bool(_computer_use_cfg().get("native_wayland", False)):

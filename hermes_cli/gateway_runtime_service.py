@@ -82,6 +82,39 @@ def _run(argv: list[str] | tuple[str, ...], deadline: float, *, encoding: str | 
                           creationflags=windows_hide_flags(), timeout=remaining(deadline), check=False)
 
 
+_DESKTOP_SESSION_ENV_KEYS = (
+    "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION", "WAYLAND_DISPLAY", "DISPLAY",
+)
+
+
+def desktop_session_environment(timeout: float = 1.5) -> dict[str, str]:
+    """Graphical-session variables from the systemd user manager, or {} when unavailable.
+
+    A user service started before the desktop session (lingering enabled, boot order) keeps
+    the stale environment it was launched with, but ``systemctl --user show-environment``
+    reflects the variables imported into the user manager after graphical login. Only the
+    desktop-identity/display keys are returned so callers never import unrelated variables.
+    """
+    if sys.platform != "linux":
+        return {}
+    try:
+        result = subprocess.run(
+            ["systemctl", "--user", "show-environment"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
+            check=False, creationflags=windows_hide_flags(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if result.returncode:
+        return {}
+    found: dict[str, str] = {}
+    for line in (result.stdout or "").splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key in _DESKTOP_SESSION_ENV_KEYS and value:
+            found[key] = value
+    return found
+
+
 def _verify_binding(verify, *args, **kwargs):
     try:
         return verify(*args, **kwargs)
