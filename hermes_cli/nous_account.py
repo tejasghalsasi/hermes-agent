@@ -30,6 +30,42 @@ _ACCOUNT_INFO_CACHE_LOCK = threading.Lock()
 # that read must survive a token refresh, which changes the cache key above.
 _account_info_identity: Optional[str] = None
 
+# A failed portal probe is an outage signal, not an account fact (the normal cache ignores error
+# payloads). During a WAN/DNS outage every tool-availability gate that asks the Portal for
+# entitlement paid another full 8 s probe inside one session.create, crossing the 30 s CLI RPC
+# deadline (#168933). Memoize the failure briefly so one unreachable Portal costs one probe per
+# window, keyed by Portal base + the stored account identity (no refresh/network in the key).
+_ACCOUNT_ERROR_MEMO_TTL = 30.0
+_account_error_memo: dict[str, tuple[float, NousPortalAccountInfo]] = {}
+_ACCOUNT_ERROR_MEMO_LOCK = threading.Lock()
+
+
+def _error_memo_key(portal_base_url: Optional[str]) -> str:
+    """Portal + logged-in account from stored state only; "anon" when logged out."""
+    try:
+        identity = _current_account_identity()
+    except Exception:  # health: allow BLE001 -- an unreadable store is logged out for this memo key
+        identity = None
+    return f"{(portal_base_url or '').rstrip('/')}|{identity or 'anon'}"
+
+
+def _memoized_account_error(portal_base_url: Optional[str]) -> Optional[NousPortalAccountInfo]:
+    key = _error_memo_key(portal_base_url)
+    with _ACCOUNT_ERROR_MEMO_LOCK:
+        entry = _account_error_memo.get(key)
+        if entry is None:
+            return None
+        if time.monotonic() - entry[0] < _ACCOUNT_ERROR_MEMO_TTL:
+            return entry[1]
+        _account_error_memo.pop(key, None)
+    return None
+
+
+def _memo_account_error(info: NousPortalAccountInfo) -> None:
+    key = _error_memo_key(getattr(info, "portal_base_url", None))
+    with _ACCOUNT_ERROR_MEMO_LOCK:
+        _account_error_memo[key] = (time.monotonic(), info)
+
 
 @dataclass(frozen=True)
 class NousPortalSubscriptionInfo:
@@ -355,6 +391,8 @@ def reset_nous_portal_account_info_cache() -> None:
     global _account_info_cache, _account_info_identity
     _account_info_cache = None
     _account_info_identity = None
+    with _ACCOUNT_ERROR_MEMO_LOCK:
+        _account_error_memo.clear()
 
 
 def get_nous_portal_account_info(*, force_fresh: bool = False, min_jwt_ttl_seconds: int = 60) -> NousPortalAccountInfo:
@@ -525,6 +563,10 @@ def nous_policy_notice(*, removed: bool) -> str:
 def _fresh_account_info(state: dict[str, Any], force_fresh: bool, portal_base_url: Optional[str]) -> NousPortalAccountInfo:
     global _account_info_cache, _account_info_identity
 
+    if not force_fresh:
+        if memo := _memoized_account_error(portal_base_url):
+            return memo
+
     try:
         from hermes_cli.auth import get_provider_auth_state, resolve_nous_access_token
 
@@ -546,10 +588,14 @@ def _fresh_account_info(state: dict[str, Any], force_fresh: bool, portal_base_ur
             with _ACCOUNT_INFO_CACHE_LOCK:
                 _account_info_cache = (cache_key, time.monotonic(), info)
                 _account_info_identity = identity
+        else:
+            _memo_account_error(info)
         return info
     except Exception as exc:
-        return _error_info(error=exc, logged_in=bool(state.get("access_token")), failure=classify_billing_lookup_failure(exc),
+        info = _error_info(error=exc, logged_in=bool(state.get("access_token")), failure=classify_billing_lookup_failure(exc),
                            portal_base_url=portal_base_url, account_tier=_coerce_str(state.get("account_tier")))
+        _memo_account_error(info)
+        return info
 
 
 def stored_token_account_info() -> Optional[NousPortalAccountInfo]:
