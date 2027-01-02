@@ -681,7 +681,10 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
     async def close_session(self, session_id, **kwargs):
         """``session/close``: the editor is done with this thread but keeps running. Cancel our work in it
         (as ``session/cancel``), then stop viewing it: the owner releases the editor's MCP servers and ends
-        the row once its FIFO is idle. The transcript stays, and a later ``session/load`` attaches again."""
+        the row once its FIFO is idle. The transcript stays, and a later ``session/load`` attaches again.
+        The detach carries ``end_reason`` — an explicit close, the CLI's ``cli_close`` analogue — so the
+        owner runs its close lifecycle now (memory commit, boundary eviction) instead of stamping
+        ``acp_disconnect`` and deferring the session summary to idle-TTL eviction, up to an hour later."""
         from acp.schema import CloseSessionResponse
         from hermes_cli.gateway_client import GatewayRPCError
         session_id = self._held_session(session_id)
@@ -713,8 +716,15 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             self._aliases = {held: sid for held, sid in self._aliases.items() if sid != session_id}
             self._mutations.retire(session_id)
             try:
+                # An explicit editor close (Mark as Done) is a session END, the CLI's ``cli_close``
+                # analogue — not a viewer hand-back. ``end_reason`` routes the owner into its close
+                # lifecycle (memory commit: the session summary lands in seconds; boundary eviction),
+                # where a bare detach stamps ``acp_disconnect`` and defers the summary to idle-TTL
+                # eviction (<=1h, lost entirely on gateway restart). Sent on a live connection:
+                # Mark-as-done has none of the ws-death race an IDE exit has.
                 await (await self._client()).rpc("session.detach", session_id=session_id,
-                                                  subscription_id=snapshot["subscription_id"])
+                                                  subscription_id=snapshot["subscription_id"],
+                                                  end_reason="acp_close")
             except GatewayRPCError as exc:
                 if str(exc) != "not_found":  # a reconnect that could not re-attach it already let it go
                     raise

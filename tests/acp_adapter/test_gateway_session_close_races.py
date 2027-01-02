@@ -211,3 +211,14 @@ async def test_adopt_refuses_closed_session_and_detaches_stale_subscription():
     assert adopted is False
     assert "s1" not in agent._snapshots
     assert ("session.detach", {"session_id": "s1", "subscription_id": "sub-stale"}) in rpcs
+
+
+@pytest.mark.asyncio
+async def test_close_session_detaches_with_acp_close_end_reason():
+    """Mark as Done is an explicit close: detach carries end_reason so the owner runs the close
+    lifecycle (memory commit + eviction) now instead of treating it as a reconnectable acp_disconnect."""
+    agent, rpcs = _make_gateway_agent()
+
+    await agent.close_session("s1")
+
+    assert ("session.detach", {"session_id": "s1", "subscription_id": "sub-1", "end_reason": "acp_close"}) in rpcs

@@ -237,3 +237,54 @@ async def test_gateway_stop_sweeps_acp_sessions_off_the_loop_reading_only_acp_re
         assert per_session == [], 'no receipt read per session'
     finally:
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_acp_detach_with_end_reason_runs_close_lifecycle_but_keeps_db_reason(tmp_path, monkeypatch):
+    """An explicit ACP close (``session.detach {end_reason: "acp_close"}`` as Mark as Done now sends)
+    routes the last-viewer detach through the close lifecycle: commit memory + finalize hooks run
+    immediately while the ACP row's DB end_reason stays the normalized ``acp_disconnect``."""
+    from gateway import run
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_local import create_local_session
+
+    monkeypatch.setattr(run, '_load_gateway_config', lambda: {'platform_toolsets': {'acp': []}})
+    store = SessionStore(tmp_path / 'sessions', GatewayConfig())
+    calls = []
+
+    async def finalize(**kwargs):
+        calls.append(('finalize', kwargs))
+        return []
+
+    runner = SimpleNamespace(session_store=store, _session_db=store.persistence, adapters={}, _draining=False,
+                             _cached_agent_for=lambda route: None,
+                             _evict_cached_agent_at_boundary=lambda key: calls.append(('commit', key)),
+                             _finalize_session_off_loop=finalize, _FINALIZE_TIMEOUT_S=10.0,
+                             _run_housekeeping_in_executor=lambda func, *args: func(*args),
+                             _run_release_in_profile_scope=lambda target, args, key: target(*args))
+    runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
+    authority = await initialize_session_authority(runner, profile_id='fixture', instance_id='owner')
+    db = authority.persistence
+    owner = AuthorityConnection(authority, object(), {'user_id': 'human', 'profile_id': 'fixture'})
+    try:
+        ref = create_local_session(authority, owner.actor, {'request_id': 'editor', 'source': 'acp',
+                                                            'cwd': str(tmp_path), 'model': 'frozen', 'toolsets': []})
+        target = db.bindings.receipt(ref.session_id).entry['session_id']
+        reply = await owner.dispatch({'id': 1, 'method': 'session.resume', 'params': {'session_id': ref.session_id}})
+        assert 'result' in reply, reply
+        subscription = reply['result']['subscription_id']
+        route = authority.sessions[ref.session_id].route
+
+        reply = await owner.dispatch({'id': 2, 'method': 'session.detach', 'params': {
+            'session_id': ref.session_id, 'subscription_id': subscription, 'end_reason': 'acp_close'}})
+        assert reply['result']['detached'] is True, reply
+        row = session_row(db, target)
+        assert row['ended_at'] is not None
+        assert row['end_reason'] == 'acp_disconnect'
+        assert ('commit', route) in calls
+        assert any(name == 'finalize' and kwargs['reason'] == 'acp_close' for name, kwargs in calls), calls
+    finally:
+        store.close_all_db_handles()
