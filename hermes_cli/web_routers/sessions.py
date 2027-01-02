@@ -1253,17 +1253,19 @@ async def get_session_timeline(
 async def get_session_messages_around(
     session_id: str, row_id: int = Query(..., ge=1), profile: Optional[str] = None,
     limit: int = Query(120, ge=1, le=120),
+    after: bool = Query(False),
     tool_preview_chars: _ToolPreviewChars = None,
 ):
-    """Bounded display page starting at a timeline prompt; no intervening payloads."""
+    """Bounded display page starting at a timeline prompt, or, with ``after``, at the display row after any
+    displayed row; no intervening payloads."""
     owner = _serving_profile(profile)
 
     def _read(store):
         sid, read_sid = _timeline_session_id(store, session_id, owner)
         page = store.messages.read_prompt_page(
-            read_sid, row_id, limit=limit, tool_preview_chars=tool_preview_chars)
+            read_sid, row_id, limit=limit, tool_preview_chars=tool_preview_chars, after=after)
         if page is None:
-            raise HTTPException(status_code=404, detail="Prompt not found")
+            raise HTTPException(status_code=404, detail="Prompt not found" if not after else "Row not found")
         return {"session_id": sid, "profile": owner,
                 "messages": [row.as_wire_row() for row in page.messages],
                 "pagination": {"row_id": page.row_id, "limit": page.limit, "returned": page.returned,

@@ -469,3 +469,33 @@ def test_rotated_lineage_lists_the_request_once_and_jumps_like_messages_with_ste
     jump = client.get(f"/api/sessions/timeline-tip/messages/around?row_id={entries[1]['row_id']}&limit=4").json()
     assert (jump["pagination"]["offset"], jump["pagination"]["total"]) == (at, len(ids))
     assert [m["id"] for m in jump["messages"]] == ids[at:at + 4]
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_around_after_pages_forward_from_any_display_row(timeline_store, rotated):
+    db, client, _ = timeline_store
+    a, b, c = _turn("A", 10), _turn("B", 20), _turn("C", 30)
+    if rotated:
+        _append_batch(db, "timeline-root", a)
+        _rotate(db, "timeline-root", "timeline-tip", a)
+        _append_batch(db, "timeline-tip", [*b, *c])
+        sid = "timeline-tip"
+    else:
+        _append_batch(db, "timeline-root", [*a, *b, *c])
+        sid = "timeline-root"
+    entries = client.get(f"/api/sessions/{sid}/timeline").json()["entries"]
+    assert [e["preview"] for e in entries] == ["A", "B", "C"]
+    display = [m["id"] for m in client.get(f"/api/sessions/{sid}/messages?include_compacted=true").json()["messages"]]
+    at = display.index(entries[0]["row_id"])
+    jump = client.get(f"/api/sessions/{sid}/messages/around?row_id={display[at]}&limit=2").json()
+    assert [m["id"] for m in jump["messages"]] == display[at:at + 2]
+    page = client.get(f"/api/sessions/{sid}/messages/around?row_id={display[at + 1]}&limit=2&after=true").json()
+    assert [m["id"] for m in page["messages"]] == display[at + 2:at + 4]
+    assert (page["pagination"]["offset"], page["pagination"]["total"]) == (at + 2, len(display))
+    assert page["pagination"]["has_older"] is True and page["pagination"]["has_newer"] is True
+    last = client.get(f"/api/sessions/{sid}/messages/around?row_id={display[at + 3]}&limit=5&after=true").json()
+    assert [m["id"] for m in last["messages"]] == display[at + 4:]
+    assert (last["pagination"]["offset"], last["pagination"]["has_newer"]) == (at + 4, False)
+    end = client.get(f"/api/sessions/{sid}/messages/around?row_id={display[-1]}&limit=5&after=true").json()
+    assert end["messages"] == [] and end["pagination"]["has_newer"] is False
+    assert client.get(f"/api/sessions/{sid}/messages/around?row_id=999999&after=true").status_code == 404

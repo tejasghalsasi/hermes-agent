@@ -1384,8 +1384,9 @@ class MessageRepository(Protocol):
         limit: int = 120,
         tool_preview_chars: Optional[int] = None,
         extra_whole_tool_names: frozenset[str] = frozenset(),
+        after: bool = False,
     ) -> Optional[PromptPage]:
-        """At most ``limit`` display rows starting at the human prompt ``row_id``; ``None`` when that row is not a displayed prompt."""
+        """At most ``limit`` display rows starting at the human prompt ``row_id``; ``None`` when that row is not a displayed prompt. With ``after=True`` it starts after any displayed row (an assistant or tool row included): the rows that follow ``row_id`` in display order, ``offset`` counting that row in, and ``None`` only when that row is not displayed."""
         ...
 
     def read_display_message(
