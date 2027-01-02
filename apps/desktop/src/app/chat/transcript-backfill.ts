@@ -281,7 +281,34 @@ export function mergeNewerTranscriptPage(held: ChatMessage[], fetched: ChatMessa
     additions.push(message)
   }
 
-  return additions.length ? [...existing, ...additions] : existing
+  if (!additions.length) {
+    return existing
+  }
+
+  // A compacted display page can return rows older than turns already held on screen
+  // (display_order group collisions). Appending every unmatched row puts past turns after
+  // the live follow-up (#169173); place durable rows at their row-id position instead.
+  const merged = [...existing]
+
+  for (const addition of additions) {
+    if (addition.rowId === undefined) {
+      merged.push(addition)
+
+      continue
+    }
+
+    const at = merged.findIndex(
+      message => message.rowId === undefined || message.rowId > (addition.rowId as number)
+    )
+
+    if (at < 0) {
+      merged.push(addition)
+    } else {
+      merged.splice(at, 0, addition)
+    }
+  }
+
+  return merged
 }
 
 /**
