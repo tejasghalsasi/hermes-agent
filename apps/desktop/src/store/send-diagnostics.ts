@@ -108,25 +108,38 @@ export async function confirmSendDiagnostics(): Promise<void> {
 
   try {
     const gateway = $gateway.get()
+    let response: ShareNousResponse
 
-    if (!gateway) {
-      throw new Error('Hermes gateway unavailable')
+    if (gateway) {
+      const extraFiles = { ...(await collectLocalExtras()), ...current.extraFiles }
+
+      if (!stillCurrent()) {
+        return
+      }
+
+      response = await gateway.request<ShareNousResponse>(
+        'diagnostics.share_nous',
+        {
+          ...(current.errorContext ? { error_context: current.errorContext } : {}),
+          ...(Object.keys(extraFiles).length ? { extra_files: extraFiles } : {})
+        },
+        SHARE_TIMEOUT_MS
+      )
+    } else {
+      // The crash screen unmounted the gateway boot hook (and closed the WebSocket); the
+      // HTTP debug-share endpoint still uploads the backend logs, so Upload works there.
+      const [{ resolveOwnerNow }, { runDebugShare }] = await Promise.all([
+        import('@/api/client'), import('@/api/system')
+      ])
+      const shared = await runDebugShare(resolveOwnerNow())
+
+      response = {
+        ok: shared.ok,
+        expires_at: shared.expires_at ?? undefined,
+        upload_id: shared.upload_id ?? undefined,
+        view_url: shared.view_url ?? undefined
+      }
     }
-
-    const extraFiles = { ...(await collectLocalExtras()), ...current.extraFiles }
-
-    if (!stillCurrent()) {
-      return
-    }
-
-    const response = await gateway.request<ShareNousResponse>(
-      'diagnostics.share_nous',
-      {
-        ...(current.errorContext ? { error_context: current.errorContext } : {}),
-        ...(Object.keys(extraFiles).length ? { extra_files: extraFiles } : {})
-      },
-      SHARE_TIMEOUT_MS
-    )
 
     if (!stillCurrent()) {
       return

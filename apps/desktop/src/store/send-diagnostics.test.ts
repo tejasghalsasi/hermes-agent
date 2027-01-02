@@ -131,6 +131,40 @@ describe('send-diagnostics store', () => {
     }
   })
 
+  it('uploads over the HTTP debug-share endpoint when the crash screen has no gateway socket', async () => {
+    const originalGateway = $gateway.get()
+    const originalDesktop = window.hermesDesktop
+    const api = vi.fn().mockResolvedValue({
+      ok: true,
+      destination: 'nous',
+      view_url: 'https://nas.example/view/http-crash',
+      upload_id: 'crash-1',
+      expires_at: null,
+      redacted: true
+    })
+    $gateway.set(null)
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { api }
+    })
+    try {
+      requestSendDiagnostics('interface crash')
+      await confirmSendDiagnostics()
+
+      expect(api).toHaveBeenCalledTimes(1)
+      expect(api.mock.calls[0][0]).toMatchObject({
+        path: '/api/ops/debug-share',
+        method: 'POST',
+        body: { nous_consent: true }
+      })
+      expect($sendDiagnostics.get()?.phase).toBe('done')
+      expect($sendDiagnostics.get()?.result?.viewUrl).toBe('https://nas.example/view/http-crash')
+    } finally {
+      $gateway.set(originalGateway)
+      Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: originalDesktop })
+    }
+  })
+
   it('surfaces upload failures inline and keeps the dialog open', async () => {
     const request = vi.fn().mockResolvedValue({ ok: false, error: 'NAS unavailable' })
     const restoreGateway = stubGateway(request)

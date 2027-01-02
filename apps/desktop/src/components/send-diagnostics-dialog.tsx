@@ -36,7 +36,7 @@ const SUPPORT_LINKS = [
   { key: 'discord', url: 'https://discord.gg/NousResearch' }
 ] as const
 
-export function SendDiagnosticsHost() {
+export function SendDiagnosticsHost({ crash = false }: { crash?: boolean } = {}) {
   const { t } = useI18n()
   const copy = t.sendDiagnostics
   const state = useStore($sendDiagnostics)
@@ -53,7 +53,10 @@ export function SendDiagnosticsHost() {
     // backdrop/Cancel are always an immediate way out (cancellation of the
     // in-flight request itself stays best-effort).
     <Dialog onOpenChange={open => (!open ? dismissSendDiagnostics() : undefined)} open>
-      <DialogContent className="max-w-[30rem]">
+      <DialogContent
+        className={crash ? 'crash-dialog-content max-w-[30rem]' : 'max-w-[30rem]'}
+        overlayClassName={crash ? 'crash-dialog-overlay' : undefined}
+      >
         {state.phase === 'consent' || state.phase === 'uploading' ? (
           <>
             <DialogHeader>

@@ -1,4 +1,4 @@
-import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { Component, type ErrorInfo, lazy, type ReactNode, Suspense, useState } from 'react'
 
 import { WindowControls } from '@/app/shell/window-controls'
 import { Button } from '@/components/ui/button'
@@ -8,6 +8,10 @@ import { isChunkLoadError } from '@/lib/chunk-load-error'
 import { isTransparentWindow } from '@/lib/transparent-windows'
 import { requestSendDiagnostics } from '@/store/send-diagnostics'
 import { requestClassicRecovery } from '@/store/shell-presentation'
+
+const LazySendDiagnosticsHost = lazy(() =>
+  import('@/components/send-diagnostics-dialog').then(module => ({ default: module.SendDiagnosticsHost }))
+)
 
 export interface ErrorBoundaryFallbackProps {
   error: Error
@@ -190,6 +194,7 @@ export function RootErrorBoundary({ children }: { children: ReactNode }) {
 
 function RootErrorFallback({ error, reset }: ErrorBoundaryFallbackProps) {
   const { t } = useI18n()
+  const [diagnosticsRequested, setDiagnosticsRequested] = useState(false)
   const portalShell =
     typeof document !== 'undefined' && document.documentElement.getAttribute('data-shell') === 'portal'
 
@@ -251,10 +256,23 @@ function RootErrorFallback({ error, reset }: ErrorBoundaryFallbackProps) {
         <Button onClick={() => void window.hermesDesktop?.revealLogs()?.catch(() => undefined)} variant="text">
           {t.errors.openLogs}
         </Button>
-        <Button onClick={() => requestSendDiagnostics(error.stack || error.message)} variant="text">
+        <Button
+          onClick={() => {
+            requestSendDiagnostics(error.stack || error.message)
+            setDiagnosticsRequested(true)
+          }}
+          variant="text"
+        >
           {t.errors.sendDiagnostics}
         </Button>
       </ErrorState>
+      {/* The crash screen replaces ContribWiring (including its SendDiagnosticsHost), so mount
+          the consent dialog here once requested, above --z-crash; it stays mounted across Retry. */}
+      {diagnosticsRequested && (
+        <Suspense fallback={null}>
+          <LazySendDiagnosticsHost crash />
+        </Suspense>
+      )}
     </div>
   )
 }

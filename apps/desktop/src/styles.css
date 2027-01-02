@@ -334,6 +334,9 @@
     --z-onboarding-popover: 1310;
     --z-setup: 1400;
     --z-crash: 1500;
+    /* Send Diagnostics consent opened from the crash screen: over --z-crash, under window controls. */
+    --z-crash-dialog-backdrop: 1580;
+    --z-crash-dialog: 1590;
     /* Whether to quit: an answer hidden by any surface above would leave the app impossible to quit. */
     --z-app-question: 1550;
     --ui-bg-chrome: color-mix(
@@ -4907,4 +4910,15 @@ html[data-hermes-desktop-host='browser'] [data-remote-screen-cursor] {
 .aui-error-details .aui-error-details-link:hover {
   background: none;
   color: var(--err-ink);
+}
+
+
+/* Send Diagnostics opened from the crash surface (error-boundary.tsx): the normal modal rung
+   (--z-modal 130) would sit behind --z-crash (1500), so lift this dialog over it. */
+[data-slot='dialog-overlay'].crash-dialog-overlay {
+  z-index: var(--z-crash-dialog-backdrop);
+}
+
+[data-slot='dialog-content'].crash-dialog-content {
+  z-index: var(--z-crash-dialog);
 }
