@@ -16,7 +16,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional, TypeVar
 
+from gateway.bridged_env import (
+    canonical_env_key,
+    committed_process_env_and_grant,
+    current_committed_allow_all,
+    pre_load_env,
+)
 from gateway.config import UNAUTHORIZED_DM_BEHAVIORS, Platform, PlatformConfig, _coerce_dict, _dict_slot, _normalize_choice
+from hermes_cli.config_layers import read_yaml_layers
 
 # Logger name parity with the origin module: records stay under "gateway.config".
 logger = logging.getLogger("gateway.config")
@@ -60,7 +67,14 @@ _BRIDGED_ALLOW_ALL_USERS = False
 
 
 def bridged_allow_all_users() -> Optional[str]:
-    """``os.environ['GATEWAY_ALLOW_ALL_USERS']`` when it is the bridge's own write, else None."""
+    """``os.environ['GATEWAY_ALLOW_ALL_USERS']`` when it is the bridge's own write, else None. During another
+    thread's load, the grant from before it: that load may still fail and take its own grant back."""
+    grant = current_committed_allow_all()
+    if grant is not None:
+        return grant.value
+    before = pre_load_env()
+    if before is not None:
+        return before[1]
     return os.environ.get("GATEWAY_ALLOW_ALL_USERS") if _BRIDGED_ALLOW_ALL_USERS else None
 
 
@@ -71,8 +85,12 @@ def _set_bridged_allow_all(owned: bool) -> None:
 
 def drop_bridged_env(env: dict) -> dict:
     """Remove the bridge-owned ``GATEWAY_ALLOW_ALL_USERS`` from a child-process env (operator-set stays)."""
-    if bridged_allow_all_users() is not None:
-        env.pop("GATEWAY_ALLOW_ALL_USERS", None)
+    key = canonical_env_key("GATEWAY_ALLOW_ALL_USERS")
+    # Compare against the live committed view (which preserves mid-transaction operator updates
+    # while restoring uncommitted bridge writes) and its paired allow-all ownership grant.
+    parent, grant = committed_process_env_and_grant()
+    if grant.value is not None or env.get(key) != parent.get(key):
+        env.pop(key, None)
     return env
 
 def _quick_commands_ok(value: Any) -> bool:
@@ -450,9 +468,9 @@ def bridge_core_env_settings(yaml_cfg: dict, platforms_data: dict) -> None:
     sets ``GATEWAY_ALLOW_ALL_USERS`` in its own ``.env`` like every other scoped authorization gate.
     """
     global _BRIDGED_ALLOW_ALL_USERS
-    from gateway.platforms._shared import bridge_env_skipped, record_yaml_env_prior, yaml_env_setter
+    from gateway.platforms._shared import bridge_env_skipped, bridges_env, record_yaml_env_prior, yaml_env_setter
 
-    skip_env_bridge = bridge_env_skipped()
+    skip_env_bridge = bridge_env_skipped() or not bridges_env("GATEWAY_ALLOW_ALL_USERS")
     set_env = yaml_env_setter(fallback=True)
     gateway_section = yaml_cfg.get("gateway")
     allow_all = yaml_cfg.get("allow_all_users")
@@ -463,8 +481,10 @@ def bridge_core_env_settings(yaml_cfg: dict, platforms_data: dict) -> None:
     # presence-based readers treat any non-empty value as "auth configured".
     if not skip_env_bridge and (_BRIDGED_ALLOW_ALL_USERS or not os.getenv("GATEWAY_ALLOW_ALL_USERS")):
         record_yaml_env_prior("GATEWAY_ALLOW_ALL_USERS", functools.partial(_set_bridged_allow_all, _BRIDGED_ALLOW_ALL_USERS))
-        _BRIDGED_ALLOW_ALL_USERS = str(allow_all).lower() in {"true", "1", "yes"}
-        if _BRIDGED_ALLOW_ALL_USERS:
+        if str(allow_all).lower() in {"true", "1", "yes"}:
+            # Keep ownership true for the entire lifetime of the exported value,
+            # including concurrent child-env copies during revocation.
+            _BRIDGED_ALLOW_ALL_USERS = True
             os.environ["GATEWAY_ALLOW_ALL_USERS"] = "true"
             # The key was inert before it was bridged, so a forgotten line silently flips the
             # posture to open — name the grant source at startup.
@@ -474,6 +494,7 @@ def bridge_core_env_settings(yaml_cfg: dict, platforms_data: dict) -> None:
             )
         else:
             os.environ.pop("GATEWAY_ALLOW_ALL_USERS", None)
+            _BRIDGED_ALLOW_ALL_USERS = False
     seed_core_bridge_extra(yaml_cfg, platforms_data, set_env)
 
 
@@ -504,42 +525,6 @@ def seed_core_bridge_extra(yaml_cfg: dict, platforms_data: dict, set_env: Callab
         sig_plat = platforms_data.setdefault(Platform.SIGNAL.value, {})
         sig_plat.setdefault("extra", {}).setdefault("require_mention", signal_cfg["require_mention"])
         set_env("SIGNAL_REQUIRE_MENTION", str(signal_cfg["require_mention"]).lower())
-
-
-def read_yaml_layers(home: Path, *, strict_managed: bool = False, local_file: bool = False) -> dict:
-    """User ``config.yaml`` with the managed overlay applied — the YAML the gateway loader sees.
-
-    Raises on a malformed user file (the loader then falls back to env + gateway.json WITHOUT the
-    managed layer). An ABSENT user file is an empty layer, not a reason to skip the administrator's
-    values: a fleet host with no ``config.yaml`` must still honor them. Any pre-activation predicate
-    (``gateway.relay.relay_explicitly_disabled``) reads through here so it cannot disagree with
-    ``load_gateway_config()`` on which files count. *strict_managed* raises instead of silently
-    dropping an unreadable or malformed managed layer. *local_file* reads the file on disk instead of
-    the selected config backend, whose client may lock or refresh credentials in *home*.
-    """
-    from hermes_cli.config_backend import config_exists, local_file_layer, read_config_doc
-
-    config_path = Path(home) / "config.yaml"
-    yaml_cfg: dict = {}
-    if local_file:
-        backend, base = local_file_layer(config_path)
-        if backend.exists(base):
-            yaml_cfg = backend.read_user_doc(base) or {}
-    elif config_exists(config_path):
-        yaml_cfg = read_config_doc(config_path) or {}
-
-    from hermes_cli.config import _expand_env_vars
-
-    # ${VAR} / ${env:VAR} expansion — the same primitive the CLI loader applies, so platform
-    # adapter settings (webhook secret, api_server key, teams credentials) arrive resolved
-    # instead of as literal refs. User layer first: the managed overlay is expanded by
-    # apply_managed_overlay itself and must not be re-resolved (config_effective._effective order).
-    yaml_cfg = _expand_env_vars(yaml_cfg)
-
-    # Managed scope: overlay administrator-pinned values (this loader bypasses
-    # hermes_cli.config.load_config, so managed quick_commands / stt would otherwise be ignored).
-    from hermes_cli import managed_scope
-    return managed_scope.apply_managed_overlay(yaml_cfg, strict=strict_managed)
 
 
 def with_yaml_fallback(home: Path, read: Callable[[], T], fallback: Callable[[], T], *, strict: bool = False) -> T:

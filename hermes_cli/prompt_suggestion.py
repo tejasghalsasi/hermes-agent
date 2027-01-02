@@ -12,8 +12,10 @@ the first Esc hides it until the next turn's. Nothing is ever sent for the user.
 """
 from __future__ import annotations
 
+import logging
 import threading
 from dataclasses import dataclass, replace
+from typing import Literal
 
 FRAMES = frozenset({"message.start", "message.complete", "prompt.suggestion"})
 KEY_HINT = "Tab"
@@ -51,11 +53,24 @@ def dismiss_prompt_suggestion(track: PromptSuggestionTrack) -> PromptSuggestionT
     return track if track.text is None or track.dismissed else replace(track, dismissed=True)
 
 
-def offered_prompt_suggestion(track: PromptSuggestionTrack, *, has_draft: bool, busy: bool = False,
-                              blocked: bool = False) -> str | None:
-    if track.text is None or track.dismissed or not track.turn_done or has_draft or busy or blocked:
+def prompt_suggestion_suffix(suggestion: str, draft: str) -> str | None:
+    """The remaining suffix of ``suggestion`` after ``draft`` (case-insensitive prefix match), or None."""
+    if not draft:
+        return suggestion
+    if "\n" in draft or "\r" in draft or len(draft) >= len(suggestion):
         return None
-    return track.text
+    if suggestion[:len(draft)].casefold() == draft.casefold():
+        return suggestion[len(draft):]
+    return None
+
+
+def offered_prompt_suggestion(track: PromptSuggestionTrack, *, has_draft: bool = False, busy: bool = False,
+                              blocked: bool = False, draft: str | None = None) -> str | None:
+    if track.text is None or track.dismissed or not track.turn_done or busy or blocked:
+        return None
+    if draft is not None:
+        return None if has_draft else prompt_suggestion_suffix(track.text, draft)
+    return None if has_draft else track.text
 
 
 # The loop thread advances a session's track while the UI thread dismisses it: one lock keeps either
@@ -138,20 +153,140 @@ def placeholder(cli, columns: int | None = None) -> str:
     return line + tail
 
 
+def inline_suffix(cli, buffer=None, text: str | None = None) -> str | None:
+    """Remaining suffix for a non-empty matching draft (match-as-you-type), or None."""
+    state = _session_state(cli)
+    if state is None or state.prompt_suggestion.text is None or state.prompt_suggestion.dismissed:
+        return None
+    if text is None:
+        if buffer is None:
+            area = getattr(cli, "_input_area", None)
+            buffer = getattr(area, "buffer", None)
+        text = getattr(buffer, "text", "")
+    if not text:
+        return None
+    return offered_prompt_suggestion(
+        state.prompt_suggestion,
+        draft=text,
+        has_draft=bool(getattr(cli, "_attached_images", None)),
+        busy=_busy(cli),
+        blocked=_blocked(cli),
+    )
+
+
+def inline_suffix_at_end(cli, buffer=None) -> str | None:
+    """Live inline suffix when the caret sits at the end of a non-empty matching draft, else None."""
+    if buffer is None:
+        area = getattr(cli, "_input_area", None)
+        buffer = getattr(area, "buffer", None)
+    if buffer is None:
+        return None
+    text = getattr(buffer, "text", "")
+    if not text or getattr(buffer, "cursor_position", -1) != len(text):
+        return None
+    return inline_suffix(cli, buffer, text)
+
+
+def can_accept(cli, buffer=None) -> bool:
+    """True when Tab / Right can accept either an empty-composer ghost or an inline suffix."""
+    return painted_suggestion(cli, buffer) is not None or inline_suffix_at_end(cli, buffer) is not None
+
+
+class _InlineSuggestion:
+    """Marker mixin so cached prompt_toolkit suggestions from next-prompt never bypass live checks."""
+
+
+def is_inline_cached(suggestion) -> bool:
+    """True when ``suggestion`` is a cached next-prompt inline suggestion on a prompt_toolkit buffer."""
+    return isinstance(suggestion, _InlineSuggestion)
+
+
+def auto_suggest(cli, fallback=None):
+    """prompt_toolkit AutoSuggest offering match-as-you-type suffix before falling back to history."""
+    from prompt_toolkit.auto_suggest import AutoSuggest, Suggestion
+
+    class _TaggedSuggestion(_InlineSuggestion, Suggestion):
+        pass
+
+    class _PromptSuggestionAutoSuggest(AutoSuggest):
+        def get_suggestion(self, buffer, document):
+            text = document.text
+            if text and document.cursor_position == len(text):
+                suffix = inline_suffix(cli, buffer, text)
+                if suffix:
+                    return _TaggedSuggestion(suffix)
+            return fallback.get_suggestion(buffer, document) if fallback is not None else None
+
+    return _PromptSuggestionAutoSuggest()
+
+
+def _send_feedback(cli, action: Literal["accept", "dismiss"], text: str | None, turn_id: str | None) -> None:
+    """Report accept/dismiss to the owning session off the key-handler thread."""
+    if not text:
+        return
+    agent = getattr(cli, "agent", None)
+    if agent is None:
+        return
+    conn = getattr(agent, "connection", None)
+    session_id = getattr(agent, "session_id", None)
+    if conn is not None and callable(getattr(conn, "call", None)) and session_id:
+        def _rpc() -> None:
+            try:
+                conn.call(
+                    "prompt_suggestion.feedback",
+                    session_id=session_id,
+                    action=action,
+                    text=text,
+                    turn_id=turn_id,
+                )
+            except Exception:  # health: allow BLE001 -- best-effort composer feedback
+                logging.getLogger(__name__).debug("prompt suggestion feedback RPC failed", exc_info=True)
+
+        threading.Thread(  # health: allow HX012 -- keep gateway RPC off the CLI key handler
+            target=_rpc, name="prompt-suggestion-feedback", daemon=True
+        ).start()
+        return
+    # Local in-process agent without a gateway connection.
+    def _local() -> None:
+        from agent.prompt_suggestion import note_feedback
+
+        note_feedback(agent, action=action, text=text, turn_id=turn_id)
+
+    threading.Thread(  # health: allow HX012 -- keep habit disk I/O off the CLI key handler
+        target=_local, name="prompt-suggestion-feedback", daemon=True
+    ).start()
+
+
 def accept(cli, buffer) -> bool:
-    """Tab / Right on the empty composer: the painted suggestion becomes the draft, caret at its end."""
-    text = painted_suggestion(cli, buffer)
-    if text is None or buffer.complete_state is not None:
+    """Tab / Right: accept an empty-composer ghost or a live inline suffix at end of draft."""
+    if buffer.complete_state is not None:
         return False
+    text = painted_suggestion(cli, buffer)
+    if text is None:
+        text = inline_suffix_at_end(cli, buffer)
+    if text is None:
+        return False
+    state = _session_state(cli)
+    with _LOCK:
+        offered_text = state.prompt_suggestion.text if state is not None else None
+        turn_id = state.prompt_suggestion.turn_id if state is not None else None
     buffer.insert_text(text)
+    _send_feedback(cli, "accept", offered_text, turn_id)
     return True
 
 
 def dismiss(cli) -> bool:
     """Esc: hide the painted suggestion until the next turn brings one. True when one was hidden."""
     state = _session_state(cli)
-    if state is None or painted_suggestion(cli) is None:
+    if state is None or (painted_suggestion(cli) is None and inline_suffix(cli) is None):
         return False
     with _LOCK:
+        dismissed_text = state.prompt_suggestion.text
+        turn_id = state.prompt_suggestion.turn_id
         state.prompt_suggestion = dismiss_prompt_suggestion(state.prompt_suggestion)
+    area = getattr(cli, "_input_area", None)
+    buf = getattr(area, "buffer", None)
+    if buf is not None and getattr(buf, "suggestion", None) is not None:
+        buf.suggestion = None
+    _send_feedback(cli, "dismiss", dismissed_text, turn_id)
     return True

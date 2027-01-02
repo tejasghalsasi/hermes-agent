@@ -24,9 +24,12 @@ import enum
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Callable, Collection, Mapping, Optional
+from typing import TYPE_CHECKING, Callable, Collection, Mapping, Optional
 
 from hermes_cli import profile_env, profiles_run_elsewhere
+
+if TYPE_CHECKING:
+    from gateway.bridged_env import BridgeGrant
 
 
 class Layer(str, enum.Enum):
@@ -78,7 +81,8 @@ class ProfileSecretSnapshot:
 
 def build_profile_secret_snapshot(hermes_home: Path, *, process_home: Optional[bool] = None,
                                   template_env: Optional[dict[str, str]] = None,
-                                  launch_env: Optional[Mapping[str, str]] = None) -> ProfileSecretSnapshot:
+                                  launch_env: Optional[Mapping[str, str]] = None,
+                                  bridge_grant: Optional[BridgeGrant] = None) -> ProfileSecretSnapshot:
     """*hermes_home*'s secrets, ``PROFILE_SECRET_PRECEDENCE`` applied in order.
 
     *process_home* says whether *hermes_home* is this process's own profile, for a caller that decided it by
@@ -88,7 +92,7 @@ def build_profile_secret_snapshot(hermes_home: Path, *, process_home: Optional[b
     keeps the live env's value. *launch_env* is ``Layer.LAUNCH_ENV`` as given (process-global names already
     dropped); only ``launch_secret_scope`` passes it."""
     home = Path(hermes_home)
-    layers = _layers(home, process_home=process_home, launch_env=launch_env)
+    layers = _layers(home, process_home=process_home, launch_env=launch_env, bridge_grant=bridge_grant)
     return _walk(home, layers, process_home=process_home, template_env=template_env)
 
 
@@ -112,13 +116,14 @@ def _walk(home: Path, layers: Mapping[Layer, Mapping[str, str]], *, process_home
     return ProfileSecretSnapshot(home, values, provenance)
 
 
-def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
+def current_profile_secret_snapshot(*, read: Optional[tuple[Path, Mapping[str, str]]] = None) -> ProfileSecretSnapshot:
     """The snapshot of the profile this code runs for: the active secret scope's home, else ``get_hermes_home()``.
     Empty in a frozen-policy worker, whose installed scope is its only source. Under multiplexing with no scope
     bound, only that home's own ``.env`` as written, as the readers read it before: no profile is named, so no
     source or managed value is lent. A home not the process's own sets no process-global name (the process's, as
     ``get_secret`` reads it); the process's own takes the managed ``.env``'s too, launch-only keys still dropped,
-    as the load applies them over the user's. Built on every call, from the files as they are."""
+    as the load applies them over the user's. Built on every call, from the files as they are; *read* is a
+    ``.env`` path and what ``load_env_file`` returned for it just now, used instead of reading that file again."""
     from agent.safe_worker_policy import worker_config_snapshot
     from agent.secret_scope import current_secret_scope, current_secret_scope_home, is_multiplex_active
     from hermes_constants import get_hermes_home
@@ -127,11 +132,17 @@ def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
     if worker_config_snapshot() is not None:
         return ProfileSecretSnapshot(home, {}, {})
     if is_multiplex_active() and current_secret_scope() is None:
-        own = profile_env.load_env_file(home / ".env")
+        own = _own_dotenv(home, read)
         return ProfileSecretSnapshot(home, own, dict.fromkeys(own, Layer.PROFILE_DOTENV))
     owned = _owns(home, None)
-    layers = _layers(home, process_home=owned, launch_env=None, process_globals=_DOTENV_LAYERS if owned else ())
+    layers = _layers(home, process_home=owned, launch_env=None, process_globals=_DOTENV_LAYERS if owned else (),
+                     read=read)
     return _walk(home, layers, process_home=owned, template_env=None)
+
+
+def _own_dotenv(home: Path, read: Optional[tuple[Path, Mapping[str, str]]]) -> Mapping[str, str]:
+    path = home / ".env"
+    return read[1] if read is not None and read[0] == path else profile_env.load_env_file(path)
 
 
 def prefer_profile_value(name: str, values: Mapping[str, str],
@@ -148,7 +159,9 @@ def prefer_profile_value(name: str, values: Mapping[str, str],
 
 
 def _layers(home: Path, *, process_home: Optional[bool], launch_env: Optional[Mapping[str, str]],
-            process_globals: Collection[Layer] = (Layer.PROFILE_DOTENV,)) -> dict[Layer, dict[str, str]]:
+            bridge_grant: Optional[BridgeGrant] = None,
+            process_globals: Collection[Layer] = (Layer.PROFILE_DOTENV,),
+            read: Optional[tuple[Path, Mapping[str, str]]] = None) -> dict[Layer, dict[str, str]]:
     """Each layer's values as read, dotenv templates still raw: the walk decides which value wins first. A dotenv
     layer keeps its process-global names only if in *process_globals*: a scope's ``.env`` (whatever the file
     says), the readers' both files for the process's own home (as the load applies them) and neither for another."""
@@ -163,7 +176,7 @@ def _layers(home: Path, *, process_home: Optional[bool], launch_env: Optional[Ma
         return {k: v for k, v in values.items()
                 if not is_launch_only_env_key(k) and (keep_global or not profile_env.is_global_env(k))}
 
-    dotenv = dotenv_layer(Layer.PROFILE_DOTENV, profile_env.load_env_file(home / ".env"))
+    dotenv = dotenv_layer(Layer.PROFILE_DOTENV, _own_dotenv(home, read))
     managed = dotenv_layer(Layer.MANAGED_DOTENV, load_managed_env())
     try:
         from hermes_cli.env_loader import get_secret_source_record
@@ -173,7 +186,7 @@ def _layers(home: Path, *, process_home: Optional[bool], launch_env: Optional[Ma
     sources = {k: v for k, v in sources.items() if not profile_env.is_global_env(k)}
     if profiles_run_elsewhere.home_runs_elsewhere(home):  # that backend's, as its .env is
         sources = {}
-    bridged = bridged_allow_all_users()
+    bridged = bridged_allow_all_users() if bridge_grant is None else bridge_grant.value
     # A secondary never inherits the process's own profile's grant (#80099 class).
     owned_grant = bridged is not None and _owns(home, process_home)
     return {

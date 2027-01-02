@@ -17,12 +17,15 @@ from __future__ import annotations
 import contextvars
 import copy
 import logging
+import os
 import threading
 import time
 import uuid
 import weakref
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional
+
+from agent.turn_surface_tools import request_tools
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +38,9 @@ PLUGIN_SIDE_QUESTION_TASK = "plugin_side_question"
 _CLIENT_TOOL_TYPES = frozenset({"function", "custom"})
 # OpenRouter request plugins that only pick the model; anything else (``web``, ...) executes.
 _ROUTING_ONLY_OPENROUTER_PLUGINS = frozenset({"pareto-router"})
+
+# How often a request with a ``cancel_event`` checks whether it already finished.
+_CANCEL_POLL_SECONDS = 0.5
 
 
 @dataclass(frozen=True)
@@ -68,7 +74,7 @@ def capture_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str) -> Si
         messages=copy.deepcopy(messages),
         system_prompt=agent._cached_system_prompt,
         system_prompt_static=getattr(agent, "_cached_system_prompt_static", None),
-        tools=copy.deepcopy(agent.tools or []),
+        tools=copy.deepcopy(request_tools(agent, agent.tools) or []),
         session_id=agent.session_id,
         turn_id=turn_id,
         runtime=runtime_key(agent),
@@ -85,12 +91,23 @@ class _Audit:
     usage: dict[str, Any] = field(default_factory=dict)
 
 
+def _process_runs_own_tools(provider: str) -> bool:
+    """Whether an external-process provider's CLI may execute tools itself. A user's argv override replaces the
+    whole argv, and with it whatever turned the CLI's tools off, so the profile's word no longer holds."""
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(provider)
+    args_env_var = getattr(profile, "process_args_env_var", "")
+    return getattr(profile, "process_runs_own_tools", True) or bool(args_env_var and os.getenv(args_env_var, "").strip())
+
+
 def _agent_provider_refusal(agent: Any) -> Optional[str]:
     """Why ``agent``'s runtime cannot serve a text-only side request, or None.
 
     MoA fans out to advisor models; an agent-as-provider (ACP CLI shim, external-process
     provider, codex app-server, a client declaring ``SUPPORTS_HERMES_TOOL_CALLS = False``)
-    runs its own tools on the remote side, which no client-side drop can stop."""
+    runs its own tools on the remote side, which no client-side drop can stop. An external
+    process whose profile declares ``process_runs_own_tools = False`` has none to run."""
     from agent.background_review import _parent_can_emit_tool_calls
     from hermes_cli.runtime_provider_backends import _is_external_process_provider
 
@@ -99,7 +116,7 @@ def _agent_provider_refusal(agent: Any) -> Optional[str]:
     if (
         str(agent.base_url or "").lower().startswith(("acp://", "acp+tcp://"))
         or agent.api_mode == "codex_app_server"
-        or _is_external_process_provider(agent.provider)
+        or (_is_external_process_provider(agent.provider) and _process_runs_own_tools(agent.provider))
         or not _parent_can_emit_tool_calls(agent)
     ):
         return "agent_provider"
@@ -126,6 +143,7 @@ def has_server_side_tools(api_kwargs: dict[str, Any]) -> bool:
 
 def _build_fork(parent: Any, capture: SideQuestionCapture) -> Any:
     """A never-routed cache-parity fork pinned to the captured request inputs."""
+    from agent.anthropic_thinking_replay import inherit_rejected_thinking
     from agent.background_review import build_cache_parity_fork
 
     # task_cfg={} = never route: the side question must hit the parent's warm cache.
@@ -139,6 +157,7 @@ def _build_fork(parent: Any, capture: SideQuestionCapture) -> Any:
     fork.tools = capture.tools
     fork.valid_tool_names = {tool["function"]["name"] for tool in capture.tools}
     fork.session_id = capture.session_id
+    inherit_rejected_thinking(fork, parent)
     return fork
 
 
@@ -188,6 +207,7 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit,
     refusal / a cancelled call."""
     from agent import relay_llm
     from agent.auxiliary_hooks import finish_aux_call_hooks, start_aux_call_hooks
+    from agent.prompt_cache_clock import sent_write_tier
     from agent.side_question import trim_snapshot_for_fork
     from agent.turn_api_call import perform_api_call
     from agent.turn_api_request import build_request_payload
@@ -250,9 +270,10 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit,
                 api_duration=time.time() - api_start_time, compression_attempts=0, max_compression_attempts=0,
             )
             assistant_message = normalize_response_for_agent(fork, response)
+            _override_incomplete_or_refusal_finish(response, assistant_message)
             # The reply is in the transport's native shape: observers get the normalized view.
             normalized = (assistant_message, assistant_message.finish_reason,
-                          fork._usage_summary_for_api_request_hook(response))
+                          fork._usage_summary_for_api_request_hook(response, write_tier=sent_write_tier(fork)))
     except BaseException as exc:
         finish_aux_call_hooks(hooks, error=exc)
         relay_llm.complete_logical_call(api_request_id, outcome="failed")
@@ -265,6 +286,44 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit,
     relay_llm.complete_logical_call(api_request_id, outcome="success")
     finish_aux_call_hooks(hooks, response, normalized=normalized)
     return assistant_message
+
+
+def _override_incomplete_or_refusal_finish(response: Any, assistant_message: Any) -> None:
+    """Ensure Responses ``status="incomplete"``, Responses ``refusal`` parts, and Chat ``message.refusal``
+    never present ``finish_reason == "stop"`` to ``accept`` callbacks."""
+    if assistant_message.finish_reason != "stop":
+        return
+    if (isinstance(assistant_message.provider_data, dict)
+            and assistant_message.provider_data.get("refusal")):
+        assistant_message.finish_reason = "refusal"
+        return
+    try:
+        status = response["status"] if isinstance(response, dict) else response.status
+    except (AttributeError, KeyError, TypeError):
+        status = None
+    if status == "incomplete":
+        assistant_message.finish_reason = "incomplete"
+        return
+    try:
+        output = response["output"] if isinstance(response, dict) else response.output
+    except (AttributeError, KeyError, TypeError):
+        output = None
+    if isinstance(output, list):
+        for item in output:
+            try:
+                parts = item["content"] if isinstance(item, dict) else item.content
+            except (AttributeError, KeyError, TypeError):
+                parts = None
+            if not isinstance(parts, list):
+                continue
+            for part in parts:
+                try:
+                    ptype = part["type"] if isinstance(part, dict) else part.type
+                except (AttributeError, KeyError, TypeError):
+                    ptype = None
+                if ptype == "refusal":
+                    assistant_message.finish_reason = "refusal"
+                    return
 
 
 def _answer_text(fork: Any, assistant_message: Any) -> Optional[str]:
@@ -290,7 +349,8 @@ def _log_audit(audit: _Audit) -> None:
 def ask_text_only(
     capture: SideQuestionCapture, prompt: str, *, plugin_id: str = "", timeout: float = 15.0,
     task: str = PLUGIN_SIDE_QUESTION_TASK, reasoning_effort: Optional[str] = None,
-    skip_cache_write: bool = False,
+    skip_cache_write: bool = False, stop_with_parent: bool = False,
+    cancel_event: Optional[threading.Event] = None, accept: Optional[Callable[[Any, str], bool]] = None,
 ) -> Optional[str]:
     """Ask the session's own agent ``prompt`` after the captured turn; its text answer or None.
     ``task`` names the request in the auxiliary hooks, the audit line and the session's usage
@@ -301,8 +361,13 @@ def ask_text_only(
     max_tokens, tool_choice) are the parent's verbatim: changing any of them changes the cache
     key, and an inherited thinking budget 400s against a smaller max_tokens. ``reasoning_effort``
     asks for a lower effort only where that leaves the cached prefix intact
-    (:func:`_append_effort_update`); elsewhere the request keeps the turn's."""
+    (:func:`_append_effort_update`); elsewhere the request keeps the turn's. ``stop_with_parent``: the
+    parent's turn waits for this answer, so a Stop there ends the request too. ``cancel_event`` ends it when
+    set. ``accept(reply, text)`` judges the normalized reply (its ``finish_reason``, ``tool_calls``) before
+    only the text is left; False answers None."""
     from agent.background_review import release_cache_parity_fork
+    from agent.memory_provider import spawn_context_thread
+    from agent.plugin_session_fork import _track_child
     from agent.turn_facade import bind_detached_fork_origin
 
     audit = _Audit(plugin_id, task)
@@ -315,6 +380,14 @@ def ask_text_only(
     fork = None
     built: list = []  # the fork once built, for the timer
     timed_out = threading.Event()
+    finished = threading.Event()
+
+    def _on_cancel(cancelled: threading.Event) -> None:
+        while not finished.is_set():
+            if cancelled.wait(_CANCEL_POLL_SECONDS):
+                for target in built:
+                    target.interrupt(None, tool_reason="side question cancelled")
+                return
 
     def _on_timeout() -> None:
         timed_out.set()
@@ -332,9 +405,19 @@ def ask_text_only(
     try:
         fork = _build_fork(parent, capture)
         built.append(fork)
+        if stop_with_parent:
+            _track_child(parent, fork, register=True)
+            if getattr(parent, "_interrupt_requested", False) is True:  # stopped while the fork was built
+                audit.outcome = "stopped"
+                return None
         if timed_out.is_set():
             audit.outcome = "timeout"
             return None
+        if cancel_event is not None:
+            if cancel_event.is_set():  # cancelled while the fork was built
+                audit.outcome = "cancelled"
+                return None
+            spawn_context_thread(_on_cancel, name="side-question-cancel", args=(cancel_event,)).start()
         if runtime_key(parent) != capture.runtime:
             audit.outcome = "refused:runtime_changed"
             return None
@@ -344,6 +427,9 @@ def ask_text_only(
         if assistant_message is None:
             return None
         answer = _answer_text(fork, assistant_message)
+        if answer and accept is not None and not accept(assistant_message, answer):
+            audit.outcome = "rejected"
+            return None
         audit.outcome = "ok" if answer else "empty"
         return answer
     except Exception:
@@ -353,7 +439,10 @@ def ask_text_only(
         return None
     finally:
         timer.cancel()
+        finished.set()
         if fork is not None:
+            if stop_with_parent:
+                _track_child(parent, fork, register=False)
             # Billed to the session the token was issued for: the parent's id may have rotated
             # (``/compress``, a session reset) since the turn ended.
             audit.usage = release_cache_parity_fork(

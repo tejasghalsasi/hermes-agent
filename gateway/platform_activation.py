@@ -12,7 +12,7 @@ configuring that platform, so they materialize only names with *activation evide
   ``wecom_callback`` (registered by the ``wecom`` plugin);
 * an env var (process env, the profile ``.env``, or the active secret scope) under the platform's
   prefix (``TELEGRAM_*``, ``GOOGLE_CHAT_*``) or named in its manifest ``requires_env``
-  (``TWILIO_*`` for sms);
+  (``TWILIO_*`` for the sms plugin);
 * a credential-pool record for it in the profile ``auth.json`` (Photon stores project creds there).
 
 The rule over-approximates on purpose: a false positive costs one import, a false negative would
@@ -45,7 +45,10 @@ def _yaml_block_names(yaml_cfg: Any) -> set[str]:
 
 
 def _env_names(home: Optional[Path]) -> set[str]:
-    names = {k for k, v in os.environ.items() if str(v).strip()}
+    from gateway.bridged_env import current_committed_env
+
+    source_env = current_committed_env()
+    names = {k for k, v in (os.environ if source_env is None else source_env).items() if str(v).strip()}
     try:
         from agent.secret_scope import current_secret_scope  # health: allow PLC0415 -- importing agent preloads jiter; this module imports without it
         scope = current_secret_scope()

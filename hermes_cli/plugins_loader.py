@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextvars
 import hashlib
 import importlib
+import importlib.machinery
 import importlib.metadata
 import importlib.util
 import logging
@@ -18,12 +19,15 @@ import sys
 import threading
 import types
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Union
 
+from home_retirement import per_home
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 from registration_lifecycle import replacement_coordinator
+from hermes_cli.plugin_sdk import LegacyNotices, legacy_entry, registration
 from hermes_cli.plugins_discovery import ENTRY_POINTS_GROUP, _select_entry_point_group
 from hermes_cli.plugins_manifest import PluginManifest, manifest_key, portable_mcp_server_name, validate_config_schema
 from hermes_cli.plugins_state import _plugin_settings_entry
@@ -49,8 +53,65 @@ _ABANDONED_LOADERS: list[threading.Thread] = []
 _ABANDONED_LOADERS_LOCK = threading.Lock()
 # Guards creating a manager's plugin host, so concurrent first callers share one host process.
 _PLUGIN_HOST_CREATE_LOCK = threading.Lock()
-# PluginContexts of the outermost deadline-bounded load; set only inside its worker.
-_IN_PLUGIN_LOAD: contextvars.ContextVar[Optional[list[PluginContext]]] = contextvars.ContextVar(
+
+
+# Lock ownership follows the thread, even after retirement removes a manager
+# from the cache. A copied context must never inherit the parent's locks.
+_discovery = threading.local()
+
+
+class DiscoveryLock:
+    """Reentrant manager lock tracking discovery across nested managers on this thread."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if not self._lock.acquire(blocking, timeout):
+            return False
+        _discovery.depth = getattr(_discovery, "depth", 0) + 1
+        return True
+
+    def release(self) -> None:
+        self._lock.release()
+        _discovery.depth -= 1
+
+    def _is_owned(self) -> bool:
+        """Per-manager ownership differs from the thread's aggregate discovery depth."""
+        return self._lock._is_owned()  # ty: ignore[missing-attribute] -- RLock ownership probe
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        self.release()
+
+
+@dataclass
+class _PluginLoadScope:
+    """Copied contexts share the deadline only for the lifetime of the outer load."""
+
+    contexts: list[PluginContext]
+    active: bool = True
+    # The loading thread is still in join(). It stops waiting at the deadline, while an abandoned worker stays active.
+    waiting: bool = True
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def join_load(self, ctx: PluginContext) -> bool:
+        """Put a nested load under this deadline; False once nobody enforces it any more."""
+        with self.lock:
+            if self.waiting:
+                self.contexts.append(ctx)
+            return self.waiting
+
+    def stop_waiting(self) -> tuple[PluginContext, ...]:
+        """End the join; returns the loads it covered, which no nested load can join afterwards."""
+        with self.lock:
+            self.waiting = False
+            return tuple(self.contexts)
+
+
+_IN_PLUGIN_LOAD: contextvars.ContextVar[Optional[_PluginLoadScope]] = contextvars.ContextVar(
     "hermes_plugin_load_scope", default=None,
 )
 
@@ -59,9 +120,39 @@ class PluginLoadTimeout(Exception):
     """Raised on the loading thread when a plugin's import + ``register()`` overran its deadline."""
 
 
+def _active_load() -> Optional[_PluginLoadScope]:
+    scope = _IN_PLUGIN_LOAD.get()
+    return scope if scope is not None and scope.active else None
+
+
 def in_plugin_load_worker() -> bool:
-    """True on a deadline worker thread; re-entrant discovery from there must not block on its own parent."""
-    return _IN_PLUGIN_LOAD.get() is not None
+    """True on a deadline worker thread; re-entrant discovery from there must not block on its own parent.
+
+    Still true after the deadline: an abandoned worker can be inside an import that runs discovery, and waiting
+    for the sweep there would hold that module's import lock against the plugins the sweep loads next."""
+    return _active_load() is not None
+
+
+def plugin_load_awaited() -> bool:
+    """True in a load whose parent is still in join(), so a wait for anything the parent holds cannot end."""
+    scope = _active_load()
+    return scope is not None and scope.waiting
+
+
+def in_plugin_discovery() -> bool:
+    """Discovery owners and workers joined by those owners cannot wait for a YAML writer."""
+    # By thread as well: a plugin host builds its base context from an empty one, which hides _IN_PLUGIN_LOAD.
+    load = getattr(_discovery, "load", None)
+    if getattr(_discovery, "depth", 0) > 0 or (load is not None and load.active):
+        return True
+    # Another thread running in a copied context is an ordinary reader once nobody waits for the load.
+    return plugin_load_awaited()
+
+
+def plugin_load_parent_holds(lock: object) -> bool:
+    """Nested loads run inline, so only the outer worker's parent is waiting in join()."""
+    scope = _active_load()
+    return scope is not None and scope.waiting and scope.contexts[0]._manager._discovery_lock is lock
 
 
 def _resolve_plugin_load_timeout() -> float:
@@ -111,14 +202,14 @@ def run_with_load_deadline(plugin_key: str, ctx: PluginContext, fn: Callable[[],
     and :class:`PluginLoadTimeout` is raised on the calling thread so the usual failure path records the
     reason and disposes whatever was registered before the hang.
     """
-    # Re-entrant load on our own deadline worker: run inline; the outer deadline covers it.
-    outer_scope = _IN_PLUGIN_LOAD.get()
-    if outer_scope is not None:
-        outer_scope.append(ctx)
+    # Re-entrant load on our own deadline worker: run inline; the outer deadline covers it. After that deadline
+    # nobody is waiting, so the load gets its own: inline it could hold the discovery lock without a limit.
+    outer_scope = _active_load()
+    if outer_scope is not None and outer_scope.join_load(ctx):
         try:
             return fn()
         finally:
-            outer_scope.remove(ctx)
+            outer_scope.contexts.remove(ctx)
     timeout = _resolve_plugin_load_timeout()
     if timeout <= 0:
         return fn()
@@ -126,24 +217,30 @@ def run_with_load_deadline(plugin_key: str, ctx: PluginContext, fn: Callable[[],
     outcome: list[Any] = []
     failure: list[BaseException] = []
 
-    scope = [ctx]
+    scope = _PluginLoadScope([ctx])
 
     def _worker() -> None:
+        _discovery.load = scope
         token = _IN_PLUGIN_LOAD.set(scope)
         try:
             outcome.append(fn())
         except BaseException as exc:  # re-raised on the loading thread, KeyboardInterrupt included
             failure.append(exc)
         finally:
+            # reset() alone cannot invalidate a context copied by register() for later use.
+            scope.active = False
             _IN_PLUGIN_LOAD.reset(token)
 
     worker = threading.Thread(
         target=contextvars.copy_context().run, args=(_worker,), name=f"{_LOADER_THREAD_PREFIX}{plugin_key}", daemon=True,
     )
-    worker.start()
-    worker.join(timeout)
+    try:
+        worker.start()
+        worker.join(timeout)
+    finally:  # KeyboardInterrupt ends the wait too
+        covered = scope.stop_waiting()
     if worker.is_alive():
-        for loaded_ctx in scope:
+        for loaded_ctx in covered:
             loaded_ctx._abandon_load()
         with _ABANDONED_LOADERS_LOCK:
             _ABANDONED_LOADERS.append(worker)
@@ -168,6 +265,123 @@ def _evict_modules(module_name: str) -> None:
     for name in list(sys.modules):  # snapshot first — never iterate the live mapping
         if name == module_name or name.startswith(prefix):
             sys.modules.pop(name, None)
+    from tools.registry import forget_checks_of
+    forget_checks_of(module_name)
+
+
+def _home_module_suffix(scope_key: str) -> str:
+    return f"__home_{hashlib.sha256(scope_key.encode('utf-8')).hexdigest()[:12]}"
+
+
+def evict_home_modules(scope_key: str) -> None:
+    """Drop every plugin package a home imported, whichever loader step kept it, and the bare names it had claimed."""
+    suffix = _home_module_suffix(scope_key)
+    with _MODULE_NAMESPACE_LOCK:
+        bare = {name for name, scope in _BARE_MODULE_SCOPE.items() if scope == scope_key}
+        for name in list(sys.modules):  # snapshot, as in _evict_modules
+            package = ".".join(name.split(".", 2)[:2])
+            if package in bare or (package.startswith(f"{_NS_PARENT}.") and package.endswith(suffix)):
+                sys.modules.pop(name, None)
+        for name in bare:
+            del _BARE_MODULE_SCOPE[name]
+
+
+# Source path -> (digest of the source, its code). Every profile imports its own copy of each bundled plugin's
+# modules, so without this one process compiles the same unchanged files once per profile. Only the immutable
+# code object is shared: each profile still executes it into its own module. Keyed by content, never by mtime.
+_COMPILED: dict[str, tuple[bytes, types.CodeType]] = per_home({})
+per_home(sys.path_importer_cache)  # one finder per plugin directory under the home
+
+
+class _PackageSource(importlib.machinery.SourceFileLoader):
+    """A completed SDK import belongs to one source tree and profile namespace."""
+
+    revision: str | None = None
+
+    def get_code(self, fullname: str) -> types.CodeType:
+        # Equal-size releases installed within a second share a timestamp-based pyc.
+        path = self.get_filename(fullname)
+        source = self.get_data(path)
+        digest = hashlib.sha256(source).digest()
+        held = _COMPILED.get(path)
+        if held is None or held[0] != digest:
+            held = _COMPILED[path] = (digest, self.source_to_code(source, path))
+        return held[1]
+
+
+class _PackageFinder(importlib.machinery.FileFinder):
+    """Finds a plugin's submodules, at any depth, with the loader that ignores timestamp-based bytecode."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(
+            path,
+            (importlib.machinery.ExtensionFileLoader, importlib.machinery.EXTENSION_SUFFIXES),
+            (_PackageSource, importlib.machinery.SOURCE_SUFFIXES),
+            (importlib.machinery.SourcelessFileLoader, importlib.machinery.BYTECODE_SUFFIXES),
+        )
+
+    @classmethod
+    def install(cls, path: str) -> None:
+        """Serve imports from *path*; a new finder also forgets the previous release's directory listing."""
+        sys.path_importer_cache[path] = cls(path)
+
+    def find_spec(self, fullname: str, target: types.ModuleType | None = None) -> importlib.machinery.ModuleSpec | None:
+        spec = super().find_spec(fullname, target)
+        for path in (spec.submodule_search_locations or ()) if spec is not None else ():
+            self.install(path)
+        return spec
+
+
+def release_package(module_name: str) -> None:
+    """Keep declarative packages importable between activations, including lazy relative imports."""
+    package = sys.modules.get(module_name)
+    if package is None or not isinstance(package.__loader__, _PackageSource) or package.__loader__.revision is None:
+        _evict_modules(module_name)
+
+
+def load_package(plugin_dir: Path, module_name: str) -> types.ModuleType:
+    """Import one directory package. Registration and setup still run on every activation."""
+    from hermes_cli.plugin_sdk import _declaration
+
+    init_file = plugin_dir / "__init__.py"
+    if not init_file.is_file():
+        raise FileNotFoundError(f"No __init__.py in {plugin_dir}")
+    previous = sys.modules.get(module_name)
+    if previous is not None and isinstance(previous.__loader__, _PackageSource):
+        source = previous.__loader__
+        if source.revision is not None and source.path == str(init_file):
+            from providers.plugin_reload import tree_fingerprint
+
+            if source.revision == tree_fingerprint(plugin_dir):
+                return previous
+    _evict_modules(module_name)
+    parts = module_name.split(".")[:-1]
+    for i in range(1, len(parts) + 1):
+        parent = ".".join(parts[:i])
+        if parent not in sys.modules:
+            ns = types.ModuleType(parent)
+            ns.__path__ = []
+            ns.__package__ = parent
+            sys.modules[parent] = ns
+    loader = _PackageSource(module_name, str(init_file))
+    spec = importlib.util.spec_from_file_location(
+        module_name, init_file, loader=loader, submodule_search_locations=[str(plugin_dir)])
+    if spec is None:
+        raise ImportError(f"Cannot create module spec for {init_file}")
+    module = importlib.util.module_from_spec(spec)
+    _PackageFinder.install(str(plugin_dir))
+    sys.modules[module_name] = module
+    try:
+        loader.exec_module(module)
+        if _declaration(module) is not None:
+            from providers.plugin_reload import tree_fingerprint
+
+            loader.revision = tree_fingerprint(plugin_dir)
+    except BaseException:
+        if sys.modules.get(module_name) is module:
+            _evict_modules(module_name)
+        raise
+    return module
 
 
 def _serialized_replacement(method):
@@ -202,6 +416,19 @@ def _load_error_text(exc: BaseException) -> str:
     if isinstance(exc, SystemExit):
         return f"SystemExit({exc.code!r}) raised during import/register()"
     return str(exc) or type(exc).__name__  # an empty message still names what failed
+
+
+_MODULE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}(\.[A-Za-z_][A-Za-z0-9_]{0,63}){0,7}", re.ASCII)
+
+
+def missing_module_name(exc: BaseException) -> str:
+    """The package Python itself reported missing, or "". ``error`` is a plugin's own words and may hold a path or a
+    credential; this is the one part a client may be shown, so only the interpreter's exact sentence about a dotted
+    module name counts, never one a plugin worded itself."""
+    name = exc.name if isinstance(exc, ModuleNotFoundError) else None
+    if not isinstance(name, str) or not _MODULE_NAME.fullmatch(name) or name.split(".")[0] in ("hermes_plugins", "hermes_cli"):
+        return ""
+    return name if str(exc).startswith(f"No module named {name!r}") else ""
 
 
 def _dist_name(req: str) -> str:
@@ -378,6 +605,7 @@ def adopt_published_for(plugin_dir: Path) -> None:
 
 
 class PluginLoaderMixin:
+    legacy_notices: LegacyNotices
     _plugins_reloaded_listeners: list[Callable]
 
     def on_plugin_loaded(self, callback: Callable[[list[dict[str, Any]]], Any]) -> Callable[[], None]:
@@ -440,8 +668,8 @@ class PluginLoaderMixin:
         return _unsubscribe
 
     def _notify_plugins_reloaded(self, reloaded_keys: list[str]) -> None:
-        """Fire every :meth:`on_plugins_reloaded` listener for previously-loaded plugins whose
-        module was replaced or removed; one raising listener never starves the rest."""
+        """Fire every :meth:`on_plugins_reloaded` listener for previously-loaded plugins that
+        were activated again or removed; one raising listener never starves the rest."""
         if not self._plugins_reloaded_listeners or not reloaded_keys:
             return
         for callback in list(self._plugins_reloaded_listeners):
@@ -522,6 +750,7 @@ class PluginLoaderMixin:
                         return
                     self._load_plugin_scoped(_manifest)
 
+            _loader.runs_under = self._discovery_lock  # ty: ignore[missing-attribute] -- the PluginManager host owns it
             previous = platform_registry.snapshot_registration(platform_name, scope=scope)
             platform_registry.register_deferred(platform_name, _loader, scope=scope)
             # Lets the gateway config pass recognise an env-only setup (sms: TWILIO_*) without
@@ -743,7 +972,7 @@ class PluginLoaderMixin:
                 module = sys.modules.get(getattr(register_fn, "__module__", ""))
             loaded.module = module
             if register_fn is None:
-                register_fn = getattr(module, "register", None)
+                register_fn = registration(module)
             if register_fn is None:
                 loaded.error = "no register() function"
                 logger.warning("Plugin '%s' has no register() function", manifest.name)
@@ -752,6 +981,8 @@ class PluginLoaderMixin:
                 warn_if_override(manifest)  # skipped, not failed: the remedy line still names the copy
                 return False
             register_fn(ctx)
+            if legacy_entry(module):
+                self.legacy_notices.report(plugin_key, manifest.source)
             return True
 
         try:
@@ -772,6 +1003,7 @@ class PluginLoaderMixin:
             self._forget_registrations(owned)
             loaded.error = _load_error_text(exc)
             loaded.load_failed = True
+            loaded.missing_module = missing_module_name(exc)
             # register() may have subscribed before raising; a failed plugin must leave no callable reachable
             # from later event dispatch.
             self._remove_plugin_subscriptions(plugin_key)
@@ -938,8 +1170,7 @@ class PluginLoaderMixin:
         with _MODULE_NAMESPACE_LOCK:
             if _BARE_MODULE_SCOPE.setdefault(bare_name, self.scope_key) == self.scope_key:
                 return bare_name
-            digest = hashlib.sha256(self.scope_key.encode("utf-8")).hexdigest()[:12]
-            return f"{bare_name}__home_{digest}"
+            return f"{bare_name}{_home_module_suffix(self.scope_key)}"
 
     def _policy_module_name(self, manifest: PluginManifest) -> str:
         """Return the module prefix whose callbacks inherit plugin policy."""
@@ -954,37 +1185,9 @@ class PluginLoaderMixin:
     ) -> types.ModuleType:
         """Import a directory plugin as ``hermes_plugins.<slug>`` (slug from ``manifest.key`` so
         ``image_gen/openai`` cannot collide with ``tts/openai``)."""
-        plugin_dir = Path(manifest.path)  # type: ignore[arg-type]
-        init_file = plugin_dir / "__init__.py"
-        if not init_file.exists():
-            raise FileNotFoundError(f"No __init__.py in {plugin_dir}")
-        if _NS_PARENT not in sys.modules:
-            ns_pkg = types.ModuleType(_NS_PARENT)
-            ns_pkg.__path__ = []  # type: ignore[attr-defined]
-            ns_pkg.__package__ = _NS_PARENT
-            sys.modules[_NS_PARENT] = ns_pkg
-        module_name = module_name or self._directory_module_name(manifest)
-        # Evict stale entries for this slug (same slug cached from another Hermes home, or an earlier force
-        # reload). Replacing only sys.modules[module_name] is not enough: the plugin's relative imports are
-        # cached as "module_name.sub" and resolve from sys.modules first, so a stale submodule would keep
-        # serving the previous load's code/state.
-        _evict_modules(module_name)
-        spec = importlib.util.spec_from_file_location(
-            module_name, init_file, submodule_search_locations=[str(plugin_dir)])
-        if spec is None or spec.loader is None:
-            raise ImportError(f"Cannot create module spec for {init_file}")
-        module = importlib.util.module_from_spec(spec)
-        module.__package__ = module_name
-        module.__path__ = [str(plugin_dir)]  # type: ignore[attr-defined]
-        sys.modules[module_name] = module
-        try:
-            spec.loader.exec_module(module)
-        except BaseException:
-            # Don't leave a half-initialized module (or its partially imported relative submodules) cached — a
-            # retry or a same-slug plugin in another profile would inherit broken state.
-            _evict_modules(module_name)
-            raise
-        return module
+        if manifest.path is None:
+            raise ValueError("A directory plugin requires a path")
+        return load_package(Path(manifest.path), module_name or self._directory_module_name(manifest))
 
     def _load_entrypoint_module(self, manifest: PluginManifest) -> types.ModuleType | Callable[..., Any]:
         """Load a pip-installed plugin via its entry-point reference: the module for a bare ``module`` target,

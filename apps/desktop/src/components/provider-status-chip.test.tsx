@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
-import { accountResetMs } from '@/lib/provider-limit'
+import { accountResetMs, formatReset } from '@/lib/provider-limit'
 
 import { ProviderStatusChip } from './provider-status-chip'
 
@@ -128,6 +128,16 @@ it('an open picker drops a past reading the moment its window resets and keeps i
   expect(screen.getByText('8% left as of 5 min. ago')).toBeTruthy()
 })
 
+it('shows a single login with plenty left, without warning that it is close to its limit', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(NOW)
+  render(view({ ...provider([]), usage: { windows: [{ label: 'Weekly', used_percent: 8, resets_at: null }] } }))
+  fireEvent.pointerMove(screen.getByText('92% left'), { pointerType: 'mouse' })
+  const tip = await screen.findByRole('tooltip')
+
+  expect(tip.textContent).toContain('Weekly: 92% left')
+  expect(tip.textContent).not.toContain('close to its usage limit')
+})
+
 it('drops a live window at reset without a new catalog or an unrelated render', () => {
   vi.useFakeTimers({ now: NOW, toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   const { container } = render(
@@ -168,4 +178,31 @@ it('keeps one wake pending through a monthly reset beyond the browser timeout ca
   act(() => void vi.advanceTimersByTime(100))
   expect(container.textContent).toBe('')
   expect(vi.getTimerCount()).toBe(0)
+})
+
+it('lists every account with its usage and reset when the whole pool is out, until the first one resets', () => {
+  vi.useFakeTimers({ now: NOW, toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  const accounts = Array.from({ length: 4 }, (_, i) => ({
+    ...account(i, true),
+    windows: [
+      { label: 'Session', used_percent: 10, resets_at: null, scope: 'account' as const },
+      { label: 'Weekly', used_percent: 100, resets_at: iso(30 + i), scope: 'account' as const }
+    ]
+  }))
+  const { container } = render(view({ ...provider(accounts), limit: { scope: 'account', resets_at: iso(30) } }))
+  fireEvent.pointerMove(screen.getByText(/Limited until/), { pointerType: 'mouse' })
+  act(() => void vi.advanceTimersByTime(1_000))
+  const tip = screen.getByRole('tooltip')
+
+  accounts.forEach((entry, i) => {
+    const text = within(tip).getByText(entry.label).parentElement?.parentElement?.textContent
+    const reset = formatReset(NOW + (30 + i) * 60_000)
+
+    expect(text).toContain(`0% left · Limited until ${reset}`)
+    expect(text).toContain(`Weekly: 0% left, resets ${reset}`)
+    expect(text).toContain('Session: 90% left')
+  })
+
+  act(() => void vi.advanceTimersByTime(30 * 60_000))
+  expect(container.textContent).toBe('3/4 accounts limited')
 })
