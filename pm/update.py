@@ -28,6 +28,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import urllib.error
+import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -187,6 +189,17 @@ def resolve_package(package, targets: list[str], locked: Optional[str], *, artif
 # ---------------------------------------------------------------------------
 
 _UA = {"User-Agent": "hermes-pm"}
+_GITHUB_RATE_LIMIT_HINT = "set GH_TOKEN (or run gh auth login) to lift GitHub's anonymous rate limit"
+
+
+class GitHubRateLimitError(RuntimeError):
+    """A GitHub API 403/429 that names the anonymous limit and how to lift it (#168997)."""
+
+
+def _github_rate_limit(url: str, exc: urllib.error.HTTPError) -> Optional[GitHubRateLimitError]:
+    if exc.code in (403, 429) and urllib.parse.urlsplit(url).hostname == "api.github.com":
+        return GitHubRateLimitError(f"{exc} — {_GITHUB_RATE_LIMIT_HINT}")
+    return None
 
 
 def _github_headers() -> dict:
@@ -228,7 +241,13 @@ def _get_json(url: str) -> dict | list:
             responses[key] = result
         return result
 
-    return retry_network(request)
+    try:
+        return retry_network(request)
+    except urllib.error.HTTPError as exc:
+        rate_limit = _github_rate_limit(url, exc)
+        if rate_limit is not None:
+            raise rate_limit from exc
+        raise
 
 
 def _get_text(url: str, headers: Optional[dict] = None) -> str:
@@ -251,7 +270,13 @@ def _get_text(url: str, headers: Optional[dict] = None) -> str:
             responses[key] = result
         return result
 
-    return retry_network(request)
+    try:
+        return retry_network(request)
+    except urllib.error.HTTPError as exc:
+        rate_limit = _github_rate_limit(url, exc)
+        if rate_limit is not None:
+            raise rate_limit from exc
+        raise
 
 
 # ── llama.app installer bucket (ggml-org/install.sh) ──────────────────────
