@@ -51,6 +51,7 @@ from tools.mcp.runtime import (
     _leader_start_time,
 )
 from hermes_cli.process_identity import own_process_groups, register_child, release_process_groups
+from tools.mcp.auth.request_headers import _default_auth_request_user_agent
 from tools.mcp.config_values import config_text, configured_headers
 from tools.mcp.models import _resolve_tool_timeout, get_runtime_store
 
@@ -126,6 +127,14 @@ def _mcp_proxy_mounts(httpx_mod, url: str, ssl_verify, client_cert, server_name:
     return mounts or None
 
 
+def _headers_with_default_user_agent(headers: Optional[dict]) -> dict:
+    """*headers* with Hermes' default User-Agent unless a configured User-Agent (any casing) exists."""
+    merged = dict(headers or {})
+    if not any(str(name).lower() == "user-agent" for name in merged):
+        merged["User-Agent"] = _default_auth_request_user_agent()
+    return merged
+
+
 def _build_mcp_http_client(
     httpx_mod,
     url: str,
@@ -153,11 +162,12 @@ def _build_mcp_http_client(
         strict=strict_redirect_headers,
         configured_header_names=configured_header_names or set(),
     )
+    effective_headers = _headers_with_default_user_agent(headers)
     kwargs: dict = {
         "follow_redirects": False,
         "timeout": timeout,
         "transport": _make_mcp_body_cap_transport(httpx_mod, inner_transport),
-        **_present(mounts=mounts, headers=headers or None, auth=oauth_auth),
+        **_present(mounts=mounts, headers=effective_headers, auth=oauth_auth),
     }
     if rejection_sink is not None:
         kwargs["event_hooks"] = {
