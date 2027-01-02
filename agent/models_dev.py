@@ -644,6 +644,33 @@ def _version_spelling_alias(model: str) -> Optional[str]:
     return alias if alias != model else None
 
 
+def _pinned_model_aliases(model: str) -> list[str]:
+    """Family candidates for a local/pinned model slug (#169406).
+
+    LM Studio and Hub downloads are pinned as ``publisher/family@quant`` (for example
+    ``unsloth/qwen4-35b-a3b@q8_0``) while models.dev lists the family alone. Strip a
+    trailing ``@quant`` tag and a leading publisher namespace as last-resort aliases;
+    exact/case/suffix/provider aliases above always win.
+    """
+    base = (model or "").strip()
+    aliases: list[str] = []
+    seen = {base.casefold()}
+
+    def add(value: str) -> None:
+        value = value.strip()
+        key = value.casefold()
+        if value and key not in seen:
+            seen.add(key)
+            aliases.append(value)
+
+    if "@" in base:
+        add(base.rsplit("@", 1)[0])
+    for candidate in list(aliases) + [base]:
+        if "/" in candidate:
+            add(candidate.rsplit("/", 1)[-1])
+    return aliases
+
+
 def _iter_model_entries(
     models: dict[str, Any], model: str, *, suffix_fallback: bool = True, provider: str = ""
 ):
@@ -674,6 +701,22 @@ def _iter_model_entries(
         yield from _iter_model_entries(
             models, alias, suffix_fallback=suffix_fallback, provider=""
         )
+    pinned = _pinned_model_aliases(model)
+    if pinned:
+        emitted = False
+        for alias in pinned:
+            for item in _iter_model_entries(models, alias, suffix_fallback=suffix_fallback, provider=""):
+                emitted = True
+                yield item
+        if not emitted:
+            wanted = {alias.casefold() for alias in pinned}
+            family_matches = [
+                (mid, entry) for mid, entry in models.items()
+                if isinstance(entry, dict)
+                and str(entry.get("family") or "").strip().casefold() in wanted
+            ]
+            if len(family_matches) == 1:
+                yield family_matches[0]
 
 
 def _find_model_entry(
