@@ -499,10 +499,10 @@ describe('paging earlier from an open history window', () => {
 })
 
 describe('paging newer from an open history window', () => {
-  it('pages newer display rows forward from endOffset without replacing the live store and retires at EOF', async () => {
-    const olderStylePage = (startRow: number, offset: number, count: number) => ({
+  it('pages newer display rows forward from the last display row without replacing the live store and retires at EOF', async () => {
+    const afterPage = (startRow: number, offset: number, count: number, hasNewer: boolean) => ({
       session_id: 'stored-newer',
-      pagination: { limit: 120, offset, order: 'oldest', returned: count },
+      pagination: { has_older: true, has_newer: hasNewer, limit: 120, offset, returned: count, order: 'oldest' },
       messages: Array.from({ length: count }, (_, idx) => ({
         id: startRow + idx,
         role: 'user' as const,
@@ -514,9 +514,9 @@ describe('paging newer from an open history window', () => {
     const api = vi
       .spyOn(window.hermesDesktop, 'api')
       .mockResolvedValueOnce({ ...page(4000), pagination: { ...page(4000).pagination, offset: 300, has_newer: true } })
-      // Each forward read starts on the window's last row, which proves it continues the window.
-      .mockResolvedValueOnce(olderStylePage(4119, 419, 120))
-      .mockResolvedValueOnce(olderStylePage(4238, 538, 37))
+      // Each forward read starts after the window's last display row.
+      .mockResolvedValueOnce(afterPage(4120, 420, 120, true))
+      .mockResolvedValueOnce(afterPage(4240, 540, 35, false))
 
     const mounted = mount('stored-newer')
     const live = mounted.view.$messages.get()
@@ -532,8 +532,8 @@ describe('paging newer from an open history window', () => {
       grew = (await mounted.window.expandNewerWindow()) === true
     })
     expect(grew).toBe(true)
-    expect(mounted.window.currentMessages?.map(m => m.rowId)).toHaveLength(239)
-    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(4238)
+    expect(mounted.window.currentMessages?.map(m => m.rowId)).toHaveLength(240)
+    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(4239)
     expect(mounted.window.newerAvailable).toBe(true)
 
     await act(async () => {
@@ -547,26 +547,29 @@ describe('paging newer from an open history window', () => {
     expect(mounted.view.$messages.get()).toBe(live)
 
     const paths = api.mock.calls.map(call => call[0].path)
-    expect(paths[1]).toContain('/messages?')
-    expect(paths[1]).toContain('order=oldest')
-    expect(paths[1]).toContain('offset=419')
-    expect(paths[1]).toContain('include_compacted=true')
-    expect(paths[2]).toContain('offset=538')
+    expect(paths[1]).toContain('/messages/around?')
+    expect(paths[1]).toContain('row_id=4119')
+    expect(paths[1]).toContain('after=true')
+    expect(paths[2]).toContain('row_id=4239')
+    expect(paths[2]).toContain('after=true')
   })
 
-  it('falls back to the next timeline prompt when multi-segment offset paging lands at or behind the current window', async () => {
-    // One turn fills the whole window, so re-reading its prompt cannot get further.
-    const api = routeLineage('stored-lineage', [
+  it('continues a turn longer than the page limit through its remaining rows instead of skipping to the next prompt', async () => {
+    // One 200-row turn fills the window and then some: re-reading its prompt
+    // cannot get past the window's end, so only a forward read from the last
+    // display row can continue the turn.
+    const api = routeLineage('stored-long-turn', [
       [3960, 40],
-      [4000, 120],
+      [4000, 200],
       [4200, 120]
     ])
 
-    const mounted = mount('stored-lineage')
+    const mounted = mount('stored-long-turn')
 
     await act(async () => {
       await mounted.window.revealRow(4000, new AbortController().signal)
     })
+    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(4119)
 
     let grew = false
     await act(async () => {
@@ -574,12 +577,24 @@ describe('paging newer from an open history window', () => {
     })
 
     expect(grew).toBe(true)
-    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(4319)
+    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(4239)
+    expect(mounted.window.newerAvailable).toBe(true)
+
+    await act(async () => {
+      grew = (await mounted.window.expandNewerWindow()) === true
+    })
+
+    expect(grew).toBe(true)
+    expect(mounted.window.currentMessages?.map(message => message.rowId)).toEqual(
+      Array.from({ length: 320 }, (_, index) => 4000 + index)
+    )
     expect(mounted.window.newerAvailable).toBe(false)
-    expect(api.mock.calls.at(-1)?.[0].path).toContain('around?row_id=4200')
+    expect(api.mock.calls.at(-1)?.[0].path).toContain('row_id=4239')
+    expect(api.mock.calls.at(-1)?.[0].path).toContain('after=true')
+    expect(api.mock.calls.every(call => !call[0].path.includes('/messages?'))).toBe(true)
   })
 
-  it('finishes a turn the page limit cut before moving on when offset paging lands behind the window', async () => {
+  it('finishes a turn the page limit cut before moving on', async () => {
     // The window holds turn 4000 and the first 60 rows of turn 4060 (100 rows).
     routeLineage('stored-cut-turn', [
       [3960, 40],
@@ -602,14 +617,22 @@ describe('paging newer from an open history window', () => {
     expect(grew).toBe(true)
     // The rest of turn 4060 follows the rows already on screen; nothing is skipped or repeated.
     expect(mounted.window.currentMessages?.map(message => message.rowId)).toEqual(
-      Array.from({ length: 180 }, (_, index) => 4000 + index)
+      Array.from({ length: 240 }, (_, index) => 4000 + index)
     )
     expect(mounted.window.newerAvailable).toBe(true)
+
+    await act(async () => {
+      grew = (await mounted.window.expandNewerWindow()) === true
+    })
+
+    expect(grew).toBe(true)
+    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(4279)
+    expect(mounted.window.newerAvailable).toBe(false)
   })
 
-  it('re-reads from the last prompt mark when the window ends past a background notice', async () => {
-    // Row 4100 renders as a user row, but the index does not list it and /around cannot start on it.
-    routeLineage(
+  it('continues from a displayed row the prompt index does not list, such as a background notice', async () => {
+    // Row 4100 renders as a user row, but the index does not list it.
+    const api = routeLineage(
       'stored-notice',
       [
         [3960, 40],
@@ -633,13 +656,15 @@ describe('paging newer from an open history window', () => {
 
     expect(grew).toBe(true)
     expect(mounted.window.currentMessages?.map(message => message.rowId)).toEqual(
-      Array.from({ length: 180 }, (_, index) => 4000 + index)
+      Array.from({ length: 240 }, (_, index) => 4000 + index)
     )
+    // The prompt index is never consulted: the forward read starts on the display row itself.
+    expect(api.mock.calls.every(call => !call[0].path.includes('/timeline'))).toBe(true)
   })
 
-  it('re-reads from the last prompt when a lineage shift overlaps the window by part of a page', async () => {
-    // 50 ancestor rows: the forward read lands 50 rows inside the window, in the
-    // middle of a tool-heavy turn the page limit cut.
+  it('keeps tool calls and their results together when a rotated lineage overlaps the window by part of a page', async () => {
+    // 50 ancestor rows exist in the lineage; the window and the forward read
+    // both count the resolved session's display rows, so they do not shift it.
     routeLineage(
       'stored-overlap',
       [
@@ -648,7 +673,7 @@ describe('paging newer from an open history window', () => {
         [4060, 100],
         [4160, 120]
       ],
-      { ancestors: 50, toolTurns: [4060] }
+      { toolTurns: [4060] }
     )
     const mounted = mount('stored-overlap')
 
@@ -670,9 +695,10 @@ describe('paging newer from an open history window', () => {
     expect(calls.every(call => Object.hasOwn(call, 'result'))).toBe(true)
   })
 
-  it('keeps offering newer rows when the prompt index cannot name the next prompt yet', async () => {
-    // One 200-row turn: the window and a re-read of its prompt end at the same row.
-    routeLineage(
+  it('pages newer rows forward even when the prompt index has not paged as far as the window', async () => {
+    // One 200-row turn: the index only lists prompts up to 4000, but the
+    // forward read starts on the window's last display row, not on a mark.
+    const api = routeLineage(
       'stored-incomplete',
       [
         [3960, 40],
@@ -686,23 +712,20 @@ describe('paging newer from an open history window', () => {
     await act(async () => {
       await mounted.window.revealRow(4000, new AbortController().signal)
     })
-    const selected = mounted.window.currentMessages
 
-    let grew = true
+    let grew = false
     await act(async () => {
       grew = (await mounted.window.expandNewerWindow()) === true
     })
 
-    expect(grew).toBe(false)
-    expect(mounted.window.currentMessages).toBe(selected)
-    // An unfinished lookup is not the end of the session: a later read can still continue.
+    expect(grew).toBe(true)
+    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(4239)
     expect(mounted.window.newerAvailable).toBe(true)
+    expect(api.mock.calls.every(call => !call[0].path.includes('/timeline'))).toBe(true)
   })
 })
 
 interface LineageOptions {
-  /** Rows the forward offset read counts before the resolved session's (default 200). */
-  ancestors?: number
   incompleteIndex?: boolean
   /** Rows that are background notices: user rows the prompt index does not list. */
   notices?: number[]
@@ -737,25 +760,34 @@ function lineageRow(prompt: number, index: number, count: number, options: Linea
 }
 
 /**
- * A rotated lineage behind one session: `/around` and the prompt index count the
- * resolved session's rows (`turns`, as [prompt row id, row count]), while the
- * forward `/messages` offset read also counts the ancestor rows first. Reads are
- * answered by route, so a test does not depend on their order.
+ * A rotated lineage behind one session: `/around` (prompt and `after=true`
+ * reads) and the prompt index count the resolved session's display rows
+ * (`turns`, as [prompt row id, row count]). Reads are answered by route, so a
+ * test does not depend on their order.
  */
 function routeLineage(storedId: string, turns: [number, number][], options: LineageOptions = {}) {
   const rows = turns.flatMap(([prompt, count]) =>
     Array.from({ length: count }, (_, index) => lineageRow(prompt, index, count, options))
   )
 
-  const ancestors = Array.from({ length: options.ancestors ?? 200 }, (_, index) => ({
-    id: 1000 + index,
-    role: 'user' as const,
-    content: `ancestor ${1000 + index}`,
-    timestamp: 1000 + index
-  }))
-
-  const lineage = [...ancestors, ...rows]
   const prompts = turns.map(([prompt]) => prompt)
+
+  const page = (start: number) => {
+    const messages = rows.slice(start, start + 120)
+
+    return {
+      session_id: storedId,
+      pagination: {
+        has_older: start > 0,
+        has_newer: start + messages.length < rows.length,
+        limit: 120,
+        offset: start,
+        returned: messages.length,
+        order: 'oldest'
+      },
+      messages
+    }
+  }
 
   return vi.spyOn(window.hermesDesktop, 'api').mockImplementation(async ({ path }: { path: string }) => {
     const url = new URL(path, 'http://test')
@@ -763,37 +795,23 @@ function routeLineage(storedId: string, turns: [number, number][], options: Line
     if (url.pathname.endsWith('/messages/around')) {
       const rowId = Number(url.searchParams.get('row_id'))
 
+      if (url.searchParams.get('after') === 'true') {
+        // The forward keyset read starts after any displayed row of this session.
+        const at = rows.findIndex(row => row.id === rowId)
+
+        if (at === -1) {
+          throw new Error(`404: ${rowId} is not displayed`)
+        }
+
+        return page(at + 1)
+      }
+
       // The backend answers 404 for a row that is not a prompt.
       if (!prompts.includes(rowId)) {
         throw new Error(`404: ${rowId} is not a prompt`)
       }
 
-      const start = rows.findIndex(row => row.id === rowId)
-      const messages = rows.slice(start, start + 120)
-
-      return {
-        session_id: storedId,
-        pagination: {
-          has_older: start > 0,
-          has_newer: start + messages.length < rows.length,
-          limit: 120,
-          offset: start,
-          returned: messages.length,
-          order: 'oldest'
-        },
-        messages
-      }
-    }
-
-    if (url.pathname.endsWith('/messages')) {
-      const offset = Number(url.searchParams.get('offset'))
-      const messages = lineage.slice(offset, offset + 120)
-
-      return {
-        session_id: storedId,
-        pagination: { limit: 120, offset, order: 'oldest', returned: messages.length },
-        messages
-      }
+      return page(rows.findIndex(row => row.id === rowId))
     }
 
     if (url.pathname.endsWith('/timeline')) {
