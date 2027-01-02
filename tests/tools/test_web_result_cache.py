@@ -402,3 +402,64 @@ def test_ttl_clamping(monkeypatch):
     assert wrc.ttl_seconds() == 1440 * 60.0   # ceiling 24h
     monkeypatch.setattr(wrc, "_web_config", lambda: {"cache_ttl_minutes": "bogus"})
     assert wrc.ttl_seconds() == 20 * 60.0     # default on garbage
+
+
+def test_extract_cache_files_leave_with_evicted_index_rows(monkeypatch, _isolated_cache):
+    """Past the index cap, cache/web must not accumulate orphan .cache.md page files (#175724)."""
+    from pathlib import Path
+
+    monkeypatch.setattr(wrc, "_INDEX_MAX_ENTRIES", 3)
+    for i in range(6):
+        assert extract_cache_put(f"https://example.com/p{i}", f"body {i}") is True
+
+    index = json.loads((_isolated_cache / wrc._INDEX_FILENAME).read_text(encoding="utf-8"))
+    assert len(index) == 3
+    expected = {Path(entry["file"]).name for entry in index.values()}
+    present = {path.name for path in _isolated_cache.glob("*.cache.md")}
+    assert present == expected
+
+
+def test_extract_cache_expired_rows_and_files_are_pruned_on_save(monkeypatch, _isolated_cache):
+    """An expired row is a miss; the next save also drops the row and its page file."""
+    from pathlib import Path
+
+    monkeypatch.setattr(wrc, "ttl_seconds", lambda: 60.0)
+    assert extract_cache_put("https://example.com/old", "old body") is True
+    index_path = _isolated_cache / wrc._INDEX_FILENAME
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    old_key, old_entry = next(iter(index.items()))
+    old_file = Path(old_entry["file"])
+    assert old_file.exists()
+    old_entry["fetched_at"] = time.time() - 120.0
+    index_path.write_text(json.dumps(index), encoding="utf-8")
+
+    assert extract_cache_put("https://example.com/new", "new body") is True
+
+    saved = json.loads(index_path.read_text(encoding="utf-8"))
+    assert old_key not in saved
+    assert not old_file.exists()
+    new_key = wrc._url_digest("https://example.com/new", None)
+    assert new_key in saved
+    assert Path(saved[new_key]["file"]).exists()
+
+
+def test_dropping_a_tampered_index_row_never_unlinks_outside_or_truncate_files(
+        monkeypatch, tmp_path, _isolated_cache):
+    """Eviction may unlink only extract-cache .cache.md files contained inside cache/web."""
+    monkeypatch.setattr(wrc, "_INDEX_MAX_ENTRIES", 1)
+    now = time.time()
+    outside = tmp_path / "outside.cache.md"
+    outside.write_text("secret", encoding="utf-8")
+    truncate_file = _isolated_cache / "example.com-0123456789.md"
+    truncate_file.write_text("read_file page", encoding="utf-8")
+    index = {
+        "outside": {"url": "https://evil.com", "file": str(outside), "fetched_at": now - 10},
+        "truncate": {"url": "https://example.com", "file": str(truncate_file), "fetched_at": now - 5},
+        "fresh": {"url": "https://example.com/new", "file": str(_isolated_cache / "new.cache.md"),
+                  "fetched_at": now},
+    }
+
+    wrc._save_index(index)
+
+    assert outside.read_text(encoding="utf-8") == "secret"
+    assert truncate_file.read_text(encoding="utf-8") == "read_file page"

@@ -194,17 +194,48 @@ def _load_index() -> dict:
         return {}
 
 
+def _fetched_at(entry: dict) -> float:
+    try:
+        return float(entry.get("fetched_at", 0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _unlink_evicted_cache_pages(cache_dir: Path, entries: list[dict]) -> None:
+    """Remove only extract-cache ``*.cache.md`` files contained inside ``cache/web``."""
+    root = cache_dir.resolve()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        raw = entry.get("file")
+        if not isinstance(raw, str) or not raw:
+            continue
+        try:
+            target = Path(raw).resolve()
+            if root in target.parents and target.name.endswith(".cache.md"):
+                target.unlink(missing_ok=True)
+        except OSError:
+            logger.debug("Failed to unlink evicted web cache page %s", raw, exc_info=True)
+
+
 def _save_index(index: dict) -> None:
     if (d := _cache_dir()) is None:
         return
     path = d / _INDEX_FILENAME
     try:
-        if len(index) > _INDEX_MAX_ENTRIES:
-            newest = sorted(index.items(), key=lambda kv: kv[1].get("fetched_at", 0), reverse=True)
-            index = dict(newest[:_INDEX_MAX_ENTRIES])
+        now, ttl = time.time(), ttl_seconds()
+        kept = {
+            key: entry for key, entry in index.items()
+            if isinstance(entry, dict) and now - _fetched_at(entry) < ttl
+        }
+        if len(kept) > _INDEX_MAX_ENTRIES:
+            newest = sorted(kept.items(), key=lambda kv: _fetched_at(kv[1]), reverse=True)
+            kept = dict(newest[:_INDEX_MAX_ENTRIES])
         # CLI, gateway, cron, and subagents all write this index; the replace is atomic, so the worst case
         # under concurrent writers is a lost insert, never a truncated index.
-        atomic_json_write(path, index, indent=None)
+        atomic_json_write(path, kept, indent=None)
+        dropped = [entry for key, entry in index.items() if key not in kept]
+        _unlink_evicted_cache_pages(d, dropped)
     except Exception as exc:
         logger.debug("Failed to save web extract cache index: %s", exc)
 
