@@ -196,6 +196,14 @@ class HostedRoomAuthorityRPC:
         receipt = {'status': status, 'text': value.get('final_response', ''),
                    'message_id': row['admission_id'], 'settlement_id': row['admission_id'],
                    'task_id': task.task_id, 'execution_generation': generation}
+        if status == 'settled':
+            from gateway.hosted_room_member_media import publish_member_media
+            cleaned, attachments = publish_member_media(
+                authority=self.authority, profile=self.profile, room_id=self.room_id,
+                task_id=task.task_id, text=receipt['text'])
+            receipt['text'] = cleaned
+            if attachments:
+                receipt['attachments'] = attachments
         live = self.authority.sessions.get(self.ref.session_id)
         tools, omitted = live.event_stream.tool_records_for(row['generation']) if live is not None else ([], 0)
         if tools:

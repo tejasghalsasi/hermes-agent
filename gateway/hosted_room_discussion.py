@@ -1040,9 +1040,13 @@ def _settled_effects(
         suffix=_TRUNCATED_REPLY_NOTICE)
     if is_pass_text(text):
         return {"message_event_id": None, "passed": True}, []
+    payload = {**_turn_coordinates(task), "text": text}
+    attachments = result.get("attachments") if isinstance(result, Mapping) else None
+    if isinstance(attachments, list) and attachments:
+        payload["attachments"] = attachments
     return {"message_event_id": message_event_id, "passed": False}, [EventPlan(
         event_id=message_event_id, kind="message.member", actor=actor,
-        payload={**_turn_coordinates(task), "text": text}, authority_gateway_id=room.gateway_id,
+        payload=payload, authority_gateway_id=room.gateway_id,
         authority_epoch=room.authority_epoch)]
 
 
