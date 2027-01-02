@@ -13,6 +13,7 @@ from tools.skill_usage import skill_file_lock
 
 import logging
 import hashlib
+import json
 import shutil
 from contextlib import suppress
 import tempfile
@@ -224,6 +225,113 @@ def resolve_install_dir(skill_name: str, category: str) -> Path:
     return _resolve_lock_install_path(install_rel_path, safe_skill_name)
 
 
+def _skill_frontmatter_description(skill_md: Path) -> str:
+    """Single-line frontmatter description of an installed skill (empty when absent)."""
+    try:
+        lines = skill_md.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    except OSError:
+        return ""
+    if not lines or lines[0].strip() != "---":
+        return ""
+    for line in lines[1:]:
+        stripped = line.strip()
+        if stripped == "---":
+            break
+        if stripped.startswith("description:"):
+            value = stripped.split(":", 1)[1].strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            return " ".join(value.split())
+    return ""
+
+
+def _unquote_description(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        try:
+            return json.loads(value) if value[0] == '\"' else value[1:-1]
+        except ValueError:
+            return value[1:-1]
+    return value
+
+
+def _description_line(text: str) -> tuple[str, list[str], str]:
+    """Split a description file into (description value, header lines, body) for frontmatter or plain files."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return "", [], text
+    end = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == "---"), None)
+    if end is None:
+        return "", [], text
+    header = lines[1:end]
+    desc = next((_unquote_description(entry.split(":", 1)[1])
+                 for entry in header if entry.strip().startswith("description:")), "")
+    return desc, header, "\n".join(lines[end + 1:])
+
+
+def refresh_category_description(install_dir: Path, category: str) -> None:
+    """Merge installed member skills into the category DESCRIPTION.md (#169639).
+
+    Hub/official installs land in a shared ``<skills>/<category>/`` bucket whose DESCRIPTION.md
+    was seeded once from the bundled tree (copy-if-absent). If that prose omits the new member
+    (or an optional-only category has no DESCRIPTION.md at all), append each installed member's
+    name + frontmatter description so the category text describes the skills actually present.
+    Reinstalling an already-described member leaves the file byte-identical.
+    """
+    category = (category or "").strip().strip("/")
+    if not category:
+        return
+    category_dir = install_dir.parent
+    if not category_dir.is_dir():
+        return
+    members: list[tuple[str, str]] = []
+    for child in sorted(category_dir.iterdir(), key=lambda p: p.name.casefold()):
+        if child.is_dir() and not child.name.startswith(".") and (child / "SKILL.md").is_file():
+            members.append((child.name, _skill_frontmatter_description(child / "SKILL.md")))
+    if not members:
+        return
+    desc_path = category_dir / "DESCRIPTION.md"
+    try:
+        existing = desc_path.read_text(encoding="utf-8-sig") if desc_path.exists() else ""
+    except OSError:
+        return
+    haystack = existing.casefold()
+    missing = [(name, desc) for name, desc in members if name.casefold() not in haystack]
+    if not missing and desc_path.exists():
+        return
+    added = "; ".join(f"{name} — {desc}" if desc else name for name, desc in missing)
+    if not added:
+        return
+    existing_desc, header, body = _description_line(existing)
+    if existing.lstrip().startswith("---") and (header or existing):
+        new_desc = (f"{existing_desc.rstrip()} Installed skills: {added}." if existing_desc
+                    else f"Installed skills in {category}: {added}.")
+        # Replace or add the frontmatter description line, keeping the remainder verbatim.
+        replaced = False
+        new_header: list[str] = []
+        for line in header:
+            if not replaced and line.strip().startswith("description:"):
+                new_header.append(f"description: {json.dumps(new_desc, ensure_ascii=False)}")
+                replaced = True
+            else:
+                new_header.append(line)
+        if not replaced:
+            new_header.append(f"description: {json.dumps(new_desc, ensure_ascii=False)}")
+        suffix = f"\n{body}" if body else ""
+        new_text = "---\n" + "\n".join(new_header) + "\n---" + suffix
+        if not new_text.endswith("\n"):
+            new_text += "\n"
+    elif existing.strip():
+        new_text = existing.rstrip() + f"\n\nInstalled skills: {added}.\n"
+    else:
+        new_desc = f"Installed skills in {category}: {added}."
+        new_text = f"---\ndescription: {json.dumps(new_desc, ensure_ascii=False)}\n---\n"
+    try:
+        desc_path.write_text(new_text, encoding="utf-8")
+    except OSError as e:
+        logger.debug("Could not refresh category description %s: %s", desc_path, e)
+
+
 def install_from_quarantine(
     quarantine_path: Path, skill_name: str, category: str, bundle: SkillBundle, scan_result: ScanResult,
     scan_provenance: Optional[dict[str, Any]] = None,
@@ -265,6 +373,10 @@ def install_from_quarantine(
     if damage := HubLockFile().damage():  # before the move: the install could not be recorded
         raise ValueError(damage)
     _replace_install_dir(quarantine_path, install_dir)
+    try:
+        refresh_category_description(install_dir, category)
+    except Exception:
+        logger.debug("Category description refresh skipped for %s", install_dir, exc_info=True)
     if quarantine_path.parent.resolve() != _quarantine_dir().resolve():
         with suppress(OSError):
             quarantine_path.parent.rmdir()
