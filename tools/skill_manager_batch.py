@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from hermes_cli.skill_catalog import provenance
 from tools.skill_usage import skill_file_lock
 
+import hashlib
 import json
 import logging
 import os
@@ -277,17 +278,77 @@ def _remove_created(post_dir, dir_pre_existed, written):
             os.rmdir(directory)
 
 
+def _file_signature(path: Path) -> tuple:
+    size = path.stat().st_size
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return ("file", size, digest.hexdigest())
+
+
+def _tree_manifest(root: Path) -> dict[str, tuple]:
+    """Every entry under *root* with file size+SHA-256 or symlink target (no follow)."""
+    manifest: dict[str, tuple] = {}
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames.sort()
+        filenames.sort()
+        for name in (*dirnames, *filenames):
+            entry = Path(dirpath) / name
+            rel = entry.relative_to(root).as_posix()
+            try:
+                if entry.is_symlink():
+                    manifest[rel] = ("link", os.readlink(entry))
+                elif entry.is_dir():
+                    manifest[rel] = ("dir",)
+                elif entry.is_file():
+                    manifest[rel] = _file_signature(entry)
+                else:
+                    manifest[rel] = ("other",)
+            except OSError as exc:
+                raise OSError(f"skill tree unreadable at '{rel}': {exc}") from exc
+    return manifest
+
+
+def _verify_restored_tree(restored: Path, snapshot: Path) -> None:
+    """Refuse an incomplete/materialization-delayed restore before the previous copy is deleted (#168237)."""
+    if not restored.is_dir():
+        raise OSError(f"restored skill directory is missing: {restored}")
+    expected, actual = _tree_manifest(snapshot), _tree_manifest(restored)
+    if expected != actual:
+        missing = sorted(expected.keys() - actual.keys())
+        extra = sorted(actual.keys() - expected.keys())
+        changed = sorted(key for key in expected.keys() & actual.keys() if expected[key] != actual[key])
+        raise OSError(
+            f"restored skill tree does not match snapshot at '{restored}' "
+            f"(missing={missing}, extra={extra}, changed={changed})")
+
+
+def _recover_previous(target: Path, aside: Path, broken: Path) -> bool:
+    """Put the verified previous copy (``aside``) back at *target*; False leaves it parked in the holder."""
+    try:
+        if target.exists() or target.is_symlink():
+            target.rename(broken)
+        aside.rename(target)
+    except OSError:
+        logger.warning("Could not restore previous skill copy from %s; keeping it for recovery", aside, exc_info=True)
+        return False
+    return True
+
+
 def _restore_existing(directory, claim, snap, external):
     """Stage the slow copy beside its destination. Only the final rename needs provider exclusion."""
     target = directory.resolve() if _is_path_redirect(directory) else directory
     holder = Path(tempfile.mkdtemp(prefix=f".{target.name}.rollback-", dir=target.parent))
     # Use the index-excluded swap directory for both copies, including during slow I/O.
     aside = holder / DIST_SWAP_DIR / "previous"
-    published = False
+    published = verified_published = False
     try:
         aside.parent.mkdir()
         staged = aside.parent / "staged"
         shutil.copytree(snap, staged, symlinks=True)
+        # A network filesystem can report a successful copy before the bytes are materialized.
+        _verify_restored_tree(staged, snap)
         with skill_file_lock(provenance.lock_path()):
             if _provider_changed(claim, directory):
                 return False
@@ -295,15 +356,20 @@ def _restore_existing(directory, claim, snap, external):
             try:
                 staged.rename(target)
                 published = True
-            except OSError:
-                aside.rename(target)
+                _verify_restored_tree(target, snap)
+            except Exception:
+                if published:
+                    _recover_previous(target, aside, aside.parent / "unverified")
+                else:
+                    aside.rename(target)
                 raise
             if external is not None:
                 _restore_external_bytes(external)
+            verified_published = True
         return True
     finally:
-        # Never discard the previous directory when even the recovery rename failed.
-        if published or not aside.exists():
+        # Never discard the previous directory while an unverified restore is live or recovery failed.
+        if verified_published or not aside.exists():
             shutil.rmtree(holder, ignore_errors=True)
 
 
