@@ -118,7 +118,7 @@ def decompose_triage_task(
     now = int(time.time())
     with write_txn(conn):
         root_row = conn.execute(
-            "SELECT id, status, tenant, workspace_kind, workspace_path "
+            "SELECT id, status, tenant, workspace_kind, workspace_path, assignee "
             "FROM tasks WHERE id = ?", (task_id,),
         ).fetchone()
         if root_row is None or root_row["status"] != "triage" or (not allow_loop_parked and is_loop_parked(conn, task_id)):
@@ -144,14 +144,24 @@ def decompose_triage_task(
         # than computing leaves; cycle-free since the root is only ever a child).
         for cid in child_ids:
             _link(conn, cid, task_id)
-        # Flip the root triage -> todo, assignee -> orchestrator.
+        # Flip the root triage -> todo. Keep an assignee the card already carries (a worker card
+        # escalated back to triage keeps its owner; the orchestrator is not silently made the
+        # worker, #168135); only fill an empty slot from root_assignee and record that ownership
+        # change as an assigned event.
+        current_assignee = _canonical_assignee(root_row["assignee"]) if root_row["assignee"] else None
+        effective_assignee = current_assignee if current_assignee is not None else root_assignee
         sets = ["status = 'todo'"]
         params: list[Any] = []
-        if root_assignee is not None:
+        if effective_assignee is not None and effective_assignee != current_assignee:
             sets.append("assignee = ?")
-            params.append(root_assignee)
+            params.append(effective_assignee)
         params.append(task_id)
         conn.execute(f"UPDATE tasks SET {', '.join(sets)} WHERE id = ?", tuple(params))
+        if effective_assignee != current_assignee:
+            _append_event(
+                conn, task_id, "assigned",
+                {"assignee": effective_assignee, "from": current_assignee},
+            )
         if author and author.strip():
             _insert_comment(
                 conn, task_id, author.strip(),
@@ -162,7 +172,7 @@ def decompose_triage_task(
         if allow_loop_parked:
             release_loop_park(conn, task_id)
         _append_event(
-            conn, task_id, "decomposed", {"child_ids": child_ids, "root_assignee": root_assignee},
+            conn, task_id, "decomposed", {"child_ids": child_ids, "root_assignee": effective_assignee},
         )
     # Outside the txn (own IMMEDIATE txn). ``auto_promote=False`` leaves the
     # children in ``todo`` for manual-review-first workflows.
