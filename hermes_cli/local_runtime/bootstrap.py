@@ -503,7 +503,9 @@ def ensure_local_runtime(config: dict, force: bool = False, *, models_max: int |
 
             sup = LlamaServerSupervisor(engine.binary, mdir, preset_path=preset_path,
                                         models_max=models_max,
-                                        port=int(section.get("port", 0)) or None)
+                                        port=int(section.get("port", 0)) or None,
+                                        load_mode=section.get("load_mode", "auto"),
+                                        backend=engine.backend)
             try:
                 sup.start()
             except Exception:

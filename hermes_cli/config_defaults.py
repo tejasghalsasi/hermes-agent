@@ -2612,7 +2612,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # auto = CUDA on NVIDIA, Metal on macOS, Vulkan on other GPUs, else CPU. Explicit:
         # cuda|metal|vulkan|hip|cpu.
         "backend": "auto",
-        "models_max": 4,  # Router process: how many models may be resident at once.
+        "models_max": 4, "load_mode": "auto",  # Resident cap; auto=mmap for spilled Linux Vulkan, else dio.
         "port": 0,  # Port for the managed server. 0 = pick a free port at spawn.
         # Extra ports detection probes for an external llama-server (besides 8080 and 9931).
         "detect_ports": [],

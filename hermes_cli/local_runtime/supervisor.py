@@ -116,9 +116,17 @@ def _engine_help(executable: Path) -> str:
 
 
 @lru_cache(maxsize=16)
-def _direct_io_args(executable: Path) -> tuple[str, ...]:
-    """Select the loading option supported by this engine, including older pinned builds."""
+def _direct_io_args(executable: Path, mode: str = "dio") -> tuple[str, ...]:
+    """Select the loading option supported by this engine, including older pinned builds.
+
+    ``dio`` keeps direct I/O for GPU-resident models; ``mmap`` lets llama.cpp mmap model
+    weights so CPU-offloaded/spilled buffers are not pinned into host-visible GTT memory
+    by the Vulkan/RADV backend (#178107). Older engines without ``--load-mode`` keep their
+    default (mmap) when asked for mmap and the legacy ``-dio`` flag when asked for dio.
+    """
     help_text = _engine_help(executable)
+    if mode == "mmap":
+        return ("--load-mode", "mmap") if "--load-mode" in help_text else ()
     if "--load-mode" in help_text:
         return ("--load-mode", "dio")
     return ("-dio",) if "--direct-io" in help_text else ()
@@ -159,7 +167,8 @@ class LlamaServerSupervisor:
                  models_max: int = 4, port: int | None = None,
                  extra_args: list[str] | None = None,
                  log_path: Path | None = None,
-                 preset_path: Path | None = None):
+                 preset_path: Path | None = None,
+                 load_mode: str = "auto", backend: str = ""):
         # The exact engine binary (PM store path, backend-selected), handed
         # in by boot — the supervisor never discovers binaries itself: a
         # legacy-directory scan could resurrect bytes pm did not pin.
@@ -171,6 +180,12 @@ class LlamaServerSupervisor:
         self.extra_args = list(extra_args or [])
         self.log_path = log_path or (self.models_dir.parent / "logs" / "llama-server.log")
         self.preset_path = preset_path
+        mode = str(load_mode or "auto").strip().lower()
+        if mode not in {"auto", "mmap", "dio"}:
+            logger.warning("unknown local_runtime.load_mode %r; using auto", load_mode)
+            mode = "auto"
+        self.load_mode = mode
+        self.backend = str(backend or "").strip().lower()
         self.proc: subprocess.Popen | None = None
         self._job = None
         self.primary_model: str | None = None
@@ -211,6 +226,29 @@ class LlamaServerSupervisor:
 
     # ── lifecycle ────────────────────────────────────────────
 
+    def _preset_has_spilled_model(self) -> bool:
+        """True when the generated preset offloads tensors to CPU (a spilled model).
+
+        The preset writer emits ``override-tensor = ...=CPU`` for a model that does not
+        fit in VRAM; on Linux Vulkan/RADV, loading such a model with direct I/O pins its
+        CPU-offloaded buffers into GTT and loses the device (#178107).
+        """
+        path = self.preset_path
+        if path is None or not path.exists():
+            return False
+        try:
+            lines = path.read_text(encoding="utf-8-sig").splitlines()
+        except OSError:
+            return False
+        return any(line.split("=", 1)[0].strip() == "override-tensor" for line in lines)
+
+    def _effective_load_mode(self) -> str:
+        if self.load_mode != "auto":
+            return self.load_mode
+        if self.backend == "vulkan" and sys.platform.startswith("linux") and self._preset_has_spilled_model():
+            return "mmap"
+        return "dio"
+
     def _spawn(self) -> None:
         exe = self.binary
         key_path = api_key_path()
@@ -226,6 +264,8 @@ class LlamaServerSupervisor:
             key_args = ("--api-key-file", str(key_path))
         else:
             key_args = ("--api-key", self.api_key)
+        load_mode = self._effective_load_mode()
+        direct_io_args = _direct_io_args(exe) if load_mode == "dio" else _direct_io_args(exe, load_mode)
         cmd = [
             str(exe),
             "--host", "127.0.0.1",
@@ -241,7 +281,7 @@ class LlamaServerSupervisor:
             "--jinja",
             # Direct I/O on model load bypasses the page cache so a multi-GB load doesn't evict
             # half the OS cache — measured faster on NVMe, and our router bounces reload often.
-            *_direct_io_args(exe),
+            *direct_io_args,
         ]
         if self.preset_path and self.preset_path.exists():
             cmd += ["--models-preset", str(self.preset_path)]
