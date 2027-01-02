@@ -442,24 +442,53 @@ MEMORY_SCHEMA: dict[str, Any] = {
                     "Changes applied atomically in one call against the final char budget; "
                     "a single change is a one-item list."
                 ),
+                # Per-action discriminated branches: a flat required:["action"] let strict
+                # grammars emit patch ops without content, which the runtime validator then
+                # rejected (#170111). Nested anyOf is allowed; top-level combinators are not
+                # (Codex rejects those). Mirrors skill_manage's operations branches.
                 "items": {
-                    "type": "object",
-                    "properties": {
-                        "action": {"type": "string", "enum": ["add", "patch", "remove"]},
-                        "content": {
-                            "type": "string",
-                            "description": ("Required for 'add' and 'patch'. For 'add', the new entry. For 'patch', "
-                                            "the text that replaces old_text; the rest of the entry is kept."),
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "action": {"type": "string", "enum": ["add"]},
+                                "content": {
+                                    "type": "string", "pattern": r"\S",
+                                    "description": "The new entry to add.",
+                                },
+                            },
+                            "required": ["action", "content"],
+                            "additionalProperties": False,
                         },
-                        "old_text": {
-                            "type": "string",
-                            "description": ("REQUIRED for 'patch' and 'remove': text from one entry. 'patch' replaces "
-                                            "exactly this span (it must occur once in the entry); 'remove' deletes the "
-                                            "whole entry. Omit for 'add'."),
+                        {
+                            "type": "object",
+                            "properties": {
+                                "action": {"type": "string", "enum": ["patch"]},
+                                "old_text": {
+                                    "type": "string", "pattern": r"\S",
+                                    "description": "Span from one entry; must occur exactly once. Replaced by content.",
+                                },
+                                "content": {
+                                    "type": "string", "pattern": r"\S",
+                                    "description": "New text replacing old_text; rest of the entry is kept.",
+                                },
+                            },
+                            "required": ["action", "old_text", "content"],
+                            "additionalProperties": False,
                         },
-                    },
-                    "required": ["action"],
-                    "additionalProperties": False,
+                        {
+                            "type": "object",
+                            "properties": {
+                                "action": {"type": "string", "enum": ["remove"]},
+                                "old_text": {
+                                    "type": "string", "pattern": r"\S",
+                                    "description": "Text from the entry to delete; must occur in one entry.",
+                                },
+                            },
+                            "required": ["action", "old_text"],
+                            "additionalProperties": False,
+                        },
+                    ]
                 },
             },
         },
