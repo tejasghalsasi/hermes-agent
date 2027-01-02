@@ -22,6 +22,7 @@ from typing import Any, Optional
 from agent.system_prompt import is_bot_chat
 from bots.dm_delivery import MESSAGE_MAX_CHARS, Sender, _default_home, _err
 from bots.roster_probe import BOT_CHAT_TITLE
+from session_rules.tool_call_entries import normalize_tool_call_entries
 
 logger = logging.getLogger(__name__)
 
@@ -225,3 +226,19 @@ def _session_title(agent: Any) -> str:
     with contextlib.suppress(Exception):
         return BOT_CHAT_TITLE if is_bot_chat(agent) else ""
     return ""
+
+def unwrap_message_agent_bridge_call(agent: Any, function_args: dict) -> Optional[tuple[str, dict, None]]:
+    """Unwrap a lone ``tool_call`` of injected ``message_agent`` when the session may send it.
+
+    ``message_agent`` is injected, never registered, so the deferral resolver rejects a bridge
+    call as an unknown name and the model retries the wrapper forever. Return
+    ``(MESSAGE_AGENT_TOOL_NAME, args, None)`` for an authorized Bot Chat, else None. Exceptions
+    propagate to the caller's unwrap fallback, which keeps the wrapper and its normal error.
+    """
+    entries, err = normalize_tool_call_entries(function_args or {})
+    if err or len(entries) != 1 or entries[0].get("name") != MESSAGE_AGENT_TOOL_NAME:
+        return None
+    if not message_agent_authorized(agent):
+        return None
+    args = entries[0].get("arguments")
+    return MESSAGE_AGENT_TOOL_NAME, args if isinstance(args, dict) else {}, None

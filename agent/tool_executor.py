@@ -402,6 +402,9 @@ def _unwrap_tool_search_call(agent, function_name: str, function_args: dict,
         from tools import deferral as _ts
         if function_name != _ts.TOOL_CALL_NAME:
             return function_name, function_args, None
+        from tools.message_agent_tool import unwrap_message_agent_bridge_call
+        if (injected := unwrap_message_agent_bridge_call(agent, function_args)) is not None:
+            return injected
         underlying, underlying_args, err = _ts.resolve_underlying_call(function_args)
         # Connector batches keep the wrapper: scope/probe/hooks run per entry in the batch dispatcher.
         if err or not underlying or underlying == _ts.CONNECTOR_BATCH_SENTINEL:
