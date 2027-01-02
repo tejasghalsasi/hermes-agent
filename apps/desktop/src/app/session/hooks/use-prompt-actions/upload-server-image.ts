@@ -1,4 +1,5 @@
 import { hermesApi, uploadLocalFile } from '@/api/client'
+import { CHAT_UPLOAD_TIMEOUT_MS } from '@/lib/browser-uploads'
 import { isReadFileErrorResult } from '@/lib/desktop-fs'
 import type { ComposerAttachment } from '@/store/composer'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -84,7 +85,8 @@ export async function uploadServerOwnedImage(
       path: route,
       connectionId,
       profile,
-      body: { data_url: dataUrl, filename: label }
+      body: { data_url: dataUrl, filename: label },
+      timeoutMs: CHAT_UPLOAD_TIMEOUT_MS
     })
   }
 

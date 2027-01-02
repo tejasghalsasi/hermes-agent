@@ -180,6 +180,22 @@ describe('browser image paste size', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+
+  it('gives pasted image uploads the same 180s timeout as media uploads', async () => {
+    seedWebappSession('served-token')
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ path: '/srv/hermes/cache/images/upload.png' })))
+    expect(installBrowserDesktopBridge()).toBe(true)
+    const timeoutSpy = vi.spyOn(window, 'setTimeout')
+
+    await window.hermesDesktop!.saveImageBuffer(png(8), '.png')
+    expect(timeoutSpy.mock.calls.some(call => call[1] === 180_000)).toBe(true)
+    expect(timeoutSpy.mock.calls.some(call => call[1] === 30_000)).toBe(false)
+
+    timeoutSpy.mockClear()
+    await window.hermesDesktop!.stageFileForAttach!(new File(['clip'], 'clip.mp4', { type: 'video/mp4' }))
+    expect(timeoutSpy.mock.calls.some(call => call[1] === 180_000)).toBe(true)
+  })
+
   it('stages an image of exactly the limit', async () => {
     seedWebappSession('served-token')
 

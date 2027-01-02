@@ -86,6 +86,17 @@ test('an image already in hand is sent as its bytes', async () => {
   expect(api).toHaveBeenCalledWith(expect.objectContaining({ body: { data_url: JPEG, filename: 'a.png' }, path: '/api/chat/image-upload' }))
 })
 
+
+test('data URL image and clip uploads use the 180s base64 upload timeout', async () => {
+  window.hermesDesktop = { ...window.hermesDesktop, uploadLocalFile: undefined } as never
+  await send()
+  await send({}, true)
+  expect(api.mock.calls.map(([request]) => [request.path, request.timeoutMs])).toEqual([
+    ['/api/chat/image-upload', 180_000],
+    ['/api/chat/media-upload', 180_000]
+  ])
+})
+
 test.each([
   ['a shell without the bridge method', () => { window.hermesDesktop = { ...window.hermesDesktop, uploadLocalFile: undefined } as never }],
   ['a main process from before the update', () => uploadLocalFile.mockRejectedValue(

@@ -12,6 +12,9 @@ const STAGED_UPLOAD_CACHE_LIMIT = 256
  *  (hermes_constants.py), the cap on both. */
 export const BROWSER_UPLOAD_MAX_BYTES = 16 * 1024 * 1024
 
+/** Base64 image/clip uploads wait as long as the server needs over a slow remote link. */
+export const CHAT_UPLOAD_TIMEOUT_MS = 180_000
+
 const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
   '.bmp': 'image/bmp',
   '.gif': 'image/gif',
@@ -139,7 +142,7 @@ async function stageBrowserMedia(
     method: 'POST',
     path: '/api/chat/media-upload',
     profile,
-    timeoutMs: 180_000
+    timeoutMs: CHAT_UPLOAD_TIMEOUT_MS
   })
 
   const payload = stageResponse(text)
@@ -354,7 +357,8 @@ export function createBrowserUploadsBridge({
         },
         method: 'POST',
         path: '/api/chat/image-upload',
-        profile
+        profile,
+        timeoutMs: CHAT_UPLOAD_TIMEOUT_MS
       })
 
       return uploaded.path || ''
